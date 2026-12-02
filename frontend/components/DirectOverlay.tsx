@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DrawPath, EditorObject, RectOptions } from "@/types";
 import { AI_BLUE, CURSORS, type CursorKind } from "@/lib/drawCursors";
-import { deleteAnchorsSplit, deleteSegment, dragSegment, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, segmentEnds, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
+import { deleteAnchorsSplit, deleteSegment, dragSegment, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, pathsBounds, segmentEnds, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
 import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
 import { isTypingTarget } from "@/lib/typingTarget";
 
@@ -185,10 +185,14 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   /** Is this handle shown (and so draggable)? The selected points' handles, the handles facing them, and a selected segment's. */
   const handleShown = (id: string, p: number, path: DrawPath, i: number, side: "in" | "out") => {
     const n = path.anchors.length;
-    if (valid.has(keyOf(id, p, i))) return true;
-    const next = path.closed ? (i + 1) % n : i + 1, prev = path.closed ? (i - 1 + n) % n : i - 1;
-    if (side === "out" && next < n && valid.has(keyOf(id, p, next))) return true;
-    if (side === "in" && prev >= 0 && valid.has(keyOf(id, p, prev))) return true;
+    // Illustrator: a point's handles (and the near handles of its two segments) show only while it is the one point selected;
+    // a whole shape or several points show just their filled squares.
+    if (valid.size === 1) {
+      if (valid.has(keyOf(id, p, i))) return true;
+      const next = path.closed ? (i + 1) % n : i + 1, prev = path.closed ? (i - 1 + n) % n : i - 1;
+      if (side === "out" && next < n && valid.has(keyOf(id, p, next))) return true;
+      if (side === "in" && prev >= 0 && valid.has(keyOf(id, p, prev))) return true;
+    }
     if (seg && seg.id === id && seg.p === p) { const [a, b] = segmentEnds(path, seg.i); return (i === a && side === "out") || (i === b && side === "in"); }
     return false;
   };
@@ -478,6 +482,11 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
               );
             }))}
             {paths.map((path, p) => path.anchors.map((a, i) => { const at = drawingToWorld(item, a); return <g key={`p${p}-${i}`}>{point(at.x, at.y, valid.has(keyOf(item.id, p, i)))}</g>; }))}
+            {/* Illustrator's centre point (a small circle with a dot) on a closed shape; an open path has none. */}
+            {paths.some((path) => path.closed && path.anchors.length > 2) && (() => {
+              const b = pathsBounds(paths), at = drawingToWorld(item, { x: b.minX + b.width / 2, y: b.minY + b.height / 2 });
+              return <g style={{ pointerEvents: "none" }}><circle cx={at.x} cy={at.y} r={pxOf(3.4)} fill="#fff" fillOpacity={0.6} stroke={AI_BLUE} strokeWidth={line} /><circle cx={at.x} cy={at.y} r={pxOf(1.2)} fill={AI_BLUE} /></g>;
+            })()}
             {knobsOf(item).map((knob, index) => {
               const at = drawingToWorld(item, knob), on = picked?.id === item.id && picked.index === index;
               return (

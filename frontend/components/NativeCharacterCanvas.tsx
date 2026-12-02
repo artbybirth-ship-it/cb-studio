@@ -118,13 +118,18 @@ export default function NativeCharacterCanvas({ object, seekMs, hueFilter, onCan
     onViewApi?.(object.id, (next) => { viewRef.current = next; drawNowRef.current(); });
     return () => onViewApi?.(object.id, null);
   }, [object.id, onViewApi]);
+  // The colour rules and part edits only when they change: setting the part edits drops the ink-extent cache (one extra
+  // render and pixel scan per frame), so it must not happen on every playhead move.
   useEffect(() => {
     const el = canvas.current;
-    if (el && character) character.setColourRules(object.colorReplacements);
-    if (el && character) character.setPartEdits(partEdits);
-    if (el && character) character.setOnlyParts(object.onlyParts);
-    drawNowRef.current();
+    if (!el || !character) return;
+    character.setColourRules(object.colorReplacements);
+    character.setPartEdits(partEdits);
+    character.setOnlyParts(object.onlyParts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [character, ready, rulesKey, partsKey]);
+  useEffect(() => {
+    drawNowRef.current();
   }, [character, ready, seekMs, playerReady, rulesKey, partsKey]);
 
   return (

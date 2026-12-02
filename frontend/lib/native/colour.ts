@@ -55,7 +55,8 @@ export function sameFamily(a: Hsl, b: Hsl) {
 /** Rules ready to apply. Whole-character rules ("*") come first, then part rules, in the order given (as the player does). */
 export function prepareRules(list: ColourRule[] | undefined): PreparedRule[] {
   const rules = (list || []).flatMap((r) => {
-    const from = parseColour(r.from), to = parseColour(r.to);
+    // "none" (the Fill / Stroke None, "/"): the colour is not drawn (fully see-through).
+    const from = parseColour(r.from), to = String(r.to).trim().toLowerCase() === "none" ? { r: 0, g: 0, b: 0, a: 0 } : parseColour(r.to);
     if (!from || !to) return [];
     return [{ target: r.target || "both", match: r.match === "shades" ? "shades" : "exact", fromHex: hexOf(from), fromHsl: toHsl(from), toRgb: to, toHsl: toHsl(to), scope: String(r.scope || "*") } as PreparedRule];
   });
@@ -106,10 +107,12 @@ export function mapColour(c: Rgba, rules: PreparedRule[], isStroke: boolean): Rg
   const hex = hexOf(c);
   for (const r of rules) {
     if (r.target !== "both" && (r.target === "stroke") !== isStroke) continue;
-    if (r.match === "exact") { if (hex === r.fromHex) exact = { r: r.toRgb.r, g: r.toRgb.g, b: r.toRgb.b, a: c.a }; continue; }
+    // A rule to None (alpha 0) hides the colour; any other rule keeps the original's own alpha.
+    const none = r.toRgb.a === 0;
+    if (r.match === "exact") { if (hex === r.fromHex) exact = { r: r.toRgb.r, g: r.toRgb.g, b: r.toRgb.b, a: none ? 0 : c.a }; continue; }
     if (!hsl) hsl = toHsl(c);
     if (!sameFamily(hsl, r.fromHsl)) continue;
-    shade = fromHsl(r.toHsl.h + (hsl.h - r.fromHsl.h), r.toHsl.s + (hsl.s - r.fromHsl.s), r.toHsl.l + (hsl.l - r.fromHsl.l), c.a);
+    shade = none ? { r: 0, g: 0, b: 0, a: 0 } : fromHsl(r.toHsl.h + (hsl.h - r.fromHsl.h), r.toHsl.s + (hsl.s - r.fromHsl.s), r.toHsl.l + (hsl.l - r.fromHsl.l), c.a);
   }
   return exact || shade;
 }

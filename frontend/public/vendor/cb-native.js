@@ -1805,7 +1805,8 @@ function sameFamily(a, b) {
 /** Rules ready to apply. Whole-character rules ("*") come first, then part rules, in the order given (as the player does). */
 function prepareRules(list) {
     const rules = (list || []).flatMap((r) => {
-        const from = parseColour(r.from), to = parseColour(r.to);
+        // "none" (the Fill / Stroke None, "/"): the colour is not drawn (fully see-through).
+        const from = parseColour(r.from), to = String(r.to).trim().toLowerCase() === "none" ? { r: 0, g: 0, b: 0, a: 0 } : parseColour(r.to);
         if (!from || !to)
             return [];
         return [{ target: r.target || "both", match: r.match === "shades" ? "shades" : "exact", fromHex: (0, exports.hexOf)(from), fromHsl: toHsl(from), toRgb: to, toHsl: toHsl(to), scope: String(r.scope || "*") }];
@@ -1857,16 +1858,18 @@ function mapColour(c, rules, isStroke) {
     for (const r of rules) {
         if (r.target !== "both" && (r.target === "stroke") !== isStroke)
             continue;
+        // A rule to None (alpha 0) hides the colour; any other rule keeps the original's own alpha.
+        const none = r.toRgb.a === 0;
         if (r.match === "exact") {
             if (hex === r.fromHex)
-                exact = { r: r.toRgb.r, g: r.toRgb.g, b: r.toRgb.b, a: c.a };
+                exact = { r: r.toRgb.r, g: r.toRgb.g, b: r.toRgb.b, a: none ? 0 : c.a };
             continue;
         }
         if (!hsl)
             hsl = toHsl(c);
         if (!sameFamily(hsl, r.fromHsl))
             continue;
-        shade = fromHsl(r.toHsl.h + (hsl.h - r.fromHsl.h), r.toHsl.s + (hsl.s - r.fromHsl.s), r.toHsl.l + (hsl.l - r.fromHsl.l), c.a);
+        shade = none ? { r: 0, g: 0, b: 0, a: 0 } : fromHsl(r.toHsl.h + (hsl.h - r.fromHsl.h), r.toHsl.s + (hsl.s - r.fromHsl.s), r.toHsl.l + (hsl.l - r.fromHsl.l), c.a);
     }
     return exact || shade;
 }
@@ -2358,12 +2361,18 @@ async function importElements(source, elements, target) {
     return renameElements(elements, names);
 }
 /** The imported items the given timelines still use (what is worth saving). */
-function libraryUsedBy(doc, timelines) {
+function libraryUsedBy(doc, timelines, alsoSymbols = []) {
     const record = (0, exports.importedOf)(doc);
     if (!Object.keys(record.symbols).length && !Object.keys(record.bitmaps).length)
         return undefined;
     const out = empty();
     const seen = new Set();
+    // Items made in the Library (lib/native/libraryOps): kept even when no timeline uses them.
+    for (const name of alsoSymbols)
+        if (record.symbols[name] && !seen.has(name)) {
+            seen.add(name);
+            out.symbols[name] = record.symbols[name];
+        }
     const visit = (timeline) => {
         for (const layer of timeline.layers)
             for (const key of layer.frames)

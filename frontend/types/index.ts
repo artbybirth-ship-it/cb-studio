@@ -285,6 +285,11 @@ export type EditorObject = {
   rect?: RectShape;
   /** An Illustrator group inside one layer (⌘G on shapes that share a layer): a click selects the whole group; the timeline keeps the layer's row. */
   shapeGroup?: string;
+  /** Library: this drawing is part of an instance (its ⌘G group) of this symbol: which of the symbol's drawings it is, and where the instance
+   *  stands. Editing it changes the symbol and every other instance; moving the whole instance changes only `symbolTf`. */
+  symbolId?: string;
+  symbolChild?: string;
+  symbolTf?: SymbolPlacement;
   assetKind?: EditorAssetKind;
   assetUrl?: string;
   /** Static library thumbnail for source actions. */
@@ -360,8 +365,17 @@ export type EditorObject = {
   autoDetectedParts?: boolean;
 };
 
+/** Library (⌘L): the placement of a symbol instance on the stage (a move, uniform scale, turn and flip of the symbol's own drawing). */
+export type SymbolPlacement = { x: number; y: number; scale: number; rotation: number; flipX: boolean };
+/** Library (⌘L, Animate's Library): a symbol made with Convert to Symbol (F8); its drawings are kept in the symbol's own space. */
+/** A Library symbol. Locked: it can't be edited, renamed or deleted (its instances can still be placed and moved). */
+export type LibrarySymbol = { id: string; name: string; folder?: string; locked?: boolean; children: EditorObject[] };
+export type ProjectLibrary = { symbols: LibrarySymbol[]; folders?: string[] };
+
 export type EditorData = {
   background: string;
+  /** The project's Library (⌘L): symbols made with Convert to Symbol (F8). Instances are ⌘G groups whose drawings point at a symbol. */
+  library?: ProjectLibrary;
   /** Legacy pre-layer background support. New backgrounds are stored in objects as type=background. */
   backgroundImage?: string | null;
   objects: EditorObject[];

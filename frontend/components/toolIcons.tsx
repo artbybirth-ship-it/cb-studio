@@ -130,7 +130,8 @@ export const FindReplaceIcon = () => {
 export const FillIcon = () => (<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="9" y="9" width="14" height="14" fill="currentColor" stroke="currentColor" strokeWidth="1" /></svg>);
 export const StrokeIcon = () => (<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="10" y="10" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="3" /></svg>);
 export const SwapIcon = () => (<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 12h14l-3.5-3.5M24 20H10l3.5 3.5" {...line} /></svg>);
-export const AlignIcon = () => (<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 25.5h18" {...line} /><rect x="9.5" y="9" width="5" height="13.5" fill="currentColor" /><rect x="17.5" y="14" width="5" height="8.5" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg>);
+/** Align on the rail: the user's design - a short and a tall rounded bar on a thin baseline (same 18px width as before). */
+export const AlignIcon = () => (<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7.24 25.5h17.52" fill="none" stroke="currentColor" strokeWidth="0.47" strokeLinecap="round" /><rect x="9.1" y="14.76" width="5.93" height="9.32" rx="0.82" fill="currentColor" /><rect x="16.96" y="8.01" width="5.91" height="16.07" rx="0.82" fill="currentColor" /></svg>);
 
 /** Align panel icons: a line on the aligned edge or centre, two boxes. */
 const AlignGlyph = ({ axis, at }: { axis: "x" | "y"; at: "start" | "center" | "end" }) => {

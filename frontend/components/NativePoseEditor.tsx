@@ -17,7 +17,8 @@ import type { NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
-import { applyEdits, editsOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
+import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
+import { deleteLibraryItems, duplicateLibraryItems, folderOf, leafOf, libraryFolders, libraryItems, libraryUses, lockLibraryItems, newLibraryItem, renameLibraryItems, setLibraryFolders } from "../lib/native/libraryOps";
 import { IDENTITY, addPicture, importElements, invert, mul, poseScale, registerLibrary } from "../lib/native/library";
 import { copyClip, readClip } from "../lib/native/clipboard";
 import { loadNativeDoc } from "../lib/native/loadDoc";
@@ -36,6 +37,7 @@ import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
 import PenOverlay, { type PenMode, type ShapeBox } from "./PenOverlay";
+import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay from "./DirectOverlay";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
@@ -156,7 +158,7 @@ const shapeRefOf = (id: string): ShapeRef | null => {
 };
 const NEAR_PT = 1e-3;
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool = null }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary }: {
   doc: FlaDocument; renderer: NativeRenderer; poses: Pose[];
   /** Where this character's .fla came from: lets a copied part be found again after a reload. */
   flaUrl?: string;
@@ -203,6 +205,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   zoomTool?: boolean;
   /** In place: a scene drawing tool is on (see NativeDrawTool). */
   drawTool?: NativeDrawTool | null;
+  /** In place: the scene's Library panel (⌘L) shows this character's own symbols (null when the editor goes). */
+  onLibrary?: (library: NativeLibrary | null) => void;
   /** In place: changes when the scene editor's Enter / Return plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
 }) {
@@ -834,7 +838,168 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, renderer, uploadPicture, addLayerWith, view]);
-  const libraryNames = useMemo(() => [...doc.symbols.keys()].sort((a, b) => readable(a).localeCompare(readable(b))), [doc, hist]);
+  /** A library symbol drawn small, framed on its ink (the Library panel's previews). */
+  const drawLibraryPreview = useCallback((item: string, target: HTMLCanvasElement) => {
+    const ctx = target.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, target.width, target.height);
+    const box = inkBox((scratch) => renderer.drawSymbol(scratch as unknown as CanvasRenderingContext2D, item, 0));
+    if (!box || box.w <= 0 || box.h <= 0) return;
+    const s = Math.min(target.width / box.w, target.height / box.h) * 0.9;
+    ctx.setTransform(s, 0, 0, s, target.width / 2 - (box.x + box.w / 2) * s, target.height / 2 - (box.y + box.h / 2) * s);
+    renderer.drawSymbol(ctx, item, 0);
+  }, [renderer]);
+  // The symbol list changes only when a symbol is added or removed: keyed by the names, not by every edit.
+  const libraryKey = [...doc.symbols.keys()].join("\n");
+  const libraryNames = useMemo(() => libraryKey.split("\n").filter(Boolean).sort((a, b) => readable(a).localeCompare(readable(b))), [libraryKey]);
+
+  // ---- The Library (⌘L) inside the character: its own library for this pose (lib/native/libraryOps), Animate's way.
+  // The panel gets a model that changes only when the list does (not on every pan, zoom or edit: each send re-renders the whole editor);
+  // its actions go through a ref, so they always work on the latest timelines.
+  const libState = libraryStateOf(working);
+  const libItems = useMemo(() => libraryItems(doc, working), [doc, working, libraryKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const libLocked = useMemo(() => new Set(libState.locked || []), [libState]);
+  const libraryListKey = `${libItems.join("\n")}|${JSON.stringify(libState)}`;
+  const libraryAddRef = useRef(addSymbolLayer);
+  libraryAddRef.current = addSymbolLayer;
+  const libraryDrawRef = useRef(drawLibraryPreview);
+  libraryDrawRef.current = drawLibraryPreview;
+  const libraryDraw = useCallback((item: string, target: HTMLCanvasElement) => libraryDrawRef.current(item, target), []);
+  const libraryTitle = readable(stack[0]?.item || doc.name);
+  const libCommit = (map: Map<string, Timeline>) => setHist((h) => commit(h, map));
+  /** Items the open pose stands on (the pose and the symbols stepped into): not deleted, renamed or moved while open. */
+  const libOpen = () => new Set(stack.map((level) => level.item));
+  const libJoin = (folder: string | undefined, leaf: string) => (folder ? `${folder}/${leaf}` : leaf);
+  const libGuard = (ids: string[], what: string) => {
+    const open = libOpen();
+    const blocked = ids.filter((id) => open.has(id));
+    const locked = ids.filter((id) => libLocked.has(id));
+    if (blocked.length) say(`${readable(leafOf(blocked[0]))} is open (the pose or a symbol you are inside), so it can't be ${what}`);
+    else if (locked.length) say(`${readable(leafOf(locked[0]))} is locked: unlock it in the Library menu first`);
+    return ids.filter((id) => !open.has(id) && !libLocked.has(id));
+  };
+  const libActions = {
+    add: (item: string) => libraryAddRef.current(item),
+    newSymbol: (name?: string) => {
+      const made = newLibraryItem(doc, working, name || "Symbol 1");
+      libCommit(made.working);
+      setElIndex(null); setOthers([]); setLayerIndex(0); setFrame(0);
+      setStack((st) => [...st, { item: made.name, m: IDENTITY }]);
+      say(`Drawing inside ${readable(leafOf(made.name))} (a new symbol of this character): drag it from the Library onto the pose to use it`);
+    },
+    edit: (id: string) => {
+      if (libLocked.has(id)) { say(`${readable(leafOf(id))} is locked: unlock it in the Library menu to edit it`); return; }
+      if (libOpen().has(id)) { const at = stack.findIndex((level) => level.item === id); if (at >= 0) setStack((st) => st.slice(0, at + 1)); return; }
+      // Placed in the open level at this frame: step into that one (in place, the rest dimmed), as a double-click on it does.
+      const layers = shown?.layers || [];
+      for (let li = 0; li < layers.length; li += 1) {
+        const key = layerStateAt(layers[li], frame)?.key;
+        const el = key?.elements.findIndex((e) => e.k === "instance" && e.item === id) ?? -1;
+        if (key && el >= 0) {
+          const part = key.elements[el] as Extract<FlaElement, { k: "instance" }>;
+          arriving.current = null;
+          setStack((st) => [...st, { item: id, m: [...part.m] as Matrix, at: { frame, layer: li, el } }]);
+          return;
+        }
+      }
+      setElIndex(null); setOthers([]); setLayerIndex(0); setFrame(0);
+      setStack((st) => [...st, { item: id, m: IDENTITY }]);
+    },
+    rename: (id: string, name: string) => {
+      if (name.includes("/")) { say("A name can't have a / in it (that is how folders are written)"); return; }
+      if (!libGuard([id], "renamed").length) return;
+      libCommit(renameLibraryItems(doc, working, [[id, libJoin(folderOf(id), name)]]).working);
+    },
+    duplicate: (ids: string[]) => { const made = duplicateLibraryItems(doc, working, ids); if (made.made.length) libCommit(made.working); },
+    remove: (ids: string[]) => {
+      const ok = libGuard(ids, "deleted");
+      if (!ok.length) return;
+      const uses = libraryUses(doc, working, libItems);
+      const count = ok.reduce((sum, id) => sum + (uses.get(id) || 0), 0);
+      const label = ok.length === 1 ? `“${readable(leafOf(ok[0]))}”` : `${ok.length} items`;
+      if (count && !window.confirm(`Delete ${label} from this character's library? ${count === 1 ? "Its instance" : `Their ${count} instances`} in this pose will be removed too.`)) return;
+      libCommit(deleteLibraryItems(doc, working, ok));
+    },
+    lock: (ids: string[], locked: boolean) => libCommit(lockLibraryItems(working, ids, locked)),
+    newFolder: (parent: string | undefined, moveIds?: string[]) => {
+      const all = libraryFolders(libItems, libState);
+      let n = 1;
+      while (all.includes(libJoin(parent, `Folder ${n}`))) n += 1;
+      const path = libJoin(parent, `Folder ${n}`);
+      let map = setLibraryFolders(working, [...(libState.folders || []), path]);
+      const moving = moveIds ? libGuard(moveIds, "moved") : [];
+      if (moving.length) map = renameLibraryItems(doc, map, moving.map((id) => [id, libJoin(path, leafOf(id))])).working;
+      libCommit(map);
+    },
+    move: (ids: string[], folder: string | undefined) => {
+      const moving = libGuard(ids, "moved").filter((id) => folderOf(id) !== folder);
+      if (moving.length) libCommit(renameLibraryItems(doc, working, moving.map((id) => [id, libJoin(folder, leafOf(id))])).working);
+    },
+    renameFolder: (path: string, name: string) => {
+      if (name.includes("/")) { say("A folder name can't have a / in it"); return; }
+      const to = libJoin(folderOf(path), name);
+      const inside = libItems.filter((id) => id.startsWith(`${path}/`));
+      if (libGuard(inside, "moved").length !== inside.length) return;
+      const moved = (f: string) => (f === path ? to : f.startsWith(`${path}/`) ? to + f.slice(path.length) : f);
+      let map = setLibraryFolders(working, [...(libState.folders || []).map(moved), ...(libState.folders || []).includes(path) ? [] : [to]]);
+      if (inside.length) map = renameLibraryItems(doc, map, inside.map((id) => [id, moved(id)])).working;
+      libCommit(map);
+    },
+    removeFolder: (path: string) => {
+      const parent = folderOf(path);
+      const up = (f: string) => (parent ? `${parent}/` : "") + f.slice(path.length + 1);
+      const inside = libItems.filter((id) => id.startsWith(`${path}/`));
+      if (libGuard(inside, "moved").length !== inside.length) return;
+      let map = setLibraryFolders(working, (libState.folders || []).filter((f) => f !== path).map((f) => (f.startsWith(`${path}/`) ? up(f) : f)));
+      if (inside.length) map = renameLibraryItems(doc, map, inside.map((id) => [id, up(id)])).working;
+      libCommit(map);
+    },
+  };
+  const libActionsRef = useRef(libActions);
+  libActionsRef.current = libActions;
+  const libUsesRef = useRef<{ working: Working; uses: Map<string, number> } | null>(null);
+  const libWorkingRef = useRef(working);
+  libWorkingRef.current = working;
+  const libItemsRef = useRef(libItems);
+  libItemsRef.current = libItems;
+  const libraryModel = useMemo<NativeLibrary>(() => {
+    const items = libItemsRef.current;
+    const state = libState;
+    const locked = new Set(state.locked || []);
+    return {
+      kind: "character",
+      title: libraryTitle,
+      entries: items.map((id) => ({ id, name: readable(leafOf(id)), folder: folderOf(id), locked: locked.has(id) })).sort((a, b) => a.name.localeCompare(b.name)),
+      folders: libraryFolders(items, state),
+      usesOf: () => {
+        const w = libWorkingRef.current;
+        if (libUsesRef.current?.working !== w) libUsesRef.current = { working: w, uses: libraryUses(doc, w, libItemsRef.current) };
+        return libUsesRef.current.uses;
+      },
+      preview: (id) => <NativePreview item={id} draw={libraryDraw} />,
+      dragType: "application/x-cb-native-symbol",
+      foldersStartClosed: true,
+      newSymbolName: () => { let n = 1; while (doc.symbols.has(`Symbol ${n}`)) n += 1; return `Symbol ${n}`; },
+      emptyNote: "This character has no library items.",
+      onNewSymbol: (name) => libActionsRef.current.newSymbol(name),
+      onEdit: (id) => libActionsRef.current.edit(id),
+      onRename: (id, name) => libActionsRef.current.rename(id, name),
+      onDuplicate: (ids) => libActionsRef.current.duplicate(ids),
+      onDelete: (ids) => libActionsRef.current.remove(ids),
+      onLock: (ids, value) => libActionsRef.current.lock(ids, value),
+      onNewFolder: (parent, moveIds) => libActionsRef.current.newFolder(parent, moveIds),
+      onMoveToFolder: (ids, folder) => libActionsRef.current.move(ids, folder),
+      onRenameFolder: (path, name) => libActionsRef.current.renameFolder(path, name),
+      onDeleteFolder: (path) => libActionsRef.current.removeFolder(path),
+    };
+  }, [libraryListKey, libraryTitle, doc, libraryDraw]); // eslint-disable-line react-hooks/exhaustive-deps
+  // In place: the scene's Library panel (⌘L) shows this model.
+  useEffect(() => {
+    if (!onLibrary) return;
+    onLibrary(libraryModel);
+  }, [onLibrary, libraryModel]);
+  useEffect(() => () => onLibrary?.(null), [onLibrary]);
 
   // ---- stage
   const layoutKey = `${symbol}`;
@@ -1002,18 +1167,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     ctx.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
     renderer.drawSymbol(ctx, symbol, frame);
     if (around) fade(around.above);
-    // Each selected part's registration point (the main one in pink, the others in blue), and the drag box.
-    const marks: Array<Sel & { main: boolean }> = [...(elIndex != null ? [{ layer: layerIndex, el: elIndex, main: true }] : []), ...others.map((o) => ({ ...o, main: false }))];
+    // No per-part registration crosshairs: the single-part pink transformation point (handle-pivot) is the only marker.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    for (const mark of marks) {
-      const layer = shown.layers[mark.layer];
-      const e = layer && resolveElements(layer, frame)[mark.el];
-      if (!e) continue;
-      const pivot: Pt = e.k === "instance" ? e.pivot : [0, 0];
-      const [qx, qy] = onCanvas(v, applyM(e.m, pivot));
-      ctx.strokeStyle = mark.main ? "#e5007d" : "#1a73e8"; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(qx, qy, 9, 0, Math.PI * 2); ctx.moveTo(qx - 14, qy); ctx.lineTo(qx + 14, qy); ctx.moveTo(qx, qy - 14); ctx.lineTo(qx, qy + 14); ctx.stroke();
-    }
     // Point editing: the main selected part, when it is a drawn shape, shows its anchors (squares) and curve control points (dots).
     let pointsShown = false;
     if (pointMode && elIndex != null) {
@@ -1052,16 +1207,22 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [working]);
 
-  /** Topmost layer, and part of it, drawn at the point (x, y) of `timeline`'s own space, probed at `scale` pixels per unit. */
-  function pickAt(timeline: Timeline, at: number, x: number, y: number, scale: number): { layer: number; el: number } | null {
+  /**
+   * Topmost layer, and part of it, drawn at the point (x, y) of `timeline`'s own space, probed at `scale` pixels per unit.
+   * `slop` (pixels) also counts ink that close to the point, as Illustrator's click tolerance: thin lines can be clicked.
+   */
+  function pickAt(timeline: Timeline, at: number, x: number, y: number, scale: number, slop = 0): { layer: number; el: number } | null {
     renderer.overrides.clear();
     for (const [name, t] of working) renderer.overrides.set(name, t);
     renderer.overrides.set(symbol, timeline);
+    const side = Math.max(0, Math.round(slop)) * 2 + 1, centre = (side - 1) / 2;
     const test = (layer: Layer): boolean => {
-      const probe = new OffscreenCanvas(1, 1), ctx = probe.getContext("2d", { willReadFrequently: true })!;
-      ctx.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
+      const probe = new OffscreenCanvas(side, side), ctx = probe.getContext("2d", { willReadFrequently: true })!;
+      ctx.setTransform(scale, 0, 0, scale, -x * scale + centre, -y * scale + centre);
       renderer.drawTimeline(ctx, { name: "", layers: [{ ...layer, parent: null, type: "normal" }], length: timeline.length }, at);
-      return ctx.getImageData(0, 0, 1, 1).data[3] > 8;
+      const data = ctx.getImageData(0, 0, side, side).data;
+      for (let k = 3; k < data.length; k += 4) if (data[k] > 8) return true;
+      return false;
     };
     for (let i = 0; i < timeline.layers.length; i += 1) {
       const layer = timeline.layers[i];
@@ -1081,7 +1242,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   function pick(cx: number, cy: number): { layer: number; el: number } | null {
     if (!shown || !canvas.current) return null;
     const v = viewOf(canvas.current.width, canvas.current.height), [x, y] = toLevel(v, cx, cy);
-    return pickAt(shown, frame, x, y, v.s);
+    // About 4 screen pixels of tolerance (the canvas has 4/3 pixels per CSS pixel).
+    return pickAt(shown, frame, x, y, v.s, 5);
   }
 
   /** Double-click: step into the symbol under the pointer (and select what lies under it there); on empty stage, step back out. */
@@ -1113,6 +1275,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const part = resolveElements(layer, frame)[hit.el];
     const inner = part?.k === "instance" ? doc.symbols.get(part.item)?.timeline : undefined;
     if (!part || part.k !== "instance" || !inner) { setNote("Nothing to step into here: this is plain artwork"); return; }
+    if (libraryStateOf(working).locked?.includes(part.item)) { setNote(`${readable(part.item.slice(part.item.lastIndexOf("/") + 1))} is locked in the Library: unlock it to edit it`); return; }
     const back = invert(part.m);
     const [x, y] = toLevel(viewOf(canvas.current.width, canvas.current.height), cx, cy);
     arriving.current = { frame: innerFrame(part, layerStateAt(layer, frame)?.offset ?? 0, inner.length), at: [back[0] * x + back[2] * y + back[4], back[1] * x + back[3] * y + back[5]] };
@@ -1591,7 +1754,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setNote(`Ease on ${base?.layers[layerIndex]?.name} ${at + 1}–${at + tween.d}: ${easeWords(ease)}`);
   };
 
-  const toolbarEl = (
+  // The standalone editor's toolbar, side panel, library menu and timeline: built only when shown (never in place,
+  // where the scene's panels stand in for them; building them on every pan or zoom cost the most of each redraw).
+  const toolbarEl = () => (
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
         {!embedded && <select value={stack[0].item} onChange={(e) => setStack([{ item: e.target.value, m: IDENTITY }])}>{poses.map((p) => <option key={p.item} value={p.item}>{p.name}</option>)}</select>}
         {stack.length > 1 && <button style={btn} onClick={() => setStack((s) => s.slice(0, -1))}>Up</button>}
@@ -1632,7 +1797,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width, m = v.m;
           const toWorld = (cx: number, cy: number) => { const p = levelPoint(cx, cy) || [0, 0]; return { x: p[0], y: p[1] }; };
           return (
-            <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20 }}>
+            <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20 }}
+              onPointerDownCapture={(e) => {
+                // Space-drag or the middle button pans, as on the canvas below: taken before the Pen / Pencil / Open Select layer sees the press
+                // (a path being drawn is kept). The canvas captures the pointer, so its own move / up handlers run the pan.
+                if (!embedded || !canvas.current || !(e.button === 1 || (e.button === 0 && spaceHeld))) return;
+                e.preventDefault();
+                e.stopPropagation();
+                canvas.current.setPointerCapture(e.pointerId);
+                panDrag.current = { x: e.clientX, y: e.clientY };
+                setPanning(true);
+              }}>
               <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
                 {drawTool.mode === "direct"
                   ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
@@ -1687,7 +1862,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         })()}
         </div>
   );
-  const sideEl = (
+  const sideEl = () => (
         <div style={{ font: "12px system-ui", minWidth: 240 }}>
           <div><b>frame {frame + 1}</b> of {length}{range[1] > range[0] ? ` (selected ${range[0] + 1}–${range[1] + 1})` : ""} · layer {shown?.layers[layerIndex]?.name || "—"}</div>
           <div style={{ marginTop: 6 }}>Parts here:</div>
@@ -1725,7 +1900,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           {embedded ? <details style={{ marginTop: 8, color: "#555" }}><summary style={{ cursor: "pointer" }}>How to…</summary>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the pink transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</details> : <div style={{ marginTop: 6, color: "#666" }}>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the pink transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</div>}
         </div>
         );
-  const libMenuEl = (
+  const libMenuEl = () => (
       libMenu && (
         <>
           <div className="cb-symbol-lib-shade" onPointerDown={() => setLibMenu(null)} />
@@ -1747,7 +1922,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         </>
       )
   );
-  const timelineEl = (
+  const timelineEl = () => (
       shown && (
         <div style={{ overflowX: "auto", border: "1px solid #ccc", maxWidth: 1100 }} data-testid="timeline">
           <div style={{ display: "flex" }}>
@@ -1971,6 +2146,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         const key = shown?.layers[layerIndex2] && layerStateAt(shown.layers[layerIndex2], at)?.key;
         const part = key?.elements.find((el) => el.k === "instance" && renderer.classOfItem(el.item) === js);
         if (!part || part.k !== "instance" || !doc.symbols.has(part.item)) { say("Nothing to step into here: this is plain artwork"); return; }
+        if (libraryStateOf(working).locked?.includes(part.item)) { say(`${readable(part.item.slice(part.item.lastIndexOf("/") + 1))} is locked in the Library: unlock it to edit it`); return; }
         arriving.current = null;
         setStack((st) => [...st, { item: part.item, m: [...part.m] as Matrix, at: { frame: at, layer: layerIndex2, el: key!.elements.indexOf(part) } }]);
       }}
@@ -2107,6 +2283,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       <>
         {createPortal(
           <div data-testid="native-editor" className="cb-native-inplace-stage" style={{ position: "absolute", inset: 0, background: "transparent", overflow: "hidden" }}
+            // A symbol dragged from the Library (⌘L) onto the pose: a new layer with it, as Animate does.
+            onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-cb-native-symbol")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+            onDrop={(event) => { const item = event.dataTransfer.getData("application/x-cb-native-symbol"); if (item) { event.preventDefault(); libActionsRef.current.add(item); } }}
             // For the headless tests: the last message, the picked part (layer, part, its X / Y) and point editing, which no panel shows here.
             data-note={note || outsideNote || ""} data-point-mode={pointMode ? "on" : "off"}
             // ...and the view: the open level -> canvas pixels, canvas pixels per CSS pixel, and whether it is placed on the scene yet.
@@ -2127,13 +2306,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   }
   return (
     <div data-testid="native-editor" style={{ display: "grid", gap: 8 }}>
-      {toolbarEl}
+      {toolbarEl()}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
         {stageEl}
-        {sideEl}
+        {sideEl()}
       </div>
-      {libMenuEl}
-      {timelineEl}
+      {libMenuEl()}
+      {timelineEl()}
     </div>
   );
 }

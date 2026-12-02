@@ -102,7 +102,7 @@ type Props = {
    *  path inside it (cb-animate-bridge SYMBOL_VIEW levels) and the objects of hidden layers. The
    *  rest of the scene is dimmed and the stage only answers double-clicks. */
   /** `native`: the pose is open in the native editor, whose stage draws it in the character's place (the character itself is hidden). */
-  symbolView?: { objectId: string; levels: Array<{ props?: string[]; frame: number }>; hidden: string[]; native?: boolean } | null;
+  symbolView?: { objectId: string; levels: Array<{ props?: string[]; frame: number }>; hidden: string[]; native?: boolean; nativeState?: "checking" | "opening" | "drawn" } | null;
   /** Inside a character: a press on a part starts dragging it; the handle moves it by the pointer's travel (fractions of the player) and ends. */
   onSymbolDragStart?: (normalizedX: number, normalizedY: number, shift?: boolean, context?: boolean) => Promise<{ move: (dx: number, dy: number, shift: boolean) => void; end: () => void; click?: () => void } | null>;
   /** A box dragged on empty stage inside a pose (fractions of the player): the parts it touches; additive with Shift. */
@@ -160,7 +160,7 @@ type Props = {
 };
 
 /** The canvas view, moved from outside (a native pose open in place): zoom by a factor about a screen point; move by screen pixels. */
-export type StageViewApi = { zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void };
+export type StageViewApi = { zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number } };
 
 export type TransformPatch = Partial<Pick<EditorObject, "x" | "y" | "scale" | "rotation" | "pivotX" | "pivotY" | "stretchX" | "stretchY" | "skewX" | "skewY">>;
 type Fit = { scale: number; left: number; top: number };
@@ -168,6 +168,9 @@ type VisualBounds = { x: number; y: number; width: number; height: number };
 type NormalizedBounds = { x: number; y: number; width: number; height: number };
 type PartBoundsEntry = { space: "source" | "camera"; bounds: NormalizedBounds };
 
+/** Snapshot keys by object version (each scene change makes new objects, so a stored key is never stale). */
+const snapshotKeyCache = new WeakMap<object, string>();
+const nativePoseKeyCache = new WeakMap<object, string>();
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 200;
 const clampZoom = (value: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -496,6 +499,10 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   }, [characterObjects]);
   // Part editing on a character with no native edits shows its player for now: the player draws the part drag, the focus wash and the
   // picked part; the native drawing (the same picture otherwise) does not yet.
+  // A pose of this character opening in the native editor, not drawn by it yet: the scene keeps drawing the character as it is
+  // (its native drawing, with swapped and pasted parts), never the player's original parts, and hands over once the editor has drawn.
+  const nativeOpeningFor = (object: EditorObject) => Boolean(symbolView && symbolView.objectId === object.id && (symbolView.nativeState === "checking" || symbolView.nativeState === "opening"));
+  const symbolViewHides = (object: EditorObject) => Boolean(symbolView && symbolView.objectId === object.id) && !nativeOpeningFor(object);
   const nativeStandsDown = (object: EditorObject) => !renderMode && !hasNativePose(object as CoverageSource) && object.id === selectedObjectId && Boolean(activeCharacterPart);
   const heldForSwaps = (object: EditorObject) => {
     if (renderMode || swapGateTimedOut) return false;
@@ -510,9 +517,22 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
 
   // ---- Snapshot of each character at frame 0, shown while its player loads (see lib/characterSnapshot.ts).
   // Only characters drawn entirely in their own canvas qualify (not swapped-in parts, which are separate players).
+  // Hashing a character's edits means writing them all out as text (a natively edited pose is often hundreds of KB), so the key is
+  // worked out once per version of the object (and of its pose edits) and remembered: not again on every render, pan or zoom.
   const snapshotKeyOf = (object: EditorObject) => {
-    if (Object.values(object.partReplacements || {}).some((replacement) => replacement?.renderKind === "source-symbol")) return "";
-    return snapshotKey([object.assetUrl, object.partOverrides, object.symbolLayers, object.symbolKeys, object.symbolValues, object.symbolEases, object.colorReplacements, object.colorOverrides, object.onlyParts, object.strokeScale, object.nativePose, object.nativePoseFit, resolveSourceSeekMs(object, 0)]);
+    const cached = snapshotKeyCache.get(object);
+    if (cached !== undefined) return cached;
+    let key = "";
+    if (!Object.values(object.partReplacements || {}).some((replacement) => replacement?.renderKind === "source-symbol")) {
+      let pose = "";
+      if (object.nativePose && typeof object.nativePose === "object") {
+        pose = nativePoseKeyCache.get(object.nativePose) ?? "";
+        if (!pose) { pose = snapshotKey(object.nativePose); nativePoseKeyCache.set(object.nativePose, pose); }
+      }
+      key = snapshotKey([object.assetUrl, object.partOverrides, object.symbolLayers, object.symbolKeys, object.symbolValues, object.symbolEases, object.colorReplacements, object.colorOverrides, object.onlyParts, object.strokeScale, pose, object.nativePoseFit, resolveSourceSeekMs(object, 0)]);
+    }
+    snapshotKeyCache.set(object, key);
+    return key;
   };
   const [snapshotUrls, setSnapshotUrls] = useState<Record<string, string>>({});
   // Characters whose saved snapshot has been looked up (found or not): until then the stage shows nothing rather than the blurry thumbnail.
@@ -1246,6 +1266,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       zoomViewAt(editorZoom * factor, (clientX - rect.left) * browserZoomFactor, (clientY - rect.top) * browserZoomFactor);
     },
     panBy: (dx, dy) => { if (!renderMode) setPan((p) => ({ x: p.x + dx * browserZoomFactor, y: p.y + dy * browserZoomFactor })); },
+    toWorld: (clientX, clientY) => clientToWorld(clientX, clientY),
   };
   const [zoomToolOut, setZoomToolOut] = useState(false);
   useEffect(() => {
@@ -1328,15 +1349,18 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
   };
 
+  /** The last edits sent to each character's player (what it uses), so unchanged edits aren't sent again. */
+  const lastEditsSentRef = useRef(new Map<string, string>());
   const postCharacterEdits = useCallback((
     frame: HTMLIFrameElement,
     object: EditorObject,
     temporaryPartOverrides?: EditorObject["partOverrides"],
     transformOverride?: CharacterTransform,
+    onlyIfChanged = false,
   ) => {
     const resolvedTransform = transformOverride || resolveObjectTransformAtTime(object, playhead);
     const resolvedPartOverrides = temporaryPartOverrides || resolvePartOverridesAtTime(object, playhead);
-    frame.contentWindow?.postMessage({
+    const message = {
       source: "characterbazaarstudio-editor",
       type: "CHARACTER_EDITS",
       partOverrides: resolvedPartOverrides,
@@ -1376,13 +1400,22 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         rotation: resolvedTransform.rotation,
         flipX: !!object.flipX,
       },
-    }, "*");
+    };
+    // What the player uses (public/vendor/cb-animate-bridge.js handleEdits); it never reads the camera, viewport or transform.
+    const { camera: _camera, viewport: _viewport, characterTransform: _transform, ...used } = message;
+    void _camera; void _viewport; void _transform;
+    const key = JSON.stringify(used);
+    if (onlyIfChanged && lastEditsSentRef.current.get(object.id) === key) return;
+    lastEditsSentRef.current.set(object.id, key);
+    frame.contentWindow?.postMessage(message, "*");
   }, [activeCharacterPart, characterPartEntered, effectiveScale, fit.left, fit.top, height, hostSize.height, hostSize.width, pan.x, pan.y, playhead, readyReplacementKeys, renderMode, replacementReadyKey, selectedObjectId, useCameraRendering, width]);
 
+  // Sent again when what the player uses changes (an edit, the playhead, the selection), not on every pan or zoom:
+  // the player re-applies all edits and recolours every shape for each message.
   useEffect(() => {
     for (const object of characterObjects) {
       const frame = frameRefs.current.get(object.id);
-      if (frame) postCharacterEdits(frame, object);
+      if (frame) postCharacterEdits(frame, object, undefined, undefined, true);
     }
   }, [characterObjects, postCharacterEdits]);
 
@@ -2442,15 +2475,38 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     if (!sessions.length) return;
     // Option/Alt scales about the registration point (the box centre for a plain multi-selection).
     const centre = groupPivotNow(box);
-    const opposite = { x: corner.includes("w") ? box.left + box.width : box.left, y: corner.includes("n") ? box.top + box.height : box.top };
+    // A side handle (Illustrator) stretches along one axis from the opposite side; with anything turned in the selection
+    // a one-axis stretch would bend it, so the side handle then scales evenly instead.
+    const side = corner.length === 1 ? corner : null;
+    const oneAxis = Boolean(side) && sessions.every((session) => Math.abs(session.start.rotation || 0) < 0.01);
+    const opposite = {
+      x: side === "n" || side === "s" ? box.left + box.width / 2 : corner.includes("w") ? box.left + box.width : box.left,
+      y: side === "e" || side === "w" ? box.top + box.height / 2 : corner.includes("n") ? box.top + box.height : box.top,
+    };
     const pointerStart = clientToWorld(event.clientX, event.clientY);
     const smallest = Math.max(...sessions.map((session) => 0.02 / session.start.scale));
     const largest = Math.min(...sessions.map((session) => 20 / session.start.scale));
     let latest: Array<{ id: string; patch: TransformPatch }> | null = null;
     endGroupDrag((moveEvent) => {
       const anchor = moveEvent.altKey ? centre : opposite;
-      const from = { x: pointerStart.x - anchor.x, y: pointerStart.y - anchor.y };
       const pointer = clientToWorld(moveEvent.clientX, moveEvent.clientY);
+      if (oneAxis) {
+        const horizontal = side === "e" || side === "w";
+        const from = horizontal ? pointerStart.x - anchor.x : pointerStart.y - anchor.y;
+        const to = horizontal ? pointer.x - anchor.x : pointer.y - anchor.y;
+        const raw = Math.abs(from) > 0.5 ? to / from : 1;
+        const factor = Math.sign(raw || 1) * Math.max(0.02, Math.abs(raw));
+        latest = sessions.map((session) => {
+          const next = previewScale(session, anchor, horizontal ? factor : 1, horizontal ? 1 : factor, false);
+          return { id: session.object.id, patch: { x: next.x, y: next.y, stretchX: next.stretchX, stretchY: next.stretchY } };
+        });
+        if (groupBoxRef.current) {
+          groupBoxRef.current.style.transformOrigin = `${anchor.x - box.left}px ${anchor.y - box.top}px`;
+          groupBoxRef.current.style.transform = horizontal ? `scaleX(${factor})` : `scaleY(${factor})`;
+        }
+        return;
+      }
+      const from = { x: pointerStart.x - anchor.x, y: pointerStart.y - anchor.y };
       const length = from.x * from.x + from.y * from.y;
       const factor = clamp(length > 1 ? ((pointer.x - anchor.x) * from.x + (pointer.y - anchor.y) * from.y) / length : 1, smallest, largest);
       latest = sessions.map((session) => {
@@ -3431,6 +3487,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const lineWidths = `${1 / zoomY}px ${1 / zoomX}px`;
     // A drawing's box sits on its path, not round its stroke (Illustrator's geometric bounds): the line is centred on the path.
     const insetStyle = geometryInset != null && object.type !== "character" ? { inset: `${geometryInset - 0.5 / zoomY}px ${geometryInset - 0.5 / zoomX}px` } : {};
+    // Several selected: a drawn path shows only its blue trace inside the one selection box (Illustrator), no box of its own.
+    if (selectedIds.length > 1 && object.type === "drawing") return null;
     if ((toolMode !== "transform" && toolMode !== "scale") || selectedIds.length > 1) {
       // Selection tool (V) / multi-selection: Animate's thin blue box hugging the artwork.
       return (
@@ -3736,7 +3794,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                 key={object.id}
                 data-editor-object-id={object.id}
                 data-symbol-focus={inFocus(object) ? "" : undefined}
-                data-native-editing={symbolView?.native && symbolView.objectId === object.id ? "" : undefined}
+                data-native-editing={symbolView?.native && symbolView.objectId === object.id && symbolView.nativeState === "drawn" ? "" : undefined}
                 className={`cb-stage-character ${lockClass} ${selected && !renderMode ? "selected" : ""} ${selected && activeCharacterPart && !renderMode ? "part-edit-mode" : ""}`}
                 style={{
                   ...baseStyle,
@@ -3784,11 +3842,11 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                     filter: `hue-rotate(${hue}deg) saturate(${saturation}%) brightness(${brightness}%)`,
                     pointerEvents: "none",
                     transition: snapshotUrls[object.id] && !renderMode ? "none" : "opacity 180ms ease-out",
-                    opacity: (nativeReady.has(object.id) && !(symbolView && symbolView.objectId === object.id) && !nativeStandsDown(object)) || heldForSwaps(object) || (!renderMode && !swapGateTimedOut && !editsDrawn.has(object.id)) ? 0 : undefined,
+                    opacity: (nativeReady.has(object.id) && !symbolViewHides(object) && !nativeStandsDown(object)) || heldForSwaps(object) || (!renderMode && !swapGateTimedOut && !editsDrawn.has(object.id)) ? 0 : undefined,
                   }}
                   tabIndex={-1}
                 />
-                {drawsNatively(object as CoverageSource) && !(symbolView && symbolView.objectId === object.id) && (
+                {drawsNatively(object as CoverageSource) && !symbolViewHides(object) && (
                   <NativeCharacterCanvas
                     object={object}
                     seekMs={resolveSourceSeekMs(object, playhead)}
@@ -3915,7 +3973,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             onSelectIds={(ids) => (onSelectionChange ? onSelectionChange(ids) : onSelect?.(ids[0] ?? null))} onEdit={(id, paths) => onPenEdit?.(id, paths)} onLive={setPenLive}
             onRectCorners={onRectCorners} onMoveMany={onMoveMany} />
         )}
-        {groupBox && groupBoxIds.length > 1 && (() => {
+        {groupBox && groupBoxIds.length > 1 && !directActive && !directSelect && (() => {
           const zoomNow = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
           return (
             <div ref={groupBoxRef} className="cb-group-box"
@@ -3927,6 +3985,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                   <button type="button" className="cb-group-scale" tabIndex={-1} aria-label={`Scale ${corner}`} title="Resize everything (Option/Alt: from the centre)"
                     style={{ cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize" }}
                     onPointerDown={(event) => beginGroupScale(event, groupBoxIds, groupBox, corner)} />
+                </span>
+              ))}
+              {/* Illustrator's side handles: stretch the selection along one axis. */}
+              {(["n", "e", "s", "w"] as const).map((side) => (
+                <span key={side} className={`cb-group-corner cb-group-side-${side}`}>
+                  <button type="button" className="cb-group-scale" tabIndex={-1} aria-label={`Scale ${side}`} title="Stretch everything along this side (Option/Alt: from the centre)"
+                    style={{ cursor: side === "n" || side === "s" ? "ns-resize" : "ew-resize" }}
+                    onPointerDown={(event) => beginGroupScale(event, groupBoxIds, groupBox, side)} />
                 </span>
               ))}
               {boxGroup && onSetGroupPivot && (() => {

@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool } from "./NativePoseEditor";
+import type { NativeLibrary } from "./LibraryPanel";
 import { loadNativeDoc, type NativeLoaded } from "../lib/native/loadDoc";
 import { registerLibrary } from "../lib/native/library";
 import { editsOf, type NativeEdits } from "../lib/native/store";
@@ -18,7 +19,7 @@ import type { PieceNumbering } from "../lib/native/pieces";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn }: {
   flaUrl: string; item: string; poseName: string;
   /** The pose's class in the player (what old edits and colour rules call it). */
   js: string;
@@ -55,6 +56,10 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   zoomTool?: boolean;
   /** A scene drawing tool is on: it works inside the character (NativePoseEditor). */
   drawTool?: NativeDrawTool | null;
+  /** The scene's Library panel lists this character's symbols. */
+  onLibrary?: (library: NativeLibrary | null) => void;
+  /** The pose editor has drawn the pose (the scene stops showing the character underneath it). */
+  onDrawn?: () => void;
   /** Enter / Return in the scene editor: plays or pauses the pose. */
   playToggle?: number;
 }) {
@@ -126,12 +131,23 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
     return { box: found.box, fit: found.fit ?? artworkFit(flaUrl, loaded, item) };
   }, [loaded, flaUrl, item]);
 
+  // Drawn: two frames after the editor mounts (its canvas is painted by then).
+  const onDrawnRef = useRef(onDrawn);
+  onDrawnRef.current = onDrawn;
+  useEffect(() => {
+    if (!loaded) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => onDrawnRef.current?.()); });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [loaded]);
+
   const onChange = useCallback((edits: NativeEdits) => { onSave(Object.keys(edits.symbols).length ? { ...edits, pose: item } : null); }, [onSave, item]);
 
   if (error || !loaded) {
     return createPortal(
-      <div data-testid="native-loading" style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", background: "rgba(30,30,30,.55)", color: "#eee", font: "13px system-ui" }}>
-        <div style={{ textAlign: "center", display: "grid", gap: 8 }}>
+      // The scene keeps showing the character while the pose opens: only a small label, no cover over it.
+      <div data-testid="native-loading" style={{ position: "absolute", inset: 0, display: "grid", placeItems: "end center", paddingBottom: 18, background: error ? "rgba(30,30,30,.55)" : "transparent", color: "#eee", font: "12px system-ui", pointerEvents: error ? "auto" : "none" }}>
+        <div style={{ textAlign: "center", display: "grid", gap: 8, padding: "7px 14px", borderRadius: 999, background: "rgba(38,38,38,.82)", boxShadow: "0 2px 10px rgba(0,0,0,.25)" }}>
           <span>{error || `Opening the pose… ${Math.round(progress * 100)}%`}</span>
           {error && <button type="button" onClick={onStepOut}>Back to the scene</button>}
         </div>
@@ -140,7 +156,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
       uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }

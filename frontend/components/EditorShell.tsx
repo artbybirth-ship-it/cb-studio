@@ -18,7 +18,7 @@ import { useEditorStore } from "@/store/editor";
 import { addAnchor, clearKeyframe, fileAnchors, fileOf, insertFrames, isUnchanged, grownBlanks, grownTweens, keyframeAt, moveAnchor, removeAnchor, removeFrames, shownFrames, spanAt, type Anchor, type Tween } from "@/lib/symbolKeys";
 import { EXTRA_BASE, addSymbolLayer, arrangeSymbolLayers, duplicateLayers, groupLayers, parentOf, ungroupLayer, isLayerEditEmpty, playerSpec, toggled, withClones, qualifySymbol, splitClass } from "@/lib/symbolLayers";
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
-import type { AnimationPlan, ArrowHead, BrushTip, OvalOptions, RectOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
+import type { AnimationPlan, ArrowHead, BrushTip, OvalOptions, RectOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { showLibrariesHome } from "./AssetPanel";
 import StageCanvas, { type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
@@ -41,6 +41,8 @@ import { AddAnchorIcon, BrushToolIcon, CircleToolIcon, ConvertAnchorIcon, Delete
 import { makeDrawing, OVAL_DEFAULTS, ovalPaths, RECT_DEFAULTS, rectPaths, recentre, smoothPath } from "@/lib/drawing";
 import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
 import RectanglePanel from "./RectanglePanel";
+import LibraryPanel, { SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
+import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
 import type { ShapeBox } from "./PenOverlay";
 import { DEFAULT_ROUNDS, roundOf } from "@/lib/drawStroke";
 import PencilStrokePanel, { type DashState } from "./PencilStrokePanel";
@@ -79,6 +81,26 @@ import type { MediaLibraryItem } from "@/lib/mediaLibrary";
 import { isTypingTarget } from "@/lib/typingTarget";
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+/** Inside a character, while its pose is opening: an empty Library (its own items come when the editor has loaded them). */
+const openingLibraryModel: LibraryModel = {
+  kind: "character", title: "Opening…", entries: [], folders: [], usesOf: () => new Map(), preview: () => null, dragType: "application/x-cb-native-symbol",
+  emptyNote: "Opening the character's library…",
+  onNewSymbol: () => {}, onEdit: () => {}, onRename: () => {}, onDuplicate: () => {}, onDelete: () => {}, onLock: () => {},
+  onNewFolder: () => {}, onMoveToFolder: () => {}, onRenameFolder: () => {}, onDeleteFolder: () => {},
+};
+/**
+ * A copy of the scene for an edit or an undo step. Everything is copied except the characters' native pose edits
+ * (often hundreds of KB each), which are shared between versions: they are only ever replaced as a whole (saveNativePose),
+ * never changed in place, and the pose operations never change a timeline they are given (lib/native/ops). So an edit
+ * copies only the scene itself, and 100 undo steps don't hold 100 copies of every character's pose edits.
+ */
+const cloneScene = (data: EditorData): EditorData => {
+  const poses = data.objects.map((item) => item.nativePose);
+  if (!poses.some(Boolean)) return clone(data);
+  const copy = clone({ ...data, objects: data.objects.map((item) => (item.nativePose ? { ...item, nativePose: undefined } : item)) });
+  copy.objects.forEach((item, index) => { if (poses[index]) item.nativePose = poses[index]; });
+  return copy;
+};
 
 // The timeline ends at the last frame of the longest timed layer (Animate): layers without
 // their own clip length (text, shapes) just run to that end. 0 = nothing timed.
@@ -330,6 +352,8 @@ const normalizeEditorData = (value: EditorData | null | undefined): EditorData =
     background: storedBackground === "#172033" && objects.length === 0 ? "#ffffff" : storedBackground,
     backgroundImage: value?.backgroundImage || null,
     objects,
+    // The project's Library (⌘L): its symbols, kept with the scene.
+    ...(value?.library && Array.isArray(value.library.symbols) ? { library: value.library } : {}),
   };
 };
 
@@ -602,6 +626,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [drawStyle, setDrawStyle] = useState<{ fillColor: string | null; strokeColor: string | null; strokeWidth: number }>({ fillColor: "#ffffff", strokeColor: "#000000", strokeWidth: 1 });
   const [drawPicker, setDrawPicker] = useState<"fill" | "stroke" | null>(null);
   const [penPanelPosition] = useState({ left: 205, top: 150 });
+  /** The Library panel (⌘L): to the right over the canvas, clear of the drawing tools' panels on the left. */
+  const [libraryPosition] = useState(() => ({ left: typeof window === "undefined" ? 760 : Math.max(560, window.innerWidth - 760), top: 150 }));
   // Pencil Stroke panel: how smooth Pencil lines are (Smooth Level 0–4 = 0–100), the stroke shape with each shape's
   // Round edge, the arrowheads and the dashes of the next lines, and whether the options are shown.
   const [pencilSmooth, setPencilSmooth] = useState(50);
@@ -882,14 +908,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (!recorded) {
         recorded = true;
         if (scrubHistoryRef.current !== "recorded") {
-          historyPastRef.current.push(clone(current));
+          historyPastRef.current.push(cloneScene(current));
           if (historyPastRef.current.length > UNDO_LEVELS) historyPastRef.current.shift();
           if (scrubHistoryRef.current === "armed") scrubHistoryRef.current = "recorded";
         }
         historyFutureRef.current = [];
       }
-      const next = clone(current);
+      const next = cloneScene(current);
       fn(next);
+      // Library: instances follow their symbol (lib/symbols).
+      if (next.library?.symbols?.length || next.objects.some((item) => item.symbolId)) syncSymbols(next);
       return next;
     });
   }, []);
@@ -1293,7 +1321,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [colourItem?.id, colourItem?.type, boxScope, characterRulesKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setBoxPicking(false); }, [colourItem?.id]);
 
-  type BoxState = { kind: "character" | "text" | "prop" | "background" | "none"; fill: string | null; stroke: string | null; fillOriginal?: string; strokeOriginal?: string };
+  // fillNone / strokeNone: that colour is set to None ("/"); fill / stroke then hold the original, for the picker to start from.
+  type BoxState = { kind: "character" | "text" | "prop" | "background" | "none"; fill: string | null; stroke: string | null; fillOriginal?: string; strokeOriginal?: string; fillNone?: boolean; strokeNone?: boolean };
   const boxState: BoxState = (() => {
     if (!colourItem || colourItem.type === "empty") return { kind: "background", fill: normalizeHex(draft?.background) || "#ffffff", stroke: null };
     if (colourItem.type === "text") return { kind: "text", fill: normalizeHex(colourItem.fillColor) || "#ffffff", stroke: null };
@@ -1310,7 +1339,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const originalOf = (box: "fill" | "stroke") => picks?.[box]
       || [...entries].filter((entry) => (box === "fill" ? entry.fills : entry.strokes) > 0).sort((a, b) => (box === "fill" ? b.fills - a.fills : b.strokes - a.strokes))[0]?.color;
     const fillOriginal = originalOf("fill"), strokeOriginal = originalOf("stroke");
-    return { kind: "character", fill: fillOriginal ? currentOf(fillOriginal, "fill") : null, stroke: strokeOriginal ? currentOf(strokeOriginal, "stroke") : null, fillOriginal, strokeOriginal };
+    const fillNow = fillOriginal ? currentOf(fillOriginal, "fill") : null, strokeNow = strokeOriginal ? currentOf(strokeOriginal, "stroke") : null;
+    const fillNone = fillNow === "none", strokeNone = strokeNow === "none";
+    return { kind: "character", fill: fillNone ? fillOriginal! : fillNow, stroke: strokeNone ? strokeOriginal! : strokeNow, fillOriginal, strokeOriginal, fillNone, strokeNone };
   })();
 
   /** Rules with "original → hex" for that box (fills or outlines) in the current scope, placed last so it wins. */
@@ -1349,9 +1380,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const drawMode = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect" || colourItem?.type === "drawing";
   // The rail's Fill / Stroke shows the current Fill / Stroke (what drawings get), unless a character, text or picture is selected.
   const fillStrokeUsesDraw = drawMode || boxState.kind === "background" || boxState.kind === "none";
-  const railFill = fillStrokeUsesDraw ? drawStyle.fillColor : boxState.fill;
+  const railFill = fillStrokeUsesDraw ? drawStyle.fillColor : boxState.fillNone ? null : boxState.fill;
   const railStroke = fillStrokeUsesDraw ? drawStyle.strokeColor
-    : boxState.kind === "text" && colourItem?.textStrokeWidth ? normalizeHex(colourItem.textStrokeColor) || null : boxState.stroke;
+    : boxState.kind === "text" && colourItem?.textStrokeWidth ? normalizeHex(colourItem.textStrokeColor) || null : boxState.strokeNone ? null : boxState.stroke;
   const drawingIds = () => selectedIdsRef.current.filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.type === "drawing");
   const applyDrawStyle = (patch: { fillColor?: string | null; strokeColor?: string | null }) => {
     setDrawStyle((style) => ({ ...style, ...patch }));
@@ -1455,7 +1486,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
   };
   const defaultDrawColours = () => applyDrawStyle({ fillColor: "#ffffff", strokeColor: "#000000" });
-  const noneInActiveBox = () => applyDrawStyle(activeBox === "fill" ? { fillColor: null } : { strokeColor: null });
+  /** "/" (Illustrator): None in the front box. A selected character or pose part: that box's colour is not drawn (one undo step). */
+  const noneInActiveBox = () => {
+    if (!fillStrokeUsesDraw && boxState.kind === "character") {
+      if (activeBox === "fill" ? boxState.fillOriginal : boxState.strokeOriginal) applyBoxColour(activeBox, "none");
+      return;
+    }
+    applyDrawStyle(activeBox === "fill" ? { fillColor: null } : { strokeColor: null });
+  };
   // Selecting a drawing loads its colours into the boxes, and its stroke into the Pencil Stroke panel.
   useEffect(() => {
     if (colourItem?.type !== "drawing") return;
@@ -1494,7 +1532,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const swapBoxColours = () => {
     if (fillStrokeUsesDraw) { applyDrawStyle({ fillColor: drawStyle.strokeColor, strokeColor: drawStyle.fillColor }); return; }
     if (boxState.kind !== "character" || !boxState.fillOriginal || !boxState.strokeOriginal || !boxState.fill || !boxState.stroke) return;
-    const { fillOriginal, strokeOriginal, fill, stroke } = boxState;
+    const { fillOriginal, strokeOriginal } = boxState;
+    const fill = boxState.fillNone ? "none" : boxState.fill, stroke = boxState.strokeNone ? "none" : boxState.stroke;
     mutateSelected((item) => { item.colorReplacements = withBoxRule(withBoxRule(item.colorReplacements || [], fillOriginal, "fill", stroke), strokeOriginal, "stroke", fill); });
   };
   swapBoxColoursRef.current = swapBoxColours;
@@ -1924,10 +1963,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [changeSelection, layerFramesSelection, withObjectGroups]);
   /** Double-click on a group: go inside it, with the clicked object picked. */
   const enterObjectGroup = useCallback((group: string, id: string) => {
+    // An instance of a locked symbol stays closed (its drawing can't change).
+    const symbolId = draftRef.current?.objects.find((item) => item.group === group && item.symbolId)?.symbolId;
+    const def = symbolId ? draftRef.current?.library?.symbols.find((item) => item.id === symbolId) : undefined;
+    if (def?.locked) { showNotice(`“${def.name}” is locked — Unlock it in the Library menu (⌘⌥2) to edit it.`); return; }
     enteredObjectGroupRef.current = group;
     setEnteredObjectGroup(group);
     selectFromCanvas(id);
-  }, [selectFromCanvas]);
+  }, [selectFromCanvas, showNotice]);
   /** Esc / double-click on empty canvas inside a group: out of it, with the whole group picked. */
   const stepOutObjectGroup = useCallback(() => {
     const group = enteredObjectGroupRef.current;
@@ -2180,7 +2223,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (historyPastRef.current.length === 0) step = null;
         else {
           step = historyPastRef.current.pop()!;
-          historyFutureRef.current.push(clone(current));
+          historyFutureRef.current.push(cloneScene(current));
           setDirty(true);
         }
       }
@@ -2197,7 +2240,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (historyFutureRef.current.length === 0) step = null;
         else {
           step = historyFutureRef.current.pop()!;
-          historyPastRef.current.push(clone(current));
+          historyPastRef.current.push(cloneScene(current));
           setDirty(true);
         }
       }
@@ -2417,13 +2460,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         && (!isEditableTarget(event.target) || (event.target as HTMLElement).closest?.(".cb-stage-text-editing"))) {
         if (textAlignRef.current(event.code === "KeyL" ? "left" : event.code === "KeyC" ? "center" : "right")) { event.preventDefault(); event.stopImmediatePropagation(); return; }
       }
-      // Colour palette: Light/Dark (⌘L) and Adjust colour (⌘J).
-      if (commandOrControl && !event.altKey && !event.shiftKey && (event.code === "KeyL" || event.code === "KeyJ") && !isEditableTarget(event.target)
+      // Library (⌘L, Animate), Light/Dark (⇧⌘L) and Adjust colour (⌘J); Convert to Symbol (F8).
+      if (commandOrControl && !event.altKey && (event.code === "KeyL" || (event.code === "KeyJ" && !event.shiftKey)) && !isEditableTarget(event.target)
         && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (event.code === "KeyL") colourActionsRef.current.lightDark();
+        if (event.code === "KeyL") { if (event.shiftKey) colourActionsRef.current.lightDark(); else libraryActionsRef.current.toggle(); }
         else colourActionsRef.current.adjust();
+        return;
+      }
+      if (event.key === "F8" && !commandOrControl && !event.altKey && !isEditableTarget(event.target) && !nativePoseOpenRef.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        libraryActionsRef.current.convert();
         return;
       }
       if (!commandOrControl || isEditableTarget(event.target)) return;
@@ -2462,7 +2511,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         clipboardActionsRef.current.paste(true, event.code === "KeyF" ? "front" : "back");
         return;
       }
-      if (key === "a" && !event.shiftKey) {
+      if (key === "a" && !event.shiftKey && !event.altKey) {
         // Select All (Animate: Cmd/Ctrl+A) — every visual layer in the scene.
         event.preventDefault();
         changeSelection((draftRef.current?.objects || []).filter((item) => item.type !== "background" && item.type !== "audio").map((item) => item.id));
@@ -2666,6 +2715,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (empty.actionDurationMs) object.actionDurationMs = empty.actionDurationMs; else delete object.actionDurationMs;
         if (empty.layer) object.layer = empty.layer;
         if (empty.layerName) object.layerName = empty.layerName;
+        // The blank keyframe of an empty symbol being drawn (New Symbol…): the drawing is that symbol's now.
+        if (empty.group) { object.group = empty.group; if (empty.groupName) object.groupName = empty.groupName; }
+        if (empty.symbolId) { object.symbolId = empty.symbolId; if (empty.symbolTf) object.symbolTf = { ...empty.symbolTf }; }
         data.objects.splice(data.objects.indexOf(empty), 1, object);
         drawLayerRef.current = layerKeyOf(object);
         return;
@@ -2737,6 +2789,192 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     mutate((data) => placeDrawing(data, object));
     selectObject(object.id);
   };
+  // ---- Library (⌘L) and Convert to Symbol (F8), as in Animate (lib/symbols)
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  /** The name dialog of Convert to Symbol (F8) or New Symbol… (an empty symbol). */
+  const [convertNaming, setConvertNaming] = useState<{ name: string; empty: boolean } | null>(null);
+  /** Inside a character: its own library (the open pose editor tells it). */
+  const [nativeLibrary, setNativeLibrary] = useState<NativeLibrary | null>(null);
+  const symbolDrawingIds = () => selectedIdsRef.current.filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.type === "drawing");
+  const nextSymbolName = () => {
+    const names = new Set((draftRef.current?.library?.symbols || []).map((item) => item.name));
+    let number = (draftRef.current?.library?.symbols || []).length + 1;
+    while (names.has(`Symbol ${number}`)) number += 1;
+    return `Symbol ${number}`;
+  };
+  const startConvert = () => {
+    if (!symbolDrawingIds().length) { showNotice("Select drawings to convert them to a symbol (F8)."); return; }
+    setConvertNaming({ name: nextSymbolName(), empty: false });
+  };
+  /** New Symbol… (⌥N, + in the Library): the selected drawings become a symbol, or with none an empty symbol to draw into. */
+  const startNewSymbol = () => {
+    if (nativePoseOpenRef.current) return;
+    setConvertNaming({ name: nextSymbolName(), empty: !symbolDrawingIds().length });
+  };
+  /** An empty symbol opened for drawing: a blank keyframe on a new layer is its instance until something is drawn there. */
+  const openEmptySymbol = (def: LibrarySymbol) => {
+    const point = viewCenterRef.current?.() || { x: (project?.width || 1280) / 2, y: (project?.height || 720) / 2 };
+    const id = newLayerId();
+    const group = `group-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    mutate((data) => {
+      const names = new Set(data.objects.map((item) => item.layerName).filter(Boolean));
+      let number = new Set(data.objects.map(layerKeyOf)).size + 1;
+      while (names.has(`Layer ${number}`)) number += 1;
+      data.objects.push({ id, type: "empty", name: "Empty layer", x: point.x, y: point.y, startTime: 0, layer: id, layerName: `Layer ${number}`,
+        group, groupName: def.name, symbolId: def.id, symbolTf: { x: point.x, y: point.y, scale: 1, rotation: 0, flipX: false } });
+    });
+    drawLayerRef.current = id;
+    window.setTimeout(() => { emptySymbolGroupRef.current = group; enteredObjectGroupRef.current = group; setEnteredObjectGroup(group); selectEditorObject(null); drawLayerRef.current = id; }, 0);
+    showNotice(`Drawing inside “${def.name}”: what you draw now is the symbol. Esc or double-click the empty canvas to leave it.`);
+  };
+  const emptySymbolGroupRef = useRef<string | null>(null);
+  // Leaving an empty symbol with nothing drawn in it: its blank keyframe goes (the symbol stays in the Library).
+  useEffect(() => {
+    const group = emptySymbolGroupRef.current;
+    if (!group || enteredObjectGroup === group) return;
+    emptySymbolGroupRef.current = null;
+    const members = (draftRef.current?.objects || []).filter((item) => item.group === group);
+    if (members.length && members.every((item) => item.type === "empty")) mutate((data) => { data.objects = data.objects.filter((item) => item.group !== group); });
+  }, [enteredObjectGroup]); // eslint-disable-line react-hooks/exhaustive-deps
+  const convertToSymbol = (name: string) => {
+    const empty = convertNaming?.empty;
+    setConvertNaming(null);
+    if (empty) {
+      const def: LibrarySymbol = { id: `sym-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, children: [] };
+      mutate((data) => { data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []), def] }; });
+      openEmptySymbol(def);
+      return;
+    }
+    const ids = symbolDrawingIds();
+    if (!ids.length) return;
+    mutate((data) => { makeSymbol(data, ids, name); });
+    setEnteredObjectGroup(null);
+    showNotice(`“${name}” is in the Library (⌘L) — drag it onto the canvas for more instances; double-click one to edit them all.`);
+  };
+  /** A new instance of a symbol at a stage point (the middle of the view by default), on the current layer. */
+  const placeSymbol = (id: string, at?: { x: number; y: number }) => {
+    const def = draftRef.current?.library?.symbols.find((item) => item.id === id);
+    if (!def) return;
+    if (!def.children.length) { showNotice(`“${def.name}” is empty — Edit it (⌥D) to draw into it.`); return; }
+    const point = at || viewCenterRef.current?.() || { x: (project?.width || 1280) / 2, y: (project?.height || 720) / 2 };
+    const members = newInstance(def, point);
+    const group = members[0].group;
+    mutate((data) => {
+      const [first, ...rest] = members;
+      placeDrawing(data, first);
+      first.group = group; first.groupName = def.name; delete first.shapeGroup;
+      for (const item of rest) {
+        if (first.layer) item.layer = first.layer; else delete item.layer;
+        if (first.layerName) item.layerName = first.layerName; else delete item.layerName;
+        item.startTime = first.startTime;
+        if (first.actionDurationMs) item.actionDurationMs = first.actionDurationMs; else delete item.actionDurationMs;
+      }
+      data.objects.splice(data.objects.indexOf(first) + 1, 0, ...rest);
+    });
+    changeSelection(members.map((item) => item.id));
+  };
+  /** Edit a symbol (double-click in the Library): inside its first instance (one is placed if there is none). */
+  const editSymbol = (id: string) => {
+    const def = draftRef.current?.library?.symbols.find((item) => item.id === id);
+    if (!def) return;
+    if (def.locked) { showNotice(`“${def.name}” is locked — Unlock it in the Library menu (⌘⌥2) to edit it.`); return; }
+    const member = draftRef.current?.objects.find((item) => item.symbolId === id && item.group);
+    if (member?.group) { enterObjectGroup(member.group, member.id); return; }
+    if (!def.children.length) { openEmptySymbol(def); return; }
+    placeSymbol(id);
+    window.setTimeout(() => { const placed = draftRef.current?.objects.find((item) => item.symbolId === id && item.group); if (placed?.group) enterObjectGroup(placed.group, placed.id); }, 0);
+  };
+  const renameSymbol = (id: string, name: string) => mutate((data) => {
+    const def = data.library?.symbols.find((item) => item.id === id);
+    if (!def || def.locked || def.name === name) return;
+    def.name = name;
+    for (const item of data.objects) if (item.symbolId === id) item.groupName = name;
+  });
+  const duplicateSymbols = (ids: string[]) => mutate((data) => {
+    if (!data.library) return;
+    const names = new Set(data.library.symbols.map((item) => item.name));
+    for (const id of ids) {
+      const def = data.library.symbols.find((item) => item.id === id);
+      if (!def) continue;
+      let name = `${def.name} copy`;
+      for (let n = 2; names.has(name); n += 1) name = `${def.name} copy ${n}`;
+      names.add(name);
+      const copy: LibrarySymbol = { ...clone(def), id: `sym-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name };
+      delete copy.locked;
+      data.library.symbols.push(copy);
+    }
+  });
+  const deleteSymbols = (ids: string[]) => {
+    const all = usesOf(draftRef.current || { background: "", objects: [] });
+    const defs = (draftRef.current?.library?.symbols || []).filter((item) => ids.includes(item.id) && !item.locked);
+    if (!defs.length) return;
+    const uses = defs.reduce((sum, def) => sum + (all.get(def.id) || 0), 0);
+    const label = defs.length === 1 ? `“${defs[0].name}”` : `${defs.length} symbols`;
+    if (uses && !window.confirm(`Delete ${label} and ${uses === 1 ? "its instance" : `their ${uses} instances`} on the scene?`)) return;
+    const gone = new Set(defs.map((def) => def.id));
+    mutate((data) => {
+      if (data.library) data.library.symbols = data.library.symbols.filter((item) => !gone.has(item.id));
+      data.objects = data.objects.filter((item) => !item.symbolId || !gone.has(item.symbolId));
+    });
+  };
+  const lockSymbols = (ids: string[], locked: boolean) => mutate((data) => {
+    for (const def of data.library?.symbols || []) if (ids.includes(def.id)) { if (locked) def.locked = true; else delete def.locked; }
+  });
+  /** A new folder (inside `parent`, as a path "A/B"); the ticked symbols move into it. */
+  const newLibraryFolder = (parent?: string, moveIds?: string[]) => mutate((data) => {
+    const library = data.library || (data.library = { symbols: [] });
+    const used = new Set([...(library.folders || []), ...library.symbols.map((item) => item.folder).filter(Boolean) as string[]]);
+    let number = 1;
+    const pathOf = (n: number) => (parent ? `${parent}/Folder ${n}` : `Folder ${n}`);
+    while (used.has(pathOf(number))) number += 1;
+    const name = pathOf(number);
+    library.folders = [...(library.folders || []), name];
+    for (const def of library.symbols) if (moveIds?.includes(def.id)) def.folder = name;
+  });
+  const moveSymbolsToFolder = (ids: string[], folder: string | undefined) => mutate((data) => {
+    for (const def of data.library?.symbols || []) if (ids.includes(def.id) && !def.locked) { if (folder) def.folder = folder; else delete def.folder; }
+  });
+  /** A folder's own name changed: it, the folders in it and their symbols follow. */
+  const renameLibraryFolder = (path: string, name: string) => mutate((data) => {
+    const library = data.library;
+    if (!library || name.includes("/")) return;
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const to = parent ? `${parent}/${name}` : name;
+    const moved = (f: string) => (f === path ? to : f.startsWith(`${path}/`) ? to + f.slice(path.length) : f);
+    if (to === path || (library.folders || []).includes(to) || library.symbols.some((item) => item.folder === to)) return;
+    library.folders = (library.folders || []).map(moved);
+    for (const def of library.symbols) if (def.folder) def.folder = moved(def.folder);
+  });
+  /** A folder goes; its symbols and folders move up to the folder that held it. */
+  const deleteLibraryFolder = (path: string) => mutate((data) => {
+    const library = data.library;
+    if (!library) return;
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : undefined;
+    const up = (f: string) => (f.startsWith(`${path}/`) ? (parent ? `${parent}/` : "") + f.slice(path.length + 1) : f);
+    library.folders = (library.folders || []).filter((f) => f !== path).map(up);
+    for (const def of library.symbols) if (def.folder) { if (def.folder === path) { if (parent) def.folder = parent; else delete def.folder; } else def.folder = up(def.folder); }
+  });
+  /** The scene's Library as the panel shows it (components/LibraryPanel LibraryModel). */
+  const sceneLibraryModel = (data: EditorData): LibraryModel => ({
+    kind: "scene",
+    entries: (data.library?.symbols || []).map((def) => ({ id: def.id, name: def.name, folder: def.folder, locked: def.locked })),
+    folders: data.library?.folders || [],
+    usesOf: () => usesOf(draftRef.current || data),
+    preview: (id) => { const def = data.library?.symbols.find((item) => item.id === id); return def?.children.length ? <SymbolPreview children={def.children} size={33} /> : null; },
+    dragType: "application/x-cb-symbol",
+    onNewSymbol: () => startNewSymbol(),
+    onEdit: editSymbol,
+    onRename: renameSymbol,
+    onDuplicate: duplicateSymbols,
+    onDelete: deleteSymbols,
+    onLock: lockSymbols,
+    onNewFolder: newLibraryFolder,
+    onMoveToFolder: moveSymbolsToFolder,
+    onRenameFolder: renameLibraryFolder,
+    onDeleteFolder: deleteLibraryFolder,
+  });
+  const libraryActionsRef = useRef({ toggle: () => setLibraryOpen((open) => !open), convert: startConvert });
+  libraryActionsRef.current = { toggle: () => setLibraryOpen((open) => !open), convert: startConvert };
   /** Rectangle panel: the corners set the next rectangle and reshape every selected Rectangle-tool rectangle (one undo step). */
   const applyRect = (patch: Partial<RectOptions>) => {
     const next = { ...rectOptions, ...patch };
@@ -3963,6 +4201,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // editor, its drawing over the canvas area and its timeline in the timeline row; a character without one keeps the older pose timeline.
   type NativeInPlace = { objectId: string; flaUrl: string; item: string; js: string; poseName: string };
   const [nativeInPlace, setNativeInPlace] = useState<NativeInPlace | "checking" | null>(null);
+  /** The open pose (object|js) once the pose editor has drawn it: until then the scene keeps showing the character (lib: no flash of the file's own parts). */
+  const [nativeDrawnKey, setNativeDrawnKey] = useState<string | null>(null);
+  /** The pose view whose check has finished (native or not): until then a just-entered pose counts as "checking". */
+  const [nativeDecidedKey, setNativeDecidedKey] = useState<string | null>(null);
   const [nativeStageHost, setNativeStageHost] = useState<HTMLDivElement | null>(null);
   const [nativeTimelineHost, setNativeTimelineHost] = useState<HTMLDivElement | null>(null);
   const nativeKey = symbolView ? `${symbolView.objectId}|${symbolView.base}|${symbolView.levels[0]?.js}` : "";
@@ -3973,7 +4215,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const action = object?.type === "character" ? characterLibraryActions.find((item) => item.assetUrl === object.assetUrl) : null;
     // For side-by-side checks (tools/native-test): the older pose timeline on every character.
     const oldTimeline = typeof window !== "undefined" && (window as unknown as { __CBS_OLD_POSE_TIMELINE__?: boolean }).__CBS_OLD_POSE_TIMELINE__;
-    if (!view || !first || !action || oldTimeline) { setNativeInPlace(null); return; }
+    if (!view || !first || !action || oldTimeline) { setNativeInPlace(null); setNativeDecidedKey(nativeKey); return; }
     let alive = true;
     setNativeInPlace("checking");
     (async () => {
@@ -3981,9 +4223,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         const index = await (await fetch(`${view.base}index.json`)).json() as { document?: string; symbols?: Record<string, { name: string }> };
         const item = index.symbols?.[first.js]?.name;
         const flaUrl = item && index.document ? await findFlaUrl(view.base, index.document, action.sourceFolder) : null;
-        if (alive) setNativeInPlace(item && flaUrl ? { objectId: view.objectId, flaUrl, item, js: first.js, poseName: object?.actionName || first.data.name.split("/").pop() || item } : null);
+        if (alive) { setNativeInPlace(item && flaUrl ? { objectId: view.objectId, flaUrl, item, js: first.js, poseName: object?.actionName || first.data.name.split("/").pop() || item } : null); setNativeDecidedKey(nativeKey); }
       } catch {
-        if (alive) setNativeInPlace(null);
+        if (alive) { setNativeInPlace(null); setNativeDecidedKey(nativeKey); }
       }
     })();
     return () => { alive = false; };
@@ -4688,6 +4930,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   // The older pose view's part shortcuts (copy / paste parts, flip, nudge, group, delete…) leave a native pose to its own editor.
   const nativePoseOpen = Boolean(nativeInPlace && nativeInPlace !== "checking");
+  // Left (or not open yet): the next opening waits for the editor to draw again.
+  useEffect(() => { if (!nativePoseOpen) setNativeDrawnKey(null); }, [nativePoseOpen]);
   nativePoseOpenRef.current = nativePoseOpen;
   /** A drawing tool (or Open Select) with a character open in place: it works inside the character (NativePoseEditor). */
   const nativeDrawTool: NativeDrawTool | null = nativePoseOpen && (activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect" || activeTool === "direct") ? {
@@ -5449,8 +5693,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const stageSymbolView = useMemo(() => {
     if (!symbolView) return null;
     // Hidden layers are saved with the character now (symbolLayers); the view itself hides nothing.
-    return { objectId: symbolView.objectId, levels: symbolView.levels.map((level) => ({ props: level.props, frame: level.frame })), hidden: [] as string[], native: nativePoseOpen };
-  }, [symbolView, nativePoseOpen]);
+    // nativeState: the scene keeps drawing the character as it is (its edits, swapped parts) until the pose editor has drawn it.
+    const nativeState: "checking" | "opening" | "drawn" | undefined = nativeInPlace === "checking" || nativeDecidedKey !== nativeKey ? "checking"
+      : nativePoseOpen ? (nativeDrawnKey === `${(nativeInPlace as NativeInPlace).objectId}|${(nativeInPlace as NativeInPlace).js}` ? "drawn" : "opening") : undefined;
+    return { objectId: symbolView.objectId, levels: symbolView.levels.map((level) => ({ props: level.props, frame: level.frame })), hidden: [] as string[], native: nativePoseOpen, nativeState };
+  }, [symbolView, nativePoseOpen, nativeInPlace, nativeDrawnKey, nativeDecidedKey, nativeKey]);
 
   const deleteLayer = useCallback((id: string) => {
     mutate((data) => {
@@ -5494,6 +5741,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
     const deleteSelectedObject = (event: KeyboardEvent) => {
       if (scaleRotateOpenRef.current || (event.key !== "Delete" && event.key !== "Backspace") || isEditableTarget(event.target)) return;
+      // ⌥Delete is the Library's Delete (components/LibraryPanel) while it is open.
+      if (event.altKey && document.querySelector(".cb-symbol-library")) return;
       // Direct Selection has points or a segment selected: Delete removes those (components/DirectOverlay), not the layer.
       if (document.body.dataset.cbPoints) return;
       // Frames are selected in the pose timeline: Delete is theirs (it clears the drawing of the selected keyframes), never the layer's part.
@@ -5845,9 +6094,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   const applyAIAnimationPlan = useCallback((plan: AnimationPlan) => {
     if (!project || !draft) return;
-    const next = clone(draft);
+    const next = cloneScene(draft);
     const compiled = compileAnimationPlan(next, plan, project.width, project.height);
-    historyPastRef.current.push(clone(draft));
+    historyPastRef.current.push(cloneScene(draft));
     if (historyPastRef.current.length > UNDO_LEVELS) historyPastRef.current.shift();
     historyFutureRef.current = [];
     setDraft(compiled.data);
@@ -6095,7 +6344,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       setDirty(true);
       setDraft((current) => {
         if (!current) return current;
-        const next = clone(current);
+        const next = cloneScene(current);
         apply(next);
         return next;
       });
@@ -6633,7 +6882,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <ToolGroup label="Colour" panelTitle="Colour" panelClassName="cb-colour-flyout" icon={<ColourStateIcon fill={railFill} stroke={railStroke} front={activeBox} />} active={railHighlight === "colour"}
             onPrimary={fillStrokeRailClick} primaryDoubleClick buttonClassName="cb-colour-rail" moreHint="click+hold, or click the corner mark, for the Colour tools" onPress={() => setRailHighlight("colour")} title="Fill / Stroke: click the square (fill) or the ring (stroke) to make it active, double-click it for its colour; the arrow swaps (Shift+X). X switches, D = white fill / black stroke, / = None"
             items={[
-              { id: "light-dark", label: "Light/Dark", shortcut: "⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours on the selected character, or a text layer, to make them lighter or darker (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
+              { id: "light-dark", label: "Light/Dark", shortcut: "⇧⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours on the selected character, or a text layer, to make them lighter or darker (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
               { id: "find-replace", label: "Find/Replace", shortcut: "⇧⌘F", icon: <FindReplaceIcon />, active: findReplaceOpen, title: "Find and Replace: colour, text or font", onSelect: () => setFindReplaceOpen(true) },
               { id: "adjust", label: "Adjust colour", shortcut: "⌘ J", icon: <AdjustColourIcon />, active: Boolean(adjust), title: "Adjust colour balance of the selected character or text", onSelect: openAdjust },
               { id: "dropper", label: "Colour Dropper", shortcut: "i", icon: <EyedropperIcon />, active: activeTool === "eyedropper", title: "Colour Dropper: click the canvas to copy a colour (or a text layer's style) onto the selection", onSelect: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); } },            ]}>
@@ -6645,7 +6894,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "brush", label: "Brush tool", shortcut: "B", icon: <BrushToolIcon />, active: activeTool === "brush", title: "Brush tool (B): drag to paint with the Brush Stroke panel's brush and tip", onSelect: () => { setActiveTool("brush"); setRailHighlight("draw"); } },
               { id: "circle", label: "Circle", shortcut: "L", icon: <CircleToolIcon />, active: activeTool === "circle", title: "Circle (L): drag to draw an oval (Shift: a circle, Option: from the centre); click to type its size", onSelect: () => { setActiveTool("circle"); setRailHighlight("draw"); } },
               { id: "rectangle", label: "Rectangle", shortcut: "M", icon: <RectangleToolIcon />, active: activeTool === "rect", title: "Rectangle (M): drag to draw a rectangle (Shift: a square, Option: from the centre); click to type its size", onSelect: () => { setActiveTool("rect"); setRailHighlight("draw"); } },
-              { id: "library", label: "Library", shortcut: "⌘L", icon: <LibraryToolIcon />, disabled: true, title: "Library: coming next" },
+              { id: "library", label: "Library", shortcut: "⌘L", icon: <LibraryToolIcon />, active: libraryOpen, title: "Library (⌘L): the project's symbols — F8 makes one from the selected drawings; drag one onto the canvas to place it", onSelect: () => { setLibraryOpen((open) => !open); setRailHighlight("draw"); } },
             ]} />
           <ToolGroup label="Align" panelTitle="Align" panelClassName="cb-align-flyout" icon={<AlignIcon />} active={railHighlight === "align"} onPress={() => setRailHighlight("align")} title="Align and distribute the selected layers">
             <AlignPanel run={runAlign} alignToStage={alignToStage} setAlignToStage={setAlignToStage} />
@@ -6691,6 +6940,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <CirclePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={ovalOptions} onChange={applyOval} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.oval)} />
+        )}
+        {libraryOpen && draft && (
+          <LibraryPanel left={libraryPosition.left} top={libraryPosition.top} onClose={() => setLibraryOpen(false)}
+            model={nativePoseOpen ? (nativeLibrary || openingLibraryModel) : sceneLibraryModel(draft)} />
+        )}
+        {convertNaming != null && (
+          <SymbolPropertiesDialog title={convertNaming.empty ? "New Symbol" : "Convert to Symbol"} initial={convertNaming.name}
+            onOk={convertToSymbol} onCancel={() => setConvertNaming(null)} />
         )}
         {activeTool === "rect" && (
           <RectanglePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
@@ -6880,12 +7137,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onPointerEnter={() => { canvasHoverRef.current = true; }}
             onPointerLeave={() => { canvasHoverRef.current = false; }}
             onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("application/x-cb-symbol")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return; }
               if (event.dataTransfer.types.includes("application/x-cb-reference-character")) {
                 event.preventDefault();
                 event.dataTransfer.dropEffect = "copy";
               }
             }}
             onDrop={(event) => {
+              // A symbol dragged from the Library: an instance where it was dropped.
+              const symbolId = event.dataTransfer.getData("application/x-cb-symbol");
+              if (symbolId) { event.preventDefault(); placeSymbol(symbolId, stageViewRef.current?.toWorld?.(event.clientX, event.clientY)); return; }
               const payload = event.dataTransfer.getData("application/x-cb-reference-character");
               if (!payload || !project) return;
               event.preventDefault();
@@ -7053,6 +7314,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     flaUrl={target.flaUrl} item={target.item} poseName={target.poseName} js={target.js}
                     initial={object.nativePose?.[target.js]} colours={object.colorReplacements}
                     history={{ turn: historyTurn, undo, redo }}
+                    onDrawn={() => setNativeDrawnKey(`${target.objectId}|${target.js}`)}
                     legacy={object.symbolKeys || object.symbolEases || object.symbolValues || object.symbolLayers ? { keys: object.symbolKeys, eases: object.symbolEases, values: object.symbolValues, layers: object.symbolLayers } : undefined}
                     uploadPicture={project ? async (file) => (await api.uploadAsset(project.id, "background", file)).url : undefined}
                     hosts={{ stage: nativeStageHost, timeline: nativeTimelineHost }}
@@ -7064,6 +7326,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onScope={setNativeScope}
                     pointTool={false}
                     drawTool={nativeDrawTool}
+                    onLibrary={setNativeLibrary}
                     onPointTool={(on) => setActiveTool(on ? "direct" : "select")}
                     onNotice={showNotice}
                     placement={() => {

@@ -193,11 +193,13 @@ export async function importElements(source: NativeLoaded, elements: FlaElement[
 }
 
 /** The imported items the given timelines still use (what is worth saving). */
-export function libraryUsedBy(doc: FlaDocument, timelines: Timeline[]): ImportedLibrary | undefined {
+export function libraryUsedBy(doc: FlaDocument, timelines: Timeline[], alsoSymbols: string[] = []): ImportedLibrary | undefined {
   const record = importedOf(doc);
   if (!Object.keys(record.symbols).length && !Object.keys(record.bitmaps).length) return undefined;
   const out = empty();
   const seen = new Set<string>();
+  // Items made in the Library (lib/native/libraryOps): kept even when no timeline uses them.
+  for (const name of alsoSymbols) if (record.symbols[name] && !seen.has(name)) { seen.add(name); out.symbols[name] = record.symbols[name]; }
   const visit = (timeline: Timeline) => {
     for (const layer of timeline.layers) for (const key of layer.frames) for (const el of key.elements) {
       if (el.k === "instance" && record.symbols[el.item] && !seen.has(el.item)) { seen.add(el.item); out.symbols[el.item] = record.symbols[el.item]; visit(record.symbols[el.item].timeline); }
