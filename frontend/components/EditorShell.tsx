@@ -3,13 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "@/lib/api";
-import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
+import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import { compileAnimationPlan } from "@/lib/animationCompiler";
 import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe } from "@/lib/keyframes";
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
-import { canShareLayer, groupOfRow, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, rowKeyOf, rowMembersOf, timelineRows } from "@/lib/layerRows";
+import { canShareLayer, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, rowKeyOf, rowMembersOf, timelineRows } from "@/lib/layerRows";
 import { groupForPart, isMultiPartKey, joinPartKeys, parentPartKey, partMembers, partTitle, togglePartKey } from "@/lib/partSelection";
 import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
@@ -18,7 +18,7 @@ import { useEditorStore } from "@/store/editor";
 import { addAnchor, clearKeyframe, fileAnchors, fileOf, insertFrames, isUnchanged, grownBlanks, grownTweens, keyframeAt, moveAnchor, removeAnchor, removeFrames, shownFrames, spanAt, type Anchor, type Tween } from "@/lib/symbolKeys";
 import { EXTRA_BASE, addSymbolLayer, arrangeSymbolLayers, duplicateLayers, groupLayers, parentOf, ungroupLayer, isLayerEditEmpty, playerSpec, toggled, withClones, qualifySymbol, splitClass } from "@/lib/symbolLayers";
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
-import type { AnimationPlan, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, PoseForeign, Project, RenderJob, Scene, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
+import type { AnimationPlan, ArrowHead, BrushTip, OvalOptions, RectOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { showLibrariesHome } from "./AssetPanel";
 import StageCanvas, { type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
@@ -27,14 +27,26 @@ import SymbolTimeline, { type FlaSymbol } from "./SymbolTimeline";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
 import CharacterEditPanel from "./CharacterEditPanel";
 import NativePoseInPlace from "./NativePoseInPlace";
-import type { NativeColourFrame } from "./NativePoseEditor";
+import type { NativeColourFrame, NativeDrawTool } from "./NativePoseEditor";
 import { findFlaUrl } from "@/lib/native/loadDoc";
 import { playerFitOf } from "@/lib/native/character";
 import FindReplaceDialog from "./FindReplaceDialog";
 import { editsUseColour, addColorRule, addCounts, applyToEditorData, charactersUsingColour, objectsUsingColourInSwaps, swappedScriptsOf, describeCounts, emptyCounts, libraryIdOf, normalizeHex, totalCount, visibleAt, type FindRequest } from "@/lib/findReplace";
 import { followColour, shiftLightness, shiftLike } from "@/lib/color";
 import ColourPicker from "./ColourPicker";
+import ColourStateIcon from "./ColourStateIcon";
+import DrawOptionsBar from "./DrawOptionsBar";
 import PanelClose from "./PanelClose";
+import { AddAnchorIcon, BrushToolIcon, CircleToolIcon, ConvertAnchorIcon, DeleteAnchorIcon, LibraryToolIcon, PenPanelIcon, PencilToolIcon, PenToolIcon, RectangleToolIcon, ShiftGlyph } from "./drawIcons";
+import { makeDrawing, OVAL_DEFAULTS, ovalPaths, RECT_DEFAULTS, rectPaths, recentre, smoothPath } from "@/lib/drawing";
+import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
+import RectanglePanel from "./RectanglePanel";
+import type { ShapeBox } from "./PenOverlay";
+import { DEFAULT_ROUNDS, roundOf } from "@/lib/drawStroke";
+import PencilStrokePanel, { type DashState } from "./PencilStrokePanel";
+import BrushStrokePanel from "./BrushStrokePanel";
+import { BRUSH_LIBRARY, defaultBrushPrefs, loadBrushPrefs, saveBrushPrefs, type BrushPrefs } from "@/lib/brushes";
+import type { PenMode } from "./PenOverlay";
 import AdjustColourDialog from "./AdjustColourDialog";
 import { sampleStageColour } from "./CanvasEyedropper";
 import { adjustHex, isIdentity, type AdjustSettings } from "@/lib/adjustColour";
@@ -50,7 +62,7 @@ import AlignPanel from "@/components/AlignPanel";
 import ToolGroup from "./ToolGroup";
 import {
   AlignBottomIcon, AlignHCenterIcon, AlignIcon, AlignLeftIcon, AlignRightIcon, AlignTopIcon, AlignVCenterIcon, AdjustColourIcon, ColourIcon, DrawIcon, DistributeHIcon, DistributeVIcon,
-  EyedropperIcon, ExportIcon, FileIcon, FillStrokeIcon, FindReplaceIcon, ImportIcon, LightDarkIcon, NewFileIcon, OpenFileIcon, ReflectIcon, DirectSelectIcon, SaveAsIcon, SaveIcon, ScaleIcon, SelectIcon, TextIcon, TransformIcon,
+  EyedropperIcon, ExportIcon, FileIcon, FindReplaceIcon, ImportIcon, LightDarkIcon, NewFileIcon, OpenFileIcon, ReflectIcon, DirectSelectIcon, SaveAsIcon, SaveIcon, ScaleIcon, SelectIcon, TextIcon, TransformIcon,
 } from "./toolIcons";
 import TextPanel, { type TextValues } from "./TextPanel";
 import TextColourPalette from "./TextColourPalette";
@@ -250,8 +262,8 @@ const readLayerClipboard = (): LayerClipboard | null => {
 
 const CHARACTER_LAYER_NOTICE = "A character's layer holds just its character — drop these frames on an empty layer or between layers.";
 const GROUP_DROP_NOTICE = "A group's layers stay in the group — drop it between layers, or double-click it to work inside.";
-/** Text, images and shapes can share a layer; characters, backgrounds and sound each have their own. */
-const sharesLayers = (item: EditorObject) => item.type === "text" || item.type === "prop";
+/** Text, images and shapes (drawn ones too) can share a layer; characters, backgrounds and sound each have their own. */
+const sharesLayers = (item: EditorObject) => item.type === "text" || item.type === "prop" || item.type === "drawing";
 /**
  * Where a new object goes (Animate: into the selected layer). It fills a selected empty layer's
  * blank keyframe; text, images and shapes join a selected layer of text / images / shapes, on its
@@ -264,26 +276,29 @@ const placeInLayer = (data: EditorData, object: EditorObject, targetId: string |
 };
 /** Puts objects on a layer of text / images / shapes, sharing its frames, just above its top object.
  *  False (nothing changed) when they or the layer can't share. */
-const joinLayer = (data: EditorData, objects: EditorObject[], key: string) => {
+const joinLayer = (data: EditorData, objects: EditorObject[], key: string, at?: number) => {
   const members = layerMembers(data.objects, key);
   if (!members.length || !objects.every(sharesLayers) || !members.every(sharesLayers) || members.some((item) => item.locked)) return false;
-  const starts = members.map((item) => Math.max(0, Number(item.startTime || 0)));
+  // At a time (drawing, Animate): the objects go on the keyframe shown then, with its frames; else on the layer's whole span.
+  const showing = at == null ? [] : members.filter((item) => inLayerSpan(item, at));
+  const spanOf = showing.length ? showing : members;
+  const starts = spanOf.map((item) => Math.max(0, Number(item.startTime || 0)));
   const start = Math.min(...starts);
-  const openEnded = members.some((item) => !item.actionDurationMs);
-  const end = Math.max(...members.map((item, index) => starts[index] + Number(item.actionDurationMs || 0) / 1000));
+  const openEnded = spanOf.some((item) => !item.actionDurationMs);
+  const end = Math.max(...spanOf.map((item, index) => starts[index] + Number(item.actionDurationMs || 0) / 1000));
   const name = members[members.length - 1].layerName;
   for (const item of [...members, ...objects]) {
     item.layer = key;
     if (name) item.layerName = name; else delete item.layerName;
   }
-  const top = members[members.length - 1];
+  const top = (showing.length ? showing : members)[(showing.length ? showing : members).length - 1];
   for (const item of objects) {
     item.startTime = start;
     if (openEnded) delete item.actionDurationMs; else item.actionDurationMs = (end - start) * 1000;
     // A layer inside a ⌘G group: the new objects are in the group too.
     if (top.group) { item.group = top.group; if (top.groupName) item.groupName = top.groupName; }
   }
-  data.objects.splice(data.objects.indexOf(members[members.length - 1]) + 1, 0, ...objects);
+  data.objects.splice(data.objects.indexOf(top) + 1, 0, ...objects);
   return true;
 };
 
@@ -581,7 +596,34 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEscClose(boxPicking, () => { setBoxPicking(false); setActiveTool("select"); });
   /** A native pose is open in place (its editor takes the part shortcuts); kept for the key handlers. */
   const nativePoseOpenRef = useRef(false);
-  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bone" | "tone" | null>("select");
+  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bone" | "tone" | "pen" | "pencil" | "brush" | "circle" | "rect" | null>("select");
+  const [penMode, setPenMode] = useState<PenMode>("pen");
+  // Draw fill / stroke (Illustrator): white fill, black 1 pt stroke by default; null = None.
+  const [drawStyle, setDrawStyle] = useState<{ fillColor: string | null; strokeColor: string | null; strokeWidth: number }>({ fillColor: "#ffffff", strokeColor: "#000000", strokeWidth: 1 });
+  const [drawPicker, setDrawPicker] = useState<"fill" | "stroke" | null>(null);
+  const [penPanelPosition] = useState({ left: 205, top: 150 });
+  // Pencil Stroke panel: how smooth Pencil lines are (Smooth Level 0–4 = 0–100), the stroke shape with each shape's
+  // Round edge, the arrowheads and the dashes of the next lines, and whether the options are shown.
+  const [pencilSmooth, setPencilSmooth] = useState(50);
+  const [drawDash, setDrawDash] = useState<DashState>({ on: false, dash: 0, gap: 0, dash2: 0, gap2: 0 });
+  const [drawProfile, setDrawProfile] = useState<StrokeProfile>("uniform");
+  const [profileRounds, setProfileRounds] = useState<Record<StrokeProfile, number>>({ ...DEFAULT_ROUNDS });
+  const [drawArrows, setDrawArrows] = useState<{ start: ArrowHead; end: ArrowHead }>({ start: "none", end: "none" });
+  const [pencilOptions, setPencilOptions] = useState(false);
+  // Brush tool: my brushes, likes, the chosen brush and tip (kept in the browser, lib/brushes.ts) and the brush weight.
+  const [brushPrefs, setBrushPrefs] = useState<BrushPrefs>(defaultBrushPrefs);
+  const brushPrefsLoaded = useRef(false);
+  useEffect(() => { setBrushPrefs(loadBrushPrefs()); brushPrefsLoaded.current = true; }, []);
+  useEffect(() => { if (brushPrefsLoaded.current) saveBrushPrefs(brushPrefs); }, [brushPrefs]);
+  const [brushWeight, setBrushWeight] = useState(4);
+  /** Circle panel: the next circle's options (and the selected circle's, when one is selected). */
+  const [ovalOptions, setOvalOptions] = useState<OvalOptions>(OVAL_DEFAULTS);
+  /** Rectangle panel: the next rectangle's corner radii (and the selected rectangle's, when one is selected). */
+  const [rectOptions, setRectOptions] = useState<RectOptions>(RECT_DEFAULTS);
+  /** A click with the Circle or Rectangle tool: the size box, which shape it makes, and where it goes. */
+  const [circleSize, setCircleSize] = useState<{ kind: "circle" | "rect"; at: { x: number; y: number }; fromCentre: boolean } | null>(null);
+  const lastCircleSize = useRef({ width: 100, height: 100 });
+  const lastRectSize = useRef({ width: 100, height: 100 });
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
   const audioPlayersRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -890,13 +932,23 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Fill / Stroke keys, as in Illustrator: X = make the other box active, Shift+X = swap the colours;
   // Esc cancels the box eyedropper.
   const swapBoxColoursRef = useRef<() => void>(() => undefined);
+  const drawModeRef = useRef(false);
+  const defaultDrawColoursRef = useRef<() => void>(() => undefined);
+  const noneInActiveBoxRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (boxPicking && event.key === "Escape") { event.preventDefault(); setBoxPicking(false); setActiveTool("select"); return; }
-      if (event.code !== "KeyX" || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+      const drawKey = event.code === "KeyD" || event.code === "Slash";
+      if ((event.code !== "KeyX" && !drawKey) || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
       const element = event.target as HTMLElement | null;
       if (element && (element.isContentEditable || /^(input|textarea|select)$/i.test(element.tagName))) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (drawKey) {
+        // D = default colours (white fill, black stroke), / = None in the front box: any time, as in Illustrator.
+        event.preventDefault();
+        if (event.code === "KeyD") defaultDrawColoursRef.current(); else noneInActiveBoxRef.current();
+        return;
+      }
       event.preventDefault();
       if (event.shiftKey) swapBoxColoursRef.current();
       else setActiveBox((box) => (box === "fill" ? "stroke" : "fill"));
@@ -1293,13 +1345,172 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       });
     }
   };
+  // ---- Drawings: the Fill / Stroke boxes show and set the Draw style (pen paths made next) and every selected drawing.
+  const drawMode = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect" || colourItem?.type === "drawing";
+  // The rail's Fill / Stroke shows the current Fill / Stroke (what drawings get), unless a character, text or picture is selected.
+  const fillStrokeUsesDraw = drawMode || boxState.kind === "background" || boxState.kind === "none";
+  const railFill = fillStrokeUsesDraw ? drawStyle.fillColor : boxState.fill;
+  const railStroke = fillStrokeUsesDraw ? drawStyle.strokeColor
+    : boxState.kind === "text" && colourItem?.textStrokeWidth ? normalizeHex(colourItem.textStrokeColor) || null : boxState.stroke;
+  const drawingIds = () => selectedIdsRef.current.filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.type === "drawing");
+  const applyDrawStyle = (patch: { fillColor?: string | null; strokeColor?: string | null }) => {
+    setDrawStyle((style) => ({ ...style, ...patch }));
+    const ids = drawingIds();
+    if (!ids.length) return;
+    mutate((data) => {
+      for (const item of data.objects) {
+        if (!ids.includes(item.id)) continue;
+        if ("fillColor" in patch) item.fillColor = patch.fillColor || undefined;
+        if ("strokeColor" in patch) item.strokeColor = patch.strokeColor || "none";
+      }
+    });
+  };
+  /** Dashed Line onto a drawing: the four numbers while it is on (a gap of 0 is as long as its dash), nothing while it is off. */
+  const writeDash = (item: EditorObject, dash: DashState) => {
+    if (dash.on && (dash.dash > 0 || dash.gap > 0)) {
+      item.strokeDash = dash.dash;
+      item.strokeGap = dash.gap || undefined;
+      item.strokeDash2 = dash.dash2 || undefined;
+      item.strokeGap2 = dash.gap2 || undefined;
+    } else { delete item.strokeDash; delete item.strokeGap; delete item.strokeDash2; delete item.strokeGap2; }
+  };
+  /** Pencil Stroke panel: weight, stroke shape and its Round edge, arrowheads and dashes set the next lines and every selected drawing, as one undo step. */
+  const applyDrawStroke = (patch: { strokeWidth?: number; dash?: Partial<DashState>; profile?: StrokeProfile; round?: number; arrowStart?: ArrowHead; arrowEnd?: ArrowHead }) => {
+    if (patch.strokeWidth != null) setDrawStyle((style) => ({ ...style, strokeWidth: patch.strokeWidth as number }));
+    let dash: DashState | null = null;
+    if (patch.dash) {
+      dash = { ...drawDash, ...patch.dash };
+      // Ticking Dashed Line with every box at 0 starts with a 12 pt dash (Illustrator).
+      if (patch.dash.on && !drawDash.on && !dash.dash && !dash.gap && !dash.dash2 && !dash.gap2) dash.dash = 12;
+      setDrawDash(dash);
+    }
+    if (patch.profile) setDrawProfile(patch.profile);
+    if (patch.profile && patch.round != null) setProfileRounds((rounds) => ({ ...rounds, [patch.profile as StrokeProfile]: patch.round as number }));
+    if (patch.arrowStart || patch.arrowEnd) setDrawArrows((arrows) => ({ start: patch.arrowStart || arrows.start, end: patch.arrowEnd || arrows.end }));
+    const ids = drawingIds();
+    if (!ids.length) return;
+    mutate((data) => {
+      for (const item of data.objects) {
+        if (!ids.includes(item.id)) continue;
+        if (patch.strokeWidth != null) item.strokeWidth = patch.strokeWidth;
+        if (dash) writeDash(item, dash);
+        // A stroke shape turns a brushed line back into a plain one.
+        if (patch.profile) { item.strokeProfile = patch.profile; item.strokeRound = patch.round ?? profileRounds[patch.profile]; delete item.brushKind; delete item.brushTip; }
+        if (patch.arrowStart) item.arrowStart = patch.arrowStart === "none" ? undefined : patch.arrowStart;
+        if (patch.arrowEnd) item.arrowEnd = patch.arrowEnd === "none" ? undefined : patch.arrowEnd;
+      }
+    });
+  };
+  /** Smooth (Pencil Stroke panel and the option bar): the selected lines are smoothed once more, by the Smooth Level; one undo step. */
+  /** Brush Stroke panel / option bar: choosing a brush or tip sets the next brush lines and paints every selected drawing with it (one undo step). */
+  const applyBrush = (patch: { select?: string; tip?: BrushTip }, added?: import("@/lib/brushes").BrushDef) => {
+    const brush = added || brushPrefs.list.find((item) => item.id === (patch.select ?? brushPrefs.selected));
+    const tip = patch.tip ?? (patch.select && brush?.tip ? brush.tip : brushPrefs.tip);
+    setBrushPrefs((prefs) => ({ ...prefs, selected: brush?.id || prefs.selected, tip }));
+    const ids = drawingIds();
+    if (!ids.length || !brush) return;
+    mutate((data) => {
+      for (const item of data.objects) if (ids.includes(item.id)) { item.brushKind = brush.kind; item.brushTip = tip; }
+    });
+  };
+  const applyBrushWeight = (value: number) => {
+    setBrushWeight(value);
+    const ids = drawingIds();
+    if (ids.length) mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.strokeWidth = value; });
+  };
+  const brushActions = {
+    like: (id: string) => setBrushPrefs((prefs) => ({ ...prefs, liked: prefs.liked.includes(id) ? prefs.liked.filter((x) => x !== id) : [...prefs.liked, id] })),
+    addFromLibrary: (id: string) => {
+      const item = BRUSH_LIBRARY.find((entry) => entry.id === id);
+      if (!item) return;
+      setBrushPrefs((prefs) => ({ ...prefs, list: prefs.list.some((own) => own.id === id) ? prefs.list : [...prefs.list, item] }));
+      applyBrush({ select: id }, item);
+    },
+    create: () => setBrushPrefs((prefs) => {
+      const from = prefs.list.find((item) => item.id === prefs.selected) || prefs.list[0];
+      const base = from.name.replace(/ \d+$/, "");
+      let n = 2;
+      while (prefs.list.some((item) => item.name === `${base} ${n}`)) n += 1;
+      const made = { id: `custom-${Date.now()}`, name: `${base} ${n}`, kind: from.kind, tip: prefs.tip, custom: true };
+      const at = prefs.list.findIndex((item) => item.id === from.id) + 1;
+      return { ...prefs, list: [...prefs.list.slice(0, at), made, ...prefs.list.slice(at)], selected: made.id };
+    }),
+    remove: (id: string) => setBrushPrefs((prefs) => {
+      if (prefs.list.length < 2) return prefs;
+      const at = prefs.list.findIndex((item) => item.id === id);
+      const list = prefs.list.filter((item) => item.id !== id);
+      return { ...prefs, list, liked: prefs.liked.filter((x) => x !== id), selected: prefs.selected === id ? list[Math.min(at, list.length - 1)].id : prefs.selected };
+    }),
+    rename: (id: string, name: string) => setBrushPrefs((prefs) => ({ ...prefs, list: prefs.list.map((item) => (item.id === id ? { ...item, name } : item)) })),
+  };
+  const smoothSelectedDrawings = () => {
+    const ids = drawingIds();
+    if (!ids.length) return;
+    const level = Math.round(pencilSmooth / 25);
+    mutate((data) => {
+      data.objects.forEach((item, index) => {
+        if (!ids.includes(item.id) || !item.paths?.length) return;
+        data.objects[index] = recentre({ ...item, oval: undefined, rect: undefined, paths: item.paths.map((path) => smoothPath(path, level)) });
+      });
+    });
+  };
+  const defaultDrawColours = () => applyDrawStyle({ fillColor: "#ffffff", strokeColor: "#000000" });
+  const noneInActiveBox = () => applyDrawStyle(activeBox === "fill" ? { fillColor: null } : { strokeColor: null });
+  // Selecting a drawing loads its colours into the boxes, and its stroke into the Pencil Stroke panel.
+  useEffect(() => {
+    if (colourItem?.type !== "drawing") return;
+    setDrawStyle((style) => ({ ...style, fillColor: colourItem.fillColor || null, strokeColor: !colourItem.strokeColor || colourItem.strokeColor === "none" ? null : colourItem.strokeColor, strokeWidth: colourItem.strokeWidth ?? style.strokeWidth }));
+    const profile = colourItem.strokeProfile || "uniform";
+    setDrawProfile(profile);
+    setProfileRounds((rounds) => ({ ...rounds, [profile]: roundOf(colourItem) }));
+    setDrawArrows({ start: colourItem.arrowStart || "none", end: colourItem.arrowEnd || "none" });
+    const brushKind = colourItem.brushKind;
+    if (brushKind) {
+      // A brushed line: its brush (the chosen one when it is that kind, else the first of that kind), tip and weight.
+      setBrushPrefs((prefs) => {
+        const own = prefs.list.find((item) => item.id === prefs.selected && item.kind === brushKind) || prefs.list.find((item) => item.kind === brushKind);
+        return { ...prefs, selected: own ? own.id : prefs.selected, tip: colourItem.brushTip || prefs.tip };
+      });
+      if (colourItem.strokeWidth) setBrushWeight(colourItem.strokeWidth);
+    }
+    setDrawDash((dash) => (colourItem.strokeDash != null
+      ? { on: true, dash: colourItem.strokeDash, gap: colourItem.strokeGap || 0, dash2: colourItem.strokeDash2 || 0, gap2: colourItem.strokeGap2 || 0 }
+      : { ...dash, on: false }));
+  }, [colourItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A selected Circle-tool oval shows its options in the Circle panel (also after undo / redo changes them).
+  const selectedOvalKey = colourItem?.type === "drawing" && colourItem.oval ? `${colourItem.oval.start}|${colourItem.oval.end}|${colourItem.oval.inner}|${colourItem.oval.close}` : "";
+  useEffect(() => {
+    if (!selectedOvalKey || !colourItem?.oval) return;
+    const { start, end, inner, close } = colourItem.oval;
+    setOvalOptions({ start, end, inner, close });
+  }, [selectedOvalKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A selected Rectangle-tool rectangle shows its corners in the Rectangle panel (also after undo / redo).
+  const selectedRectKey = colourItem?.type === "drawing" && colourItem.rect ? `${colourItem.rect.radii.join(",")}|${colourItem.rect.locked}` : "";
+  useEffect(() => {
+    if (!selectedRectKey || !colourItem?.rect) return;
+    setRectOptions({ radii: [...colourItem.rect.radii] as RectOptions["radii"], locked: colourItem.rect.locked });
+  }, [selectedRectKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // ⇄ / Shift+X: a character's fill colour and outline colour trade places.
   const swapBoxColours = () => {
+    if (fillStrokeUsesDraw) { applyDrawStyle({ fillColor: drawStyle.strokeColor, strokeColor: drawStyle.fillColor }); return; }
     if (boxState.kind !== "character" || !boxState.fillOriginal || !boxState.strokeOriginal || !boxState.fill || !boxState.stroke) return;
     const { fillOriginal, strokeOriginal, fill, stroke } = boxState;
     mutateSelected((item) => { item.colorReplacements = withBoxRule(withBoxRule(item.colorReplacements || [], fillOriginal, "fill", stroke), strokeOriginal, "stroke", fill); });
   };
   swapBoxColoursRef.current = swapBoxColours;
+  /** A click on the rail's Fill / Stroke: the square or the ring becomes the active box (double-click: its colour picker); the arrow swaps. */
+  const fillStrokeRailClick = (event?: React.MouseEvent<HTMLButtonElement>) => {
+    const part = (event?.target as Element | null)?.closest?.("[data-fs]")?.getAttribute("data-fs");
+    if (part === "swap") { swapBoxColours(); return; }
+    if (part !== "fill" && part !== "stroke") return;
+    setActiveBox(part);
+    if ((event?.detail || 0) < 2) return;
+    if (fillStrokeUsesDraw) setDrawPicker(part);
+    else openFillStroke(part);
+  };
+  drawModeRef.current = drawMode;
+  defaultDrawColoursRef.current = defaultDrawColours;
+  noneInActiveBoxRef.current = noneInActiveBox;
   // Eyedropper on a character: the original colour under the pointer goes into the active box.
   const pickBoxColour = (clientX: number, clientY: number) => {
     setBoxPicking(false);
@@ -1397,10 +1608,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   // ---- Fill/Stroke (<): text → its colour with Include Stroke / Shadow; a character → the colour in its
   // Fill / Stroke box; a picture → its fill; nothing selected → the stage background.
-  const openFillStroke = () => {
+  const openFillStroke = (boxArg?: "fill" | "stroke") => {
+    if (drawMode) { const box = boxArg || activeBox; setActiveBox(box); setDrawPicker(box); return; }
     if (editingTextRef.current || selected?.type === "text") { setTextFillStrokeOpen(true); return; }
     if (boxState.kind === "none") { showNotice("Fill/Stroke works on text, characters, pictures and the stage background."); return; }
-    const box = boxState[activeBox] ? activeBox : "fill";
+    const box = boxArg && boxState[boxArg] ? boxArg : boxState[activeBox] ? activeBox : "fill";
     if (!boxState[box]) { showNotice("Choose one of the character's colours first: Colour Dropper (i), then click it."); return; }
     setActiveBox(box);
     setBoxPicker(box);
@@ -1489,7 +1701,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const colourActionsRef = useRef({ lightDark: () => undefined as void, fillStroke: () => undefined as void, adjust: () => undefined as void, dropper: () => undefined as void });
   colourActionsRef.current = {
     lightDark: () => { setActiveTool((tool) => (tool === "tone" ? "select" : "tone")); setRailHighlight("colour"); },
-    fillStroke: openFillStroke,
+    fillStroke: () => openFillStroke(),
     adjust: openAdjust,
     dropper: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); },
   };
@@ -1690,7 +1902,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (entered && ids.some((id) => groupOf(id) !== entered)) { entered = null; enteredObjectGroupRef.current = null; setEnteredObjectGroup(null); }
     const groups = new Set(ids.map(groupOf).filter((group): group is string => Boolean(group) && group !== entered));
     const members = objects.filter((item) => item.group && groups.has(item.group) && !item.locked).map((item) => item.id);
-    return Array.from(new Set([...ids, ...members]));
+    // An Illustrator group inside a layer: a click on one shape picks the whole group.
+    const shapeGroups = new Set(ids.map((id) => objects.find((item) => item.id === id)?.shapeGroup).filter((group): group is string => Boolean(group)));
+    const shapeMembers = objects.filter((item) => item.shapeGroup && shapeGroups.has(item.shapeGroup) && !item.locked).map((item) => item.id);
+    return Array.from(new Set([...ids, ...members, ...shapeMembers]));
   }, []);
   const selectFromCanvas = useCallback((id: string | null) => {
     const ids = id ? withObjectGroups([id]) : [];
@@ -2063,6 +2278,42 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         setRailHighlight("edit");
         return;
       }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "p") {
+        // Pen tool (Illustrator P).
+        event.preventDefault();
+        setActiveTool("pen");
+        setPenMode("pen");
+        setRailHighlight("draw");
+        return;
+      }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "b") {
+        // Brush tool (Illustrator B).
+        event.preventDefault();
+        setActiveTool("brush");
+        setRailHighlight("draw");
+        return;
+      }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "l") {
+        // Circle tool (Animate's Oval, Illustrator's Ellipse L).
+        event.preventDefault();
+        setActiveTool("circle");
+        setRailHighlight("draw");
+        return;
+      }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "m") {
+        // Rectangle tool (Illustrator M; Shift+M stays Create Tween).
+        event.preventDefault();
+        setActiveTool("rect");
+        setRailHighlight("draw");
+        return;
+      }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "n") {
+        // Pencil tool (Illustrator N).
+        event.preventDefault();
+        setActiveTool("pencil");
+        setRailHighlight("draw");
+        return;
+      }
       if (plainKey && event.key.toLowerCase() === "q") {
         // Free Transform is part of the Selection tool now; Q keeps working as a shortcut to it.
         event.preventDefault();
@@ -2091,7 +2342,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         return;
       }
       if (plainKey && !event.shiftKey && event.key.toLowerCase() === "a") {
-        // Direct select (Animate's Sub-selection tool, A).
+        // Direct Selection (Illustrator's A), also from the Pen / Pencil (a path being drawn is kept).
         event.preventDefault();
         setActiveTool("direct");
         setRailHighlight("edit");
@@ -2181,7 +2432,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (!event.altKey && (event.code === "KeyC" || event.code === "KeyV") && document.querySelector(".cb-symbol-sel")) return;
       // A native pose open in place: the part shortcuts are its editor's (⌘C / ⌘X / ⌘V, ⌘F / ⌘B paste in front / back, ⌘↑ / ⌘↓ arrange,
       // ⌘D duplicate, ⌘G group), as they were the older pose view's: the scene's own (its layers, the character) never run then.
-      if (nativePoseOpenRef.current && !event.altKey && ["KeyC", "KeyX", "KeyV", "KeyF", "KeyB", "KeyD", "KeyG", "ArrowUp", "ArrowDown"].includes(event.code)) return;
+      if (nativePoseOpenRef.current && !event.altKey && ["KeyC", "KeyX", "KeyV", "KeyF", "KeyB", "KeyD", "KeyG", "ArrowUp", "ArrowDown", "BracketRight", "BracketLeft"].includes(event.code)) return;
       if (symbolPoseKeyRef.current?.(event)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
       const key = event.key.toLowerCase();
       // Copy / Cut / Paste layers (in text boxes these stay normal text copy and paste, above).
@@ -2196,11 +2447,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         else clipboardActionsRef.current.paste(event.shiftKey);
         return;
       }
-      // Arrange: Cmd+Shift+Up / Down = front / back, Cmd+Up / Down = one step.
-      if (!event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedIdsRef.current.length > 0) {
+      // Arrange: Cmd+Shift+Up / Down = front / back, Cmd+Up / Down = one step (Animate); Cmd+] / [ with or without Shift too (Illustrator).
+      if (!event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown" || event.code === "BracketRight" || event.code === "BracketLeft") && selectedIdsRef.current.length > 0) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        const up = event.key === "ArrowUp";
+        const up = event.key === "ArrowUp" || event.code === "BracketRight";
         clipboardActionsRef.current.arrange(event.shiftKey ? (up ? "front" : "back") : (up ? "forward" : "backward"));
         return;
       }
@@ -2217,6 +2468,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         changeSelection((draftRef.current?.objects || []).filter((item) => item.type !== "background" && item.type !== "audio").map((item) => item.id));
         return;
       }
+      // A Pen path being drawn: ⌘Z / ⇧⌘Z take back / put back its points (components/PenOverlay), not the last change.
+      if (key === "z" && document.body.dataset.cbPenDraft) return;
       if (key === "z") {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -2363,6 +2616,150 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     selectObject(object.id);
     scrubHistoryRef.current = "recorded"; // adding the text was the undo step
     setEditingText({ id: object.id, nonce: Date.now() });
+  };
+  /** Pen tool: the finished path becomes one drawing layer (one undo step) and is selected, ready for Add / Delete / Convert anchor. */
+  /** A finished Pen / Pencil / Brush path as a styled drawing (the panels' stroke, brush and colours), centred on its x, y. */
+  const buildPenDrawing = (anchors: import("@/types").DrawAnchor[], closed: boolean): EditorObject => {
+    if (activeToolRef.current === "brush") {
+      // Brush: a painted line in the stroke colour (black when the stroke is None), no fill, with the panel's brush and tip.
+      const brush = brushPrefs.list.find((item) => item.id === brushPrefs.selected) || brushPrefs.list[0];
+      const painted = makeDrawing(anchors, closed, `drawing-${Date.now()}`, brush ? brush.name : "Brush", { strokeColor: drawStyle.strokeColor || "#000000", strokeWidth: brushWeight });
+      painted.brushKind = brush?.kind || "scribble";
+      painted.brushTip = brushPrefs.tip;
+      return painted;
+    }
+    const object = makeDrawing(anchors, closed, `drawing-${Date.now()}`, "Drawing", { strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined });
+    applyPencilStroke(object);
+    return object;
+  };
+  const createDrawing = (anchors: import("@/types").DrawAnchor[], closed: boolean) => {
+    if (!project) return;
+    const object = buildPenDrawing(anchors, closed);
+    mutate((data) => placeDrawing(data, object));
+    selectObject(object.id);
+  };
+  /**
+   * The layer new drawings go on (Animate / Illustrator: the current layer): the selected shape's layer, else the layer picked on
+   * the timeline, else the layer the last drawing went on. A character's, a hidden or a locked layer can't take them.
+   */
+  const drawLayerRef = useRef<string | null>(null);
+  const currentDrawLayer = (data: EditorData): string | null => {
+    const picked = selectedIdsRef.current.map((id) => data.objects.find((item) => item.id === id)).filter((item): item is EditorObject => Boolean(item));
+    const keys = [...picked.map(layerKeyOf), ...selectionLayerIds(frameSelectionRef.current), ...(drawLayerRef.current ? [drawLayerRef.current] : [])];
+    for (const key of keys) {
+      if (isGroupRow(key)) continue;
+      const members = layerMembers(data.objects, key);
+      if (!members.length || members.some((item) => item.locked || item.hidden)) continue;
+      if (members.every((item) => item.type === "empty" || sharesLayers(item))) return key;
+    }
+    return null;
+  };
+  /** A new drawing on the current layer's keyframe at the playhead (several drawings share it); with none, on a new layer that becomes current. */
+  const placeDrawing = (data: EditorData, object: EditorObject) => {
+    const key = currentDrawLayer(data);
+    if (key) {
+      const members = layerMembers(data.objects, key);
+      const empty = members.find((item) => item.type === "empty" && inLayerSpan(item, playhead)) || (members.length === 1 && members[0].type === "empty" ? members[0] : undefined);
+      if (empty) {
+        // The layer's blank keyframe takes the drawing (its frames, its layer).
+        object.startTime = empty.startTime;
+        if (empty.actionDurationMs) object.actionDurationMs = empty.actionDurationMs; else delete object.actionDurationMs;
+        if (empty.layer) object.layer = empty.layer;
+        if (empty.layerName) object.layerName = empty.layerName;
+        data.objects.splice(data.objects.indexOf(empty), 1, object);
+        drawLayerRef.current = layerKeyOf(object);
+        return;
+      }
+      if (joinLayer(data, [object], key, playhead)) { drawLayerRef.current = key; return; }
+    }
+    // A new layer, named as Animate names them, made current for the drawings that follow.
+    const names = new Set(data.objects.map((item) => item.layerName).filter(Boolean));
+    let number = new Set(data.objects.map(layerKeyOf)).size + 1;
+    while (names.has(`Layer ${number}`)) number += 1;
+    object.layerName = `Layer ${number}`;
+    object.layer = object.id;
+    data.objects.push(object);
+    drawLayerRef.current = object.id;
+  };
+  /** The Pencil Stroke panel's stroke on a new drawing: shape, Round edge, arrowheads and dashes. */
+  const applyPencilStroke = (object: EditorObject) => {
+    object.strokeProfile = drawProfile;
+    object.strokeRound = profileRounds[drawProfile];
+    if (drawArrows.start !== "none") object.arrowStart = drawArrows.start;
+    if (drawArrows.end !== "none") object.arrowEnd = drawArrows.end;
+    writeDash(object, drawDash);
+  };
+  /** Circle tool: an oval in this stage box with the Circle panel's options, in the Fill and Stroke colours; one new layer, one undo step. */
+  const buildOval = (box: ShapeBox): EditorObject | null => {
+    const paths = ovalPaths(box, ovalOptions);
+    if (!paths.length) return null;
+    const object = recentre({ id: `drawing-${Date.now()}`, type: "drawing", name: "Circle", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths,
+      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined, strokeCap: "round", oval: { ...ovalOptions, box } });
+    applyPencilStroke(object);
+    return object;
+  };
+  const createOval = (box: ShapeBox) => {
+    if (!project) return;
+    const object = buildOval(box);
+    if (!object) return;
+    mutate((data) => placeDrawing(data, object));
+    selectObject(object.id);
+  };
+  /** Circle panel: the options set the next circle and reshape every selected Circle-tool oval (one undo step). */
+  const applyOval = (patch: Partial<OvalOptions>) => {
+    const next = { ...ovalOptions, ...patch };
+    setOvalOptions(next);
+    const ids = drawingIds().filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.oval);
+    if (!ids.length) return;
+    mutate((data) => {
+      data.objects.forEach((item, index) => {
+        if (!ids.includes(item.id) || !item.oval) return;
+        const oval = { ...item.oval, ...patch };
+        const paths = ovalPaths(oval.box, oval);
+        if (paths.length) data.objects[index] = recentre({ ...item, oval, paths });
+      });
+    });
+  };
+  /** Rectangle tool: a rectangle in this stage box with the Rectangle panel's corners, in the Fill and Stroke colours; one new layer, one undo step. */
+  const buildRect = (box: ShapeBox): EditorObject | null => {
+    const paths = rectPaths(box, rectOptions);
+    if (!paths.length) return null;
+    const object = recentre({ id: `drawing-${Date.now()}`, type: "drawing", name: "Rectangle", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths,
+      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined, strokeCap: "round",
+      rect: { radii: [...rectOptions.radii] as RectOptions["radii"], locked: rectOptions.locked, box } });
+    applyPencilStroke(object);
+    return object;
+  };
+  const createRect = (box: ShapeBox) => {
+    if (!project) return;
+    const object = buildRect(box);
+    if (!object) return;
+    mutate((data) => placeDrawing(data, object));
+    selectObject(object.id);
+  };
+  /** Rectangle panel: the corners set the next rectangle and reshape every selected Rectangle-tool rectangle (one undo step). */
+  const applyRect = (patch: Partial<RectOptions>) => {
+    const next = { ...rectOptions, ...patch };
+    setRectOptions(next);
+    const ids = drawingIds().filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.rect);
+    if (!ids.length) return;
+    mutate((data) => {
+      data.objects.forEach((item, index) => {
+        if (!ids.includes(item.id) || !item.rect) return;
+        const rect = { ...item.rect, ...patch };
+        const paths = rectPaths(rect.box, rect);
+        if (paths.length) data.objects[index] = recentre({ ...item, rect, paths });
+      });
+    });
+  };
+  /** An edit of a drawing's points (null: the layer had its last point deleted and goes away). */
+  const editDrawing = (id: string, paths: import("@/types").DrawPath[] | null) => {
+    mutate((data) => {
+      const index = data.objects.findIndex((item) => item.id === id);
+      if (index < 0) return;
+      if (!paths) { data.objects.splice(index, 1); return; }
+      data.objects[index] = recentre({ ...data.objects[index], paths, oval: undefined, rect: undefined }); // its points were edited: no longer a Circle / Rectangle-tool shape
+    });
   };
   const addText = () => { if (project) createTextAt(project.width / 2, project.height / 2); };
   const typeText = (id: string, text: string) => {
@@ -2775,10 +3172,28 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }), stamp);
     const selectedIds = new Set(selectedIdsRef.current);
     mutate((data) => {
-      // Plain paste with one layer selected (Animate): text, images and shapes go onto that layer.
-      const target = where === "top" && selectedIds.size === 1 ? data.objects.find((item) => selectedIds.has(item.id)) : undefined;
       const sharing = pasted.filter(sharesLayers);
-      if (target && target.type !== "empty" && sharing.length && joinLayer(data, sharing, layerKeyOf(target))) {
+      // Paste in front / in back (Illustrator) of shapes on one layer: on that layer, right above / below them.
+      const pickedHere = data.objects.filter((item) => selectedIds.has(item.id));
+      const pickedKeys = new Set(pickedHere.map(layerKeyOf));
+      if (where !== "top" && pickedHere.length && pickedKeys.size === 1 && sharing.length === pasted.length && pickedHere.every(sharesLayers)) {
+        const key = [...pickedKeys][0], ref = pickedHere[where === "front" ? pickedHere.length - 1 : 0];
+        for (const item of pasted) {
+          item.layer = key;
+          if (ref.layerName) item.layerName = ref.layerName; else delete item.layerName;
+          item.startTime = ref.startTime;
+          if (ref.actionDurationMs) item.actionDurationMs = ref.actionDurationMs; else delete item.actionDurationMs;
+          delete item.group; delete item.groupName;
+          if (ref.group) { item.group = ref.group; if (ref.groupName) item.groupName = ref.groupName; }
+        }
+        const at = data.objects.indexOf(ref) + (where === "front" ? 1 : 0);
+        data.objects.splice(at, 0, ...pasted);
+        return;
+      }
+      // Plain paste (Animate / Illustrator): text, images and shapes go onto the selected layer, else the current drawing layer.
+      const target = where === "top" && selectedIds.size === 1 ? data.objects.find((item) => selectedIds.has(item.id)) : undefined;
+      const key = target && target.type !== "empty" ? layerKeyOf(target) : where === "top" && !selectedIds.size ? currentDrawLayer(data) : null;
+      if (key && sharing.length && joinLayer(data, sharing, key, playhead)) {
         data.objects.push(...pasted.filter((item) => !sharing.includes(item)));
         return;
       }
@@ -2947,6 +3362,26 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (ids.size === 0) return;
     mutate((data) => {
       const objects = data.objects;
+      // Shapes on one shared layer (Illustrator): they move in the layer's own stacking, and the layer keeps its place.
+      const picked = objects.filter((item) => ids.has(item.id));
+      const keys = new Set(picked.map(layerKeyOf));
+      if (keys.size === 1) {
+        const key = [...keys][0];
+        const slots = objects.map((item, index) => (layerKeyOf(item) === key ? index : -1)).filter((index) => index >= 0);
+        if (slots.length > picked.length) {
+          let members = slots.map((index) => objects[index]);
+          if (mode === "front" || mode === "back") {
+            const moving = members.filter((item) => ids.has(item.id)), rest = members.filter((item) => !ids.has(item.id));
+            members = mode === "front" ? [...rest, ...moving] : [...moving, ...rest];
+          } else if (mode === "forward") {
+            for (let index = members.length - 2; index >= 0; index -= 1) if (ids.has(members[index].id) && !ids.has(members[index + 1].id)) [members[index], members[index + 1]] = [members[index + 1], members[index]];
+          } else {
+            for (let index = 1; index < members.length; index += 1) if (ids.has(members[index].id) && !ids.has(members[index - 1].id)) [members[index], members[index - 1]] = [members[index - 1], members[index]];
+          }
+          slots.forEach((slot, index) => { objects[slot] = members[index]; });
+          return;
+        }
+      }
       if (mode === "front" || mode === "back") {
         const moving = objects.filter((item) => ids.has(item.id));
         const rest = objects.filter((item) => !ids.has(item.id));
@@ -4254,6 +4689,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // The older pose view's part shortcuts (copy / paste parts, flip, nudge, group, delete…) leave a native pose to its own editor.
   const nativePoseOpen = Boolean(nativeInPlace && nativeInPlace !== "checking");
   nativePoseOpenRef.current = nativePoseOpen;
+  /** A drawing tool (or Open Select) with a character open in place: it works inside the character (NativePoseEditor). */
+  const nativeDrawTool: NativeDrawTool | null = nativePoseOpen && (activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect" || activeTool === "direct") ? {
+    mode: activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : activeTool === "circle" ? "circle" : activeTool === "rect" ? "rect" : "direct",
+    penStyle: { strokeColor: drawStyle.strokeColor || "none", strokeWidth: activeTool === "brush" ? brushWeight : drawStyle.strokeWidth, smooth: pencilSmooth, fillColor: drawStyle.fillColor || undefined, brush: activeTool === "brush" },
+    shapePaths: activeTool === "circle" ? (box) => ovalPaths(box, ovalOptions) : activeTool === "rect" ? (box) => rectPaths(box, rectOptions) : undefined,
+    build: (input) => ("box" in input ? (activeTool === "circle" ? buildOval(input.box) : buildRect(input.box)) : buildPenDrawing(input.anchors, input.closed)),
+    onMode: (mode) => { setPenMode(mode); setActiveTool("pen"); },
+  } : null;
   symbolDuplicateRef.current = () => {
     if (nativePoseOpen) return false; // a native pose open in place: its editor takes these keys
     if (!symbolView || !symbolLevelNow) return false;
@@ -5051,6 +5494,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
     const deleteSelectedObject = (event: KeyboardEvent) => {
       if (scaleRotateOpenRef.current || (event.key !== "Delete" && event.key !== "Backspace") || isEditableTarget(event.target)) return;
+      // Direct Selection has points or a segment selected: Delete removes those (components/DirectOverlay), not the layer.
+      if (document.body.dataset.cbPoints) return;
       // Frames are selected in the pose timeline: Delete is theirs (it clears the drawing of the selected keyframes), never the layer's part.
       if (document.querySelector(".cb-symbol-sel")) return;
       const frames = frameSelectionFromCanvasRef.current ? null : frameSelectionRef.current;
@@ -5111,6 +5556,25 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       event.preventDefault();
       event.stopPropagation();
       const picked = draft.objects.filter((item) => selectedObjectIds.includes(item.id) && item.type !== "background" && item.type !== "audio" && item.type !== "empty");
+      // Illustrator groups inside one layer: shapes (and text, pictures) sharing a layer group there; the timeline keeps the layer's row.
+      const shapeGroups = new Set(picked.map((item) => item.shapeGroup).filter((group): group is string => Boolean(group)));
+      if (event.shiftKey && shapeGroups.size) {
+        mutate((data) => { for (const item of data.objects) if (item.shapeGroup && shapeGroups.has(item.shapeGroup)) delete item.shapeGroup; });
+        showNotice(shapeGroups.size === 1 ? "Ungrouped." : `Ungrouped ${shapeGroups.size} groups.`);
+        return;
+      }
+      if (!event.shiftKey && picked.length >= 2 && new Set(picked.map(layerKeyOf)).size === 1 && picked.every(sharesLayers)) {
+        const groupId = `shapes-${Date.now().toString(36)}`, ids = new Set(picked.map((item) => item.id));
+        mutate((data) => {
+          for (const item of data.objects) if (ids.has(item.id)) item.shapeGroup = groupId;
+          // A group left with one member is no group.
+          const left = new Map<string, number>();
+          data.objects.forEach((item) => { if (item.shapeGroup) left.set(item.shapeGroup, (left.get(item.shapeGroup) || 0) + 1); });
+          for (const item of data.objects) if (item.shapeGroup && (left.get(item.shapeGroup) || 0) < 2) delete item.shapeGroup;
+        });
+        showNotice(`Grouped ${picked.length} objects on this layer — a click selects the group; Open Select (A) reaches inside it.`);
+        return;
+      }
       if (event.shiftKey) {
         const groups = new Set(picked.map((item) => item.group).filter(Boolean));
         if (!groups.size) { showNotice("Select a group to ungroup it (⇧⌘G)."); return; }
@@ -5227,7 +5691,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         stepOutObjectGroup();
         return;
       }
+      // Circle / Rectangle: Escape lets go of the shape just drawn, so the panel sets up the next one without changing it.
+      if (event.key === "Escape" && (activeToolRef.current === "circle" || activeToolRef.current === "rect") && selectedIdsRef.current.length) {
+        event.preventDefault();
+        selectObject(null);
+        return;
+      }
 
+      if (event.key === "Enter" && activeToolRef.current === "pen") return; // the Pen tool ends its path with Return
       if (event.key === "Enter" && activeToolRef.current === "reflect") {
         // Reflect tool + Enter = the Reflect dialog (Illustrator); otherwise Enter plays (Animate).
         event.preventDefault();
@@ -5256,6 +5727,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
 
       const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      // Direct Selection has points selected: the arrows nudge them (components/DirectOverlay), not the layers.
+      if (arrows[event.key] && document.body.dataset.cbPoints) return;
       // A native pose open in place: arrows nudge its parts, H flips them, ⌘D / ⌘G duplicate / group them, all in its editor. The scene's
       // nudge, flip, duplicate and group of the selected character must not run as well.
       if (nativePoseOpenRef.current && (arrows[event.key] || event.code === "KeyH" || ((event.metaKey || event.ctrlKey) && (event.code === "KeyD" || event.code === "KeyG")))) return;
@@ -6144,12 +6617,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <ToolGroup label="Edit" panelTitle="Edit" panelClassName="cb-edit-flyout cb-vflyout" openOnClick
             icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
             active={railHighlight === "edit"} onPress={() => setRailHighlight("edit")}
-            title={lastEditTool === "direct" ? "Direct select tool (A): like Select, but the selection is a thin light-blue outline with no transform handles" : lastEditTool === "scale" ? "Scale tool (S)" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
+            title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S)" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
             onPrimary={() => setActiveTool(lastEditTool)}
             items={[
               // One dark box: Transform while its panel is open, else the current tool.
               { id: "select", label: "Select", shortcut: "V", icon: <SelectIcon />, active: !transformOpen && activeTool === "select", onSelect: () => setActiveTool("select") },
-              { id: "direct", label: "Open Select", shortcut: "A", icon: <DirectSelectIcon />, active: !transformOpen && activeTool === "direct", title: "Direct select (A): select and move like Select, but the selection is a thin light-blue outline with no transform handles", onSelect: () => setActiveTool("direct") },
+              { id: "direct", label: "Open Select", shortcut: "A", icon: <DirectSelectIcon />, active: !transformOpen && activeTool === "direct", title: "Direct Selection (A, Illustrator): click a point (Shift adds) or a segment; drag points, handles and segments; a marquee picks points; arrows nudge, Delete removes them. Hold ⌘ with the Pen or Pencil for it", onSelect: () => setActiveTool("direct") },
               { id: "transform", label: "Transform", shortcut: spacedShortcut(transformShortcut), icon: <TransformIcon />, active: transformOpen, title: "Open or close the Transform panel", onSelect: () => setTransformOpen((open) => !open) },
               { id: "scale", label: "Scale", shortcut: "S", icon: <ScaleIcon />, active: !transformOpen && activeTool === "scale", onSelect: () => setActiveTool("scale") },
               { id: "reflect", label: "Reflect", shortcut: "O", icon: <ReflectIcon />, active: !transformOpen && activeTool === "reflect", onSelect: () => setActiveTool("reflect") },
@@ -6157,20 +6630,86 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <ToolGroup label="Text" icon={<TextIcon />} active={railHighlight === "text"} onPress={() => setRailHighlight("text")} buttonRef={textRailRef}
             title="Text tool (T): click the canvas to type; double-click, hold, or T then Return, for the Text panel"
             onPrimary={() => setActiveTool("text")} onOpenPanel={() => setTextPanelOpen((open) => !open)} panelOpen={textPanelOpen} />
-          <ToolGroup label="Colour" panelTitle="Colour" panelClassName="cb-colour-flyout" icon={<ColourIcon />} active={railHighlight === "colour"} onPress={() => setRailHighlight("colour")} title="Colour: light/dark, fill and stroke, find and replace, adjust colour and the colour dropper"
+          <ToolGroup label="Colour" panelTitle="Colour" panelClassName="cb-colour-flyout" icon={<ColourStateIcon fill={railFill} stroke={railStroke} front={activeBox} />} active={railHighlight === "colour"}
+            onPrimary={fillStrokeRailClick} primaryDoubleClick buttonClassName="cb-colour-rail" moreHint="click+hold, or click the corner mark, for the Colour tools" onPress={() => setRailHighlight("colour")} title="Fill / Stroke: click the square (fill) or the ring (stroke) to make it active, double-click it for its colour; the arrow swaps (Shift+X). X switches, D = white fill / black stroke, / = None"
             items={[
               { id: "light-dark", label: "Light/Dark", shortcut: "⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours on the selected character, or a text layer, to make them lighter or darker (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
-              { id: "fill-stroke", label: "Fill/Stroke", shortcut: "<", icon: <FillStrokeIcon />, title: "Fill/Stroke: choose a colour for the selection (text: with an outline or a shadow)", onSelect: openFillStroke },
               { id: "find-replace", label: "Find/Replace", shortcut: "⇧⌘F", icon: <FindReplaceIcon />, active: findReplaceOpen, title: "Find and Replace: colour, text or font", onSelect: () => setFindReplaceOpen(true) },
               { id: "adjust", label: "Adjust colour", shortcut: "⌘ J", icon: <AdjustColourIcon />, active: Boolean(adjust), title: "Adjust colour balance of the selected character or text", onSelect: openAdjust },
-              { id: "dropper", label: "Colour Dropper", shortcut: "i", icon: <EyedropperIcon />, active: activeTool === "eyedropper", title: "Colour Dropper: click the canvas to copy a colour (or a text layer's style) onto the selection", onSelect: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); } },            ]} />
-          <ToolGroup label="Draw" panelTitle="Draw" icon={<DrawIcon />} active={railHighlight === "draw"} onPress={() => setRailHighlight("draw")} title="Draw: the drawing tools (coming soon)">
-            <p className="cb-draw-soon">Drawing tools coming soon</p>
+              { id: "dropper", label: "Colour Dropper", shortcut: "i", icon: <EyedropperIcon />, active: activeTool === "eyedropper", title: "Colour Dropper: click the canvas to copy a colour (or a text layer's style) onto the selection", onSelect: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); } },            ]}>
           </ToolGroup>
+          <ToolGroup label="Draw" panelTitle="Draw" panelClassName="cb-colour-flyout cb-draw-flyout" icon={<DrawIcon />} active={railHighlight === "draw"} onPress={() => setRailHighlight("draw")} title="Draw: pen, pencil, brush, circle, rectangle and library"
+            items={[
+              { id: "pen", label: "Pen tool", shortcut: "P", icon: <PenToolIcon />, active: activeTool === "pen", title: "Pen tool (P): click to place points, drag to curve them; Return or double-click ends the path, a click on the first point closes it", onSelect: () => { setActiveTool("pen"); setPenMode("pen"); setRailHighlight("draw"); } },
+              { id: "pencil", label: "Pencil tool", shortcut: "N", icon: <PencilToolIcon />, active: activeTool === "pencil", title: "Pencil tool (N): drag to draw a smooth line; drag from the end of a line to carry it on, or across a line to reshape it", onSelect: () => { setActiveTool("pencil"); setRailHighlight("draw"); } },
+              { id: "brush", label: "Brush tool", shortcut: "B", icon: <BrushToolIcon />, active: activeTool === "brush", title: "Brush tool (B): drag to paint with the Brush Stroke panel's brush and tip", onSelect: () => { setActiveTool("brush"); setRailHighlight("draw"); } },
+              { id: "circle", label: "Circle", shortcut: "L", icon: <CircleToolIcon />, active: activeTool === "circle", title: "Circle (L): drag to draw an oval (Shift: a circle, Option: from the centre); click to type its size", onSelect: () => { setActiveTool("circle"); setRailHighlight("draw"); } },
+              { id: "rectangle", label: "Rectangle", shortcut: "M", icon: <RectangleToolIcon />, active: activeTool === "rect", title: "Rectangle (M): drag to draw a rectangle (Shift: a square, Option: from the centre); click to type its size", onSelect: () => { setActiveTool("rect"); setRailHighlight("draw"); } },
+              { id: "library", label: "Library", shortcut: "⌘L", icon: <LibraryToolIcon />, disabled: true, title: "Library: coming next" },
+            ]} />
           <ToolGroup label="Align" panelTitle="Align" panelClassName="cb-align-flyout" icon={<AlignIcon />} active={railHighlight === "align"} onPress={() => setRailHighlight("align")} title="Align and distribute the selected layers">
             <AlignPanel run={runAlign} alignToStage={alignToStage} setAlignToStage={setAlignToStage} />
           </ToolGroup>
         </aside>
+        {activeTool === "pen" && (
+          <div className="cb-light-dark cb-pen-panel" style={{ left: penPanelPosition.left, top: penPanelPosition.top }} role="dialog" aria-label="Pen">
+            <header><PanelClose onClose={() => setActiveTool("select")} label="Close Pen" />Pen</header>
+            <div className="cb-pen-panel-grid">
+              {([
+                { id: "pen", label: "Pen tool (P)", icon: <PenPanelIcon />, title: "Pen tool (P): click to place points, drag to curve them" },
+                { id: "add", label: "Add Anchor (+)", icon: <AddAnchorIcon />, title: "Add Anchor (+): click a line of the selected drawing to add a point" },
+                { id: "convert", label: <>Add anchor (<ShiftGlyph />+C)</>, icon: <ConvertAnchorIcon />, title: "Convert anchor (Shift+C): click a point to switch corner / curve, or drag from it to pull handles" },
+                { id: "delete", label: "Delete Anchor (+)", icon: <DeleteAnchorIcon />, title: "Delete Anchor (−): click a point of the selected drawing to remove it" },
+              ] as const).map((item) => (
+                <button key={item.id} type="button" className={penMode === item.id ? "active" : ""} title={item.title} onClick={() => setPenMode(item.id)}>
+                  {item.icon}<span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {activeTool === "pencil" && (
+          <PencilStrokePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
+            profile={drawProfile} rounds={profileRounds}
+            onProfile={(profile) => applyDrawStroke({ profile })}
+            onRound={(profile, round) => applyDrawStroke({ profile, round })}
+            expanded={pencilOptions} onExpanded={setPencilOptions}
+            smoothLevel={Math.round(pencilSmooth / 25)} onSmoothLevel={(level) => setPencilSmooth(level * 25)}
+            onSmooth={smoothSelectedDrawings} canSmooth={colourItem?.type === "drawing"}
+            weight={drawStyle.strokeWidth} onWeight={(value) => applyDrawStroke({ strokeWidth: value })}
+            arrows={drawArrows} onArrow={(which, kind) => applyDrawStroke(which === "start" ? { arrowStart: kind } : { arrowEnd: kind })}
+            dash={drawDash} onDash={(patch) => applyDrawStroke({ dash: patch })} />
+        )}
+        {activeTool === "brush" && (
+          <BrushStrokePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
+            brushes={brushPrefs.list} selected={brushPrefs.selected} onSelect={(id) => applyBrush({ select: id })}
+            tip={brushPrefs.tip} onTip={(tip) => applyBrush({ tip })}
+            liked={brushPrefs.liked} onLike={brushActions.like} onAddFromLibrary={brushActions.addFromLibrary}
+            onCreate={brushActions.create} onDelete={brushActions.remove} onRename={brushActions.rename} />
+        )}
+        {activeTool === "circle" && (
+          <CirclePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
+            options={ovalOptions} onChange={applyOval} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
+            editing={Boolean(colourItem?.type === "drawing" && colourItem.oval)} />
+        )}
+        {activeTool === "rect" && (
+          <RectanglePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
+            options={rectOptions} onChange={applyRect} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
+            editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
+        )}
+        {circleSize && (
+          <CircleSizeDialog key={circleSize.kind} title={circleSize.kind === "rect" ? "Rectangle" : "Circle"}
+            initial={circleSize.kind === "rect" ? lastRectSize.current : lastCircleSize.current} onCancel={() => setCircleSize(null)}
+            onDone={(size) => {
+              const { kind, at, fromCentre } = circleSize;
+              (kind === "rect" ? lastRectSize : lastCircleSize).current = size;
+              setCircleSize(null);
+              // Illustrator: the click is the top-left corner; Option-click centres it there.
+              const x0 = fromCentre ? at.x - size.width / 2 : at.x, y0 = fromCentre ? at.y - size.height / 2 : at.y;
+              const box = { x0, y0, x1: x0 + size.width, y1: y0 + size.height };
+              if (kind === "rect") createRect(box); else createOval(box);
+            }} />
+        )}
         {activeTool === "tone" && (
           <div className="cb-light-dark" style={{ left: toneBarPosition.left, top: toneBarPosition.top }} role="dialog" aria-label="Light/Dark">
             <header><PanelClose onClose={() => setActiveTool("select")} label="Close Light/Dark" />Light/Dark</header>
@@ -6198,6 +6737,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         )}
         {adjust && (
           <AdjustColourDialog hasShadow={adjust.hasShadow} targetLabel={adjust.label} onPreview={previewAdjust} onCreate={createAdjust} onCancel={cancelAdjust} />
+        )}
+        {drawPicker && (
+          <ColourPicker
+            initial={(drawPicker === "fill" ? drawStyle.fillColor : drawStyle.strokeColor) || (drawPicker === "fill" ? "#ffffff" : "#000000")}
+            onOk={(hex) => { applyDrawStyle(drawPicker === "fill" ? { fillColor: hex } : { strokeColor: hex }); setDrawPicker(null); }}
+            onCancel={() => setDrawPicker(null)}
+          />
         )}
         {boxPicker && (boxPicker === "fill" ? boxState.fill : boxState.stroke) && (
           <ColourPicker
@@ -6260,7 +6806,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               })()}
             </div>
             {/* The empty bar: it will show the properties of the selected tool. */}
-            <div className="cb-tool-props-bar" aria-label="Tool properties" />
+            <div className="cb-tool-props-bar" aria-label="Tool properties">
+              {(activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect") && <DrawOptionsBar tool={activeTool}
+                weight={activeTool === "brush" ? brushWeight : drawStyle.strokeWidth} onWeight={(value) => (activeTool === "brush" ? applyBrushWeight(value) : applyDrawStroke({ strokeWidth: value }))}
+                profile={drawProfile} rounds={profileRounds} onProfile={(profile) => applyDrawStroke({ profile })} onSmooth={smoothSelectedDrawings}
+                brushes={brushPrefs.list} brush={brushPrefs.selected} brushTip={brushPrefs.tip} onBrush={(id) => applyBrush({ select: id })} />}
+            </div>
             {/* New / Open / Save / Export live in the tool rail's File group; only the export status stays here. */}
             <div className="cb-editor-project-actions">
               <Popover open={openPanel} anchorRef={openButtonRef} onClose={() => setOpenPanel(false)} placement="right" offset={10} className="cb-open-panel" aria-label="Open project">
@@ -6406,6 +6957,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               toolMode={activeTool === "scale" ? "scale" : activeTool === "zoom" ? "zoom" : activeTool === "text" ? "text" : "transform"}
               editingText={editingText}
               onCreateText={createTextAt}
+              penMode={nativePoseOpen ? null : activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : activeTool === "circle" ? "circle" : activeTool === "rect" ? "rect" : activeTool === "direct" && !symbolView && !nativePoseOpen ? "direct" : null}
+              penStyle={{ strokeColor: drawStyle.strokeColor || "none", strokeWidth: activeTool === "brush" ? brushWeight : drawStyle.strokeWidth, smooth: pencilSmooth, fillColor: drawStyle.fillColor || undefined, brush: activeTool === "brush" }}
+              penShape={activeTool === "circle" ? { paths: (box) => ovalPaths(box, ovalOptions), onShape: createOval, onClick: (at, fromCentre) => setCircleSize({ kind: "circle", at, fromCentre }) }
+                : activeTool === "rect" ? { paths: (box) => rectPaths(box, rectOptions), onShape: createRect, onClick: (at, fromCentre) => setCircleSize({ kind: "rect", at, fromCentre }) } : undefined}
+              onPenMode={(mode) => { setPenMode(mode); setActiveTool("pen"); }}
+              onPenCreate={createDrawing}
+              onPenEdit={editDrawing}
+              onRectCorners={(_id, radii, single) => applyRect(single ? { radii, locked: false } : { radii })}
               onEditText={startTextEdit}
               onTextInput={typeText}
               onTextEditEnd={() => endTextEdit(true)}
@@ -6503,7 +7062,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     colourPick={stageColourTool || frPicking || boxPicking ? handleStageColorPress : null}
                     onColourFrame={(frame) => { nativeColourRef.current = frame ? { objectId: target.objectId, frame } : null; }}
                     onScope={setNativeScope}
-                    pointTool={activeTool === "direct"}
+                    pointTool={false}
+                    drawTool={nativeDrawTool}
                     onPointTool={(on) => setActiveTool(on ? "direct" : "select")}
                     onNotice={showNotice}
                     placement={() => {

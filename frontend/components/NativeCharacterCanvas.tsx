@@ -91,10 +91,23 @@ export default function NativeCharacterCanvas({ object, seekMs, hueFilter, onCan
     const fit = playerFitOf(playerFrame?.()) ?? savedFit ?? null;
     const shown = viewRef.current;
     if (shown) {
-      const { view } = shown;
+      // The stage sends the part of the box on screen; where that reaches the box's edge, art drawn past the edge is drawn too.
+      const ink = character.extent(seekMs, fit), v0 = shown.view;
+      const x0 = ink && v0.x <= 0.001 ? Math.min(v0.x, ink.x0 - 0.01) : v0.x, y0 = ink && v0.y <= 0.001 ? Math.min(v0.y, ink.y0 - 0.01) : v0.y;
+      const x1 = ink && v0.x + v0.width >= 0.999 ? Math.max(v0.x + v0.width, ink.x1 + 0.01) : v0.x + v0.width, y1 = ink && v0.y + v0.height >= 0.999 ? Math.max(v0.y + v0.height, ink.y1 + 0.01) : v0.y + v0.height;
+      const view = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
       el.style.left = `${view.x * 100}%`; el.style.top = `${view.y * 100}%`; el.style.width = `${view.width * 100}%`; el.style.height = `${view.height * 100}%`;
       character.draw(el, seekMs, shown.scale, fit, view);
     } else {
+      // Art drawn inside the character past its box (the drawing tools): the canvas covers the box and that art too, so nothing is cut off.
+      const ink = character.extent(seekMs, fit);
+      if (ink && (ink.x0 < -0.001 || ink.y0 < -0.001 || ink.x1 > 1.001 || ink.y1 > 1.001)) {
+        const x0 = Math.min(0, ink.x0 - 0.01), y0 = Math.min(0, ink.y0 - 0.01), x1 = Math.max(1, ink.x1 + 0.01), y1 = Math.max(1, ink.y1 + 0.01);
+        const view = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        el.style.left = `${view.x * 100}%`; el.style.top = `${view.y * 100}%`; el.style.width = `${view.width * 100}%`; el.style.height = `${view.height * 100}%`;
+        character.draw(el, seekMs, Math.min(2, window.devicePixelRatio || 1), fit, view);
+        return;
+      }
       el.style.left = el.style.top = el.style.width = el.style.height = "";
       character.draw(el, seekMs, Math.min(2, window.devicePixelRatio || 1), fit);
     }

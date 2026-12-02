@@ -32,7 +32,8 @@ export type InstanceElement = {
   carried?: number;
 };
 export type BitmapElement = { k: "bitmap"; item: string; m: Matrix; /** Set on pictures the old editor placed as layers: what its saved values call them. */ name?: string; /** A picture placed as a layer sits centred in a container the old editor's values move: this is the picture's place inside it (m = container · local). */ local?: Matrix };
-export type FlaElement = ShapeElement | InstanceElement | BitmapElement;
+/** An Illustrator group inside one keyframe (CB: ⌘G on parts of one layer): a click on one picks them all. Not in Animate files. */
+export type FlaElement = (ShapeElement | InstanceElement | BitmapElement) & { group?: string };
 /** One shape-tween segment: start points A/B, then curves [isLine, cA.x, cA.y, aA.x, aA.y, cB.x, cB.y, aB.x, aB.y]. */
 export type MorphSegment = { a: [number, number]; b: [number, number]; curves: number[][]; f1: number; f2: number; s1: number; s2: number };
 export type Ease = { custom?: Array<[number, number]>; intensity?: number; method?: string };

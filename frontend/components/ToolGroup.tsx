@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import Popover from "@/components/Popover";
 import PanelClose from "@/components/PanelClose";
 
@@ -40,7 +40,8 @@ type Props = {
   icon: ReactNode;
   title: string;
   active?: boolean;
-  onPrimary?: () => void;
+  /** A plain click (gets the click, so the icon can tell which part was hit: Fill / Stroke). */
+  onPrimary?: (event?: MouseEvent<HTMLButtonElement>) => void;
   items?: ToolGroupItem[];
   /** Extra panel content below the items (Align options). */
   children?: ReactNode;
@@ -55,11 +56,17 @@ type Props = {
   panelOpen?: boolean;
   /** A single click both runs onPrimary and toggles the panel (Edit). */
   openOnClick?: boolean;
+  /** Double-clicks go to onPrimary too (Fill / Stroke: double-click a box for its colour picker); hold or the corner mark open the panel. */
+  primaryDoubleClick?: boolean;
+  /** Extra class on the rail button (the bigger Fill / Stroke button). */
+  buttonClassName?: string;
+  /** Replaces the "double-click, hold, or click the corner mark, for more" tooltip ending. */
+  moreHint?: string;
 };
 
 const LONG_PRESS_MS = 500;
 
-export default function ToolGroup({ label, icon, title, active = false, onPrimary, items = [], children, panelTitle, panelClassName = "", buttonRef, onPress, onOpenPanel, panelOpen = false, openOnClick = false }: Props) {
+export default function ToolGroup({ label, icon, title, active = false, onPrimary, items = [], children, panelTitle, panelClassName = "", buttonRef, onPress, onOpenPanel, panelOpen = false, openOnClick = false, primaryDoubleClick = false, buttonClassName = "", moreHint }: Props) {
   const ownRef = useRef<HTMLButtonElement>(null);
   const anchorRef = buttonRef || ownRef;
   const [open, setOpen] = useState(false);
@@ -78,12 +85,12 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
       <button
         type="button"
         ref={anchorRef}
-        className={`cb-tool-group-button ${active ? "active" : ""} ${open || panelOpen ? "open" : ""}`}
+        className={`cb-tool-group-button ${buttonClassName} ${active ? "active" : ""} ${open || panelOpen ? "open" : ""}`}
         aria-label={label}
         aria-haspopup={hasPanel ? "menu" : undefined}
         aria-expanded={hasPanel ? open || panelOpen : undefined}
         aria-pressed={onPrimary ? active : undefined}
-        title={hasPanel ? `${title} · double-click, hold, or click the corner mark, for more` : title}
+        title={hasPanel ? `${title} · ${moreHint || "double-click, hold, or click the corner mark, for more"}` : title}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           onPress?.();
@@ -100,11 +107,12 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
           if (longPressed.current) { longPressed.current = false; return; }
           // The second click of a double-click opens the panel (never closes it); the first one has
           // already done its usual job (the group's tool, or opening the panel).
-          if (hasPanel && event.detail >= 2) { if (onOpenPanel) { if (!panelOpen) onOpenPanel(); } else setOpen(true); return; }
           const onMark = (event.target as HTMLElement).closest?.(".cb-tool-group-mark");
+          if (primaryDoubleClick && !onMark && onPrimary) { onPrimary(event); return; }
+          if (hasPanel && event.detail >= 2) { if (onOpenPanel) { if (!panelOpen) onOpenPanel(); } else setOpen(true); return; }
           if (hasPanel && (onMark || !onPrimary)) { if (onOpenPanel) onOpenPanel(); else setOpen((value) => !value); return; }
-          if (hasPanel && openOnClick && !onOpenPanel) { onPrimary?.(); setOpen((value) => !value); return; }
-          onPrimary?.();
+          if (hasPanel && openOnClick && !onOpenPanel) { onPrimary?.(event); setOpen((value) => !value); return; }
+          onPrimary?.(event);
         }}
       >
         {icon}

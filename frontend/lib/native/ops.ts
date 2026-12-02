@@ -163,6 +163,22 @@ export function setElement(layer: Layer, frame: number, elementIndex: number, up
   }));
 }
 
+/**
+ * Changes the list of elements of the keyframe showing at `frame` (draw, delete, paste, arrange inside a keyframe), as setElement does
+ * for one: a held span's key itself changes, a tween span with no key at `frame` gets one first, and a frame past the layer's last one
+ * becomes a keyframe.
+ */
+export function setKeyElements(layer: Layer, frame: number, update: (elements: FlaElement[]) => FlaElement[]): Layer {
+  const state = layerStateAt(layer, frame);
+  const at = state && !state.key.tween ? state.key.i : frame;
+  const made = at === frame && !(state && state.key.i === frame) ? insertKeyframe(layer, frame) : layer;
+  return withFrames(made, made.frames.map((k) => {
+    if (k.i === at) return { ...k, elements: update(k.elements), morph: undefined };
+    if (end(k) === at && k.tween === "shape") return { ...k, morph: undefined };
+    return k;
+  }));
+}
+
 export const setMatrix = (layer: Layer, frame: number, elementIndex: number, m: Matrix): Layer =>
   setElement(layer, frame, elementIndex, (el) => (el.k === "shape" ? { ...el, m } : { ...el, m }));
 

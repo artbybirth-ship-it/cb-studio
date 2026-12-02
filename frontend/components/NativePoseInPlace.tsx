@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import NativePoseEditor, { type NativeColourFrame } from "./NativePoseEditor";
+import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool } from "./NativePoseEditor";
 import { loadNativeDoc, type NativeLoaded } from "../lib/native/loadDoc";
 import { registerLibrary } from "../lib/native/library";
 import { editsOf, type NativeEdits } from "../lib/native/store";
@@ -18,7 +18,7 @@ import type { PieceNumbering } from "../lib/native/pieces";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewPan, zoomTool, playToggle }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool }: {
   flaUrl: string; item: string; poseName: string;
   /** The pose's class in the player (what old edits and colour rules call it). */
   js: string;
@@ -53,6 +53,8 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   onViewZoom?: (factor: number, clientX: number, clientY: number) => void;
   onViewPan?: (dx: number, dy: number) => void;
   zoomTool?: boolean;
+  /** A scene drawing tool is on: it works inside the character (NativePoseEditor). */
+  drawTool?: NativeDrawTool | null;
   /** Enter / Return in the scene editor: plays or pauses the pose. */
   playToggle?: number;
 }) {
@@ -138,7 +140,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
       uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }

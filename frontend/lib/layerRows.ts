@@ -102,11 +102,11 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
 }
 
 /**
- * Copies (paste, ⌥-drag) get layers and ⌘G groups of their own: copies that shared a merged layer
+ * Copies (paste, ⌥-drag) get layers and ⌘G groups (timeline groups and groups inside a layer) of their own: copies that shared a merged layer
  * or a group share a new one, never the originals'; a lone copy is a plain object again.
  */
 export function retagCopies(copies: EditorObject[], stamp: number) {
-  for (const field of ["layer", "group"] as const) {
+  for (const field of ["layer", "group", "shapeGroup"] as const) {
     const counts = new Map<string, number>();
     copies.forEach((copy) => { const tag = copy[field]; if (tag) counts.set(tag, (counts.get(tag) || 0) + 1); });
     const fresh = new Map<string, string>();

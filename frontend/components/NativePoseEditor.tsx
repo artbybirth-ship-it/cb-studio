@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Ease, FlaDocument, FlaElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../lib/fla/xfl";
 import type { NativeRenderer } from "../lib/native/render";
-import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
+import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
@@ -35,6 +35,11 @@ import type { MediaLibraryItem } from "../lib/mediaLibrary";
 import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props";
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
+import PenOverlay, { type PenMode, type ShapeBox } from "./PenOverlay";
+import DirectOverlay from "./DirectOverlay";
+import type { DrawAnchor, DrawPath, EditorObject } from "../types";
+import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
+import { deleteAnchorsSplit, pathD, shiftAnchor } from "../lib/drawing";
 
 const CELL = 12;
 const ROW = 24;
@@ -130,7 +135,28 @@ function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void): { x: nu
 /** The colour tools' view of the open level (what the Animate player's colour finder answers), for the scene editor's dropper and the like. */
 export type NativeColourFrame = { getBoundingClientRect: () => DOMRect; contentWindow: { cbColorAt: (x: number, y: number, scope: string) => unknown; cbColorPalette: (scope: string) => unknown; cbColorRelatives: (hex: string, scope: string) => unknown } };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewPan, zoomTool, playToggle }: {
+/**
+ * In place: one of the scene's drawing tools is on (Pen, Pencil, Brush, Circle, Rectangle or Open Select = Direct Selection). It draws into
+ * the picked layer's keyframe as an Animate shape, and Direct Selection edits the open level's drawn shapes, as on the scene.
+ */
+export type NativeDrawTool = {
+  mode: PenMode;
+  penStyle: { strokeColor: string; strokeWidth: number; smooth?: number; fillColor?: string; brush?: boolean };
+  shapePaths?: (box: ShapeBox) => DrawPath[];
+  /** The finished drawing as the scene makes it (the panels' stroke, brush and colours), in the open level's units. */
+  build: (input: { anchors: DrawAnchor[]; closed: boolean } | { box: ShapeBox }) => EditorObject | null;
+  onMode: (mode: PenMode) => void;
+};
+
+/** A drawn shape's outline as Direct Selection sees it: `nshape:<layer>:<element>:<f|s>:<style>:<path>`. */
+type ShapeRef = { layer: number; el: number; kind: "f" | "s"; style: number; path: number };
+const shapeRefOf = (id: string): ShapeRef | null => {
+  const [tag, layer, el, kind, style, path] = id.split(":");
+  return tag === "nshape" ? { layer: Number(layer), el: Number(el), kind: kind === "s" ? "s" : "f", style: Number(style), path: Number(path) } : null;
+};
+const NEAR_PT = 1e-3;
+
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool = null }: {
   doc: FlaDocument; renderer: NativeRenderer; poses: Pose[];
   /** Where this character's .fla came from: lets a copied part be found again after a reload. */
   flaUrl?: string;
@@ -175,6 +201,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   onViewPan?: (dx: number, dy: number) => void;
   /** In place: the scene's Zoom tool is on (a click zooms in there, ⌥-click zooms out). */
   zoomTool?: boolean;
+  /** In place: a scene drawing tool is on (see NativeDrawTool). */
+  drawTool?: NativeDrawTool | null;
   /** In place: changes when the scene editor's Enter / Return plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
 }) {
@@ -229,6 +257,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [selPts, setSelPts] = useState<Pt[]>([]);
   const togglePointMode = () => { const on = !pointMode; setPointMode(on); onPointTool?.(on); };
   useEffect(() => { if (pointTool !== undefined) setPointMode(pointTool); }, [pointTool]);
+  // A scene drawing tool (Open Select among them) does the point editing now: the older point tool stays off.
+  useEffect(() => { if (drawTool) setPointMode(false); }, [drawTool]);
   const [playing, setPlaying] = useState(false);
   const [playSeen, setPlaySeen] = useState(playToggle);
   if (playSeen !== playToggle) { setPlaySeen(playToggle); setPlaying((p) => !p); }
@@ -268,15 +298,202 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   const working = hist.present;
   const base = working.get(symbol) ?? doc.symbols.get(symbol)?.timeline;
+
+  // A part in a group (⌘G inside a keyframe): picking it picks the whole group.
+  useEffect(() => {
+    if (!base || elIndex == null) return;
+    const layer = base.layers[layerIndex];
+    const els = layer ? resolveElements(layer, frame) : [];
+    const g = els[elIndex]?.group;
+    if (!g) return;
+    const missing = els.map((el, i) => (el.group === g && i !== elIndex ? i : -1)).filter((i) => i >= 0 && !others.some((o) => o.layer === layerIndex && o.el === i));
+    if (missing.length) setOthers((list) => [...list, ...missing.map((el) => ({ layer: layerIndex, el }))]);
+  }, [base, elIndex, layerIndex, frame, others]);
+  // ---- CB's drawing tools inside the character (lib/native/drawShape)
+  /** Direct Selection: the outlines picked (ShapeRef ids) and, while a drag runs, their paths as they now are. */
+  const [directIds, setDirectIds] = useState<string[]>([]);
+  const [directLive, setDirectLive] = useState<Record<string, DrawPath[]> | null>(null);
+  /**
+   * The layers with these outlines changed (level-space CB paths, null = gone). A point that moves takes every copy of it with it, and a
+   * curve that bends bends wherever the shape has it again (the fill outline, its stroke, the next fill sharing the edge), as in Animate.
+   */
+  const buildChanged = (changes: Record<string, DrawPath[] | null>): Map<number, Layer> => {
+    const out = new Map<number, Layer>();
+    if (!base) return out;
+    const byElement = new Map<string, Array<[ShapeRef, DrawPath[] | null]>>();
+    for (const [id, paths] of Object.entries(changes)) {
+      const ref = shapeRefOf(id);
+      if (!ref) continue;
+      const key = `${ref.layer}:${ref.el}`;
+      byElement.set(key, [...(byElement.get(key) || []), [ref, paths]]);
+    }
+    for (const list of byElement.values()) {
+      const { layer, el } = list[0][0];
+      const now = out.get(layer) ?? base.layers[layer];
+      const element = now && resolveElements(now, frame)[el];
+      if (!element || element.k !== "shape") continue;
+      const back = invertMatrix(element.m);
+      const all = { f: element.fills.map((f) => f.paths.map((c) => drawPathOf(c, element.m))), s: element.strokes.map((st) => st.paths.map((c) => drawPathOf(c, element.m))) };
+      const edited = new Set(list.map(([ref]) => `${ref.kind}:${ref.style}:${ref.path}`));
+      const touched = new Set<string>();
+      /** Other outlines that lost points (a point deleted is deleted from every copy of it): what is left of each. */
+      const replaced = new Map<string, DrawPath[]>();
+      const near = (a: { x: number; y: number }, x: number, y: number) => Math.abs(a.x - x) < NEAR_PT && Math.abs(a.y - y) < NEAR_PT;
+      for (const [ref, paths] of list) {
+        const before = all[ref.kind][ref.style]?.[ref.path];
+        const after = paths?.length === 1 ? paths[0] : null;
+        if (before && (!after || before.anchors.length !== after.anchors.length)) {
+          const left = (paths || []).flatMap((p) => p.anchors);
+          const gone = before.anchors.filter((a) => !left.some((b) => near(b, a.x, a.y)));
+          if (gone.length) (["f", "s"] as const).forEach((kind) => all[kind].forEach((paths2, si) => paths2.forEach((other, pi) => {
+            const key = `${kind}:${si}:${pi}`;
+            if (edited.has(key)) return;
+            const hit = new Set(other.anchors.map((a, i) => (gone.some((g) => near(a, g.x, g.y)) ? i : -1)).filter((i) => i >= 0));
+            if (hit.size) replaced.set(key, deleteAnchorsSplit(other, hit));
+          })));
+          continue;
+        }
+        if (!before || !after || before.closed !== after.closed) continue;
+        const moves = before.anchors.map((a, i) => ({ x: a.x, y: a.y, dx: after.anchors[i].x - a.x, dy: after.anchors[i].y - a.y })).filter((m) => Math.abs(m.dx) > NEAR_PT || Math.abs(m.dy) > NEAR_PT);
+        const n = before.anchors.length, count = before.closed ? n : n - 1;
+        const curves: Array<{ a: [number, number]; b: [number, number]; out: [number, number]; inn: [number, number] }> = [];
+        for (let i = 0; i < count; i += 1) {
+          const j = (i + 1) % n, oa = before.anchors[i], ob = before.anchors[j], na = after.anchors[i], nb = after.anchors[j];
+          if (na.outX !== oa.outX || na.outY !== oa.outY || nb.inX !== ob.inX || nb.inY !== ob.inY || na.x !== oa.x || na.y !== oa.y || nb.x !== ob.x || nb.y !== ob.y)
+            curves.push({ a: [oa.x, oa.y], b: [ob.x, ob.y], out: [na.outX, na.outY], inn: [nb.inX, nb.inY] });
+        }
+        if (!moves.length && !curves.length) continue;
+        (["f", "s"] as const).forEach((kind) => all[kind].forEach((paths2, si) => paths2.forEach((other, pi) => {
+          const key = `${kind}:${si}:${pi}`;
+          if (edited.has(key)) return;
+          const old = other.anchors.map((a) => [a.x, a.y] as [number, number]);
+          let changed = false;
+          const anchors = other.anchors.map((a) => { const m = moves.find((mv) => near(a, mv.x, mv.y)); if (!m) return a; changed = true; return shiftAnchor(a, m.dx, m.dy); });
+          const on = other.anchors.length, ocount = other.closed ? on : on - 1;
+          for (let i = 0; i < ocount; i += 1) {
+            const j = (i + 1) % on;
+            for (const c of curves) {
+              const same = near({ x: old[i][0], y: old[i][1] }, c.a[0], c.a[1]) && near({ x: old[j][0], y: old[j][1] }, c.b[0], c.b[1]);
+              const reverse = near({ x: old[i][0], y: old[i][1] }, c.b[0], c.b[1]) && near({ x: old[j][0], y: old[j][1] }, c.a[0], c.a[1]);
+              if (!same && !reverse) continue;
+              const outP = same ? c.out : c.inn, inP = same ? c.inn : c.out;
+              anchors[i] = { ...anchors[i], outX: outP[0], outY: outP[1] };
+              anchors[j] = { ...anchors[j], inX: inP[0], inY: inP[1] };
+              changed = true;
+            }
+          }
+          if (changed) { all[kind][si][pi] = { ...other, anchors }; touched.add(key); }
+        })));
+      }
+      const rebuild = (kind: "f" | "s", si: number, pi: number, original: (typeof element.fills)[number]["paths"][number]) => {
+        const key = `${kind}:${si}:${pi}`;
+        const change = list.find(([ref]) => `${ref.kind}:${ref.style}:${ref.path}` === key);
+        if (change) return change[1] ? change[1].filter((p) => p.anchors.length >= 2).map((p) => cmdsOfDrawPath(p, back, kind === "f")) : [];
+        const left = replaced.get(key);
+        if (left) return left.filter((p) => p.anchors.length >= 2).map((p) => cmdsOfDrawPath(p, back, kind === "f"));
+        return touched.has(key) ? [cmdsOfDrawPath(all[kind][si][pi], back, kind === "f")] : [original];
+      };
+      const next = {
+        ...element,
+        fills: element.fills.map((f, si) => ({ ...f, paths: f.paths.flatMap((c, pi) => rebuild("f", si, pi, c)) })),
+        strokes: element.strokes.map((st, si) => ({ ...st, paths: st.paths.flatMap((c, pi) => rebuild("s", si, pi, c)) })),
+      };
+      const empty = next.fills.every((f) => !f.paths.length) && next.strokes.every((st) => !st.paths.length);
+      out.set(layer, empty ? setKeyElements(now, frame, (els) => els.filter((_, i) => i !== el)) : setElement(now, frame, el, () => next));
+    }
+    return out;
+  };
+  const drawPreview = useMemo(() => (directLive && base ? buildChanged(directLive) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [directLive, base, frame]);
+  /** The open level's drawn shapes as Direct Selection sees them: one CB path per fill outline and stroke line, in level units. */
+  const nativeDrawings = useMemo((): EditorObject[] => {
+    if (drawTool?.mode !== "direct" || !base) return [];
+    const list: EditorObject[] = [];
+    base.layers.forEach((layer, li) => {
+      if (layer.type === "folder" || layer.off || layer.locked) return;
+      resolveElements(layer, frame).forEach((el, ei) => {
+        if (el.k !== "shape") return;
+        const add = (kind: "f" | "s", si: number, pi: number, cmds: (typeof el.fills)[number]["paths"][number]) => {
+          const path = drawPathOf(cmds, el.m);
+          if (path.anchors.length < 2) return;
+          list.push({ id: `nshape:${li}:${ei}:${kind}:${si}:${pi}`, type: "drawing", name: "Shape", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths: [path] });
+        };
+        el.fills.forEach((f, si) => f.paths.forEach((c, pi) => add("f", si, pi, c)));
+        el.strokes.forEach((st, si) => st.paths.forEach((c, pi) => add("s", si, pi, c)));
+      });
+    });
+    return list;
+  }, [drawTool?.mode, base, frame]);
+  /** Several outline edits from one action are one undo step. */
+  const pendingEdits = useRef<Record<string, DrawPath[] | null> | null>(null);
+  const flushRef = useRef<() => void>(() => {});
+  flushRef.current = () => {
+    const changes = pendingEdits.current;
+    pendingEdits.current = null;
+    if (!changes || !base) return;
+    const changed = buildChanged(changes);
+    if (!changed.size) return;
+    const layers = base.layers.map((l, i) => changed.get(i) ?? l);
+    const map = new Map(working);
+    map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+    setHist((h) => commit(h, map));
+    setDirectLive(null);
+  };
+  const queueEdit = (id: string, paths: DrawPath[] | null) => {
+    if (!pendingEdits.current) { pendingEdits.current = {}; queueMicrotask(() => flushRef.current()); }
+    pendingEdits.current[id] = paths;
+  };
+  /** Which outlines make up the filled shape under a level point (the top one), for a click inside a shape. */
+  const probeCtx = useRef<CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null>(null);
+  const hitShape = (world: { x: number; y: number }): string[] | null => {
+    if (!base) return null;
+    if (!probeCtx.current) probeCtx.current = new OffscreenCanvas(4, 4).getContext("2d");
+    const ctx = probeCtx.current;
+    if (!ctx) return null;
+    for (let li = 0; li < base.layers.length; li += 1) {
+      const layer = base.layers[li];
+      if (layer.type === "folder" || layer.off || layer.locked) continue;
+      const els = resolveElements(layer, frame);
+      for (let ei = els.length - 1; ei >= 0; ei -= 1) {
+        const el = els[ei];
+        if (el.k !== "shape") continue;
+        const inFill = el.fills.some((f) => { const p = new Path2D(f.paths.map((c) => pathD(drawPathOf(c, el.m))).join(" ")); return ctx.isPointInPath(p, world.x, world.y, "evenodd"); });
+        if (!inFill) continue;
+        return nativeDrawings.filter((d) => d.id.startsWith(`nshape:${li}:${ei}:`)).map((d) => d.id);
+      }
+    }
+    return null;
+  };
+  /** A finished drawing goes into the picked layer's keyframe at this frame, on top of what is there, and is picked. */
+  const addDrawn = (object: EditorObject | null) => {
+    if (!object || !base) return;
+    const shape = shapeFromDrawing(object);
+    if (!shape) return;
+    const layer = base.layers[layerIndex];
+    if (!layer || layer.type === "folder" || layer.locked || layer.off) {
+      const text = "Pick a layer to draw on (not a folder, a locked or a hidden layer).";
+      setNote(text); onNotice?.(text);
+      return;
+    }
+    const next = setKeyElements(layer, frame, (els) => [...els, shape]);
+    const layers = base.layers.map((l, i) => (i === layerIndex ? next : l));
+    const map = new Map(working);
+    map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+    setHist((h) => commit(h, map));
+    setElIndex(resolveElements(next, frame).length - 1);
+    setOthers([]);
+  };
   // The timeline on screen: the working copy with a drag in progress laid over it.
   const shown: Timeline | undefined = useMemo(() => {
     if (!base) return undefined;
+    if (drawPreview) return { ...base, layers: base.layers.map((l, i) => drawPreview.get(i) ?? l) };
     if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) return { ...base, layers: base.layers.map((l, i) => drag.preview!.get(i) ?? l) };
     if (panelPreview) return { ...base, layers: base.layers.map((l, i) => panelPreview.get(i) ?? l) };
     if (easePreview) return { ...base, layers: base.layers.map((l, i) => (i === easePreview.layer ? setEase(l, easePreview.at, easeOfNumber(easePreview.value)) : l)) };
     if (valuePreview) return { ...base, layers: base.layers.map((l, i) => (i === valuePreview.layer ? valuePreview.next : l)) };
     return base;
-  }, [base, drag, easePreview, valuePreview, panelPreview]);
+  }, [base, drag, easePreview, valuePreview, panelPreview, drawPreview]);
   const length = shown?.length || 1;
   const fps = doc.fps;
 
@@ -354,7 +571,26 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** Delete layer: the layers of the selected parts, or the layer picked in the timeline when no part is selected. */
   const deleteSelected = useCallback(() => {
     if (!base) return;
-    const chosen = elIndex != null ? [layerIndex, ...others.map((o) => o.layer)] : others.length ? others.map((o) => o.layer) : [layerIndex];
+    const picked = [...(elIndex != null ? [{ layer: layerIndex, el: elIndex }] : []), ...others];
+    if (picked.length) {
+      // Illustrator: the picked parts and shapes go, not their whole layers; a layer left with nothing on any frame goes with them.
+      const byLayer = new Map<number, Set<number>>();
+      picked.forEach((o) => { if (!byLayer.has(o.layer)) byLayer.set(o.layer, new Set()); byLayer.get(o.layer)!.add(o.el); });
+      let layers = base.layers.map((l, i) => { const gone = byLayer.get(i); return gone && !l.locked ? setKeyElements(l, frame, (els) => els.filter((_, ei) => !gone.has(ei))) : l; });
+      // A layer is kept, empty, as in Illustrator, unless what went from it were parts (symbols: the older "delete the part's layer") and it plays no sound.
+      const partsOnly = (i: number) => [...(byLayer.get(i) || [])].every((ei) => resolveElements(base.layers[i], frame)[ei]?.k === "instance");
+      const emptied = [...byLayer.keys()].filter((i) => layers[i] && layers[i].type !== "folder" && partsOnly(i) && layers[i].frames.every((k) => !k.elements.length && !k.sound));
+      if (emptied.length) layers = deleteLayers(layers, emptied);
+      const map = new Map(working);
+      map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+      setHist((h) => commit(h, map));
+      setLayerIndex(Math.max(0, Math.min(layerIndex, layers.length - 1))); setElIndex(null); setOthers([]);
+      setNote(`Deleted ${picked.length > 1 ? `${picked.length} parts` : "the part"}${emptied.length ? ` (and ${emptied.length > 1 ? `${emptied.length} layers left empty` : "its layer, left empty"})` : ""}`);
+      return;
+    }
+    // Nothing picked on the stage: Delete does nothing (Illustrator); a layer goes only when it was just picked in the timeline.
+    if (focusRef.current !== "timeline") { setNote("Pick a part or shape to delete it (a layer is deleted from the timeline)"); return; }
+    const chosen = [layerIndex];
     const doomed = [...new Set(chosen)].filter((i) => i >= 0 && i < base.layers.length);
     if (!doomed.length) return;
     const layers = deleteLayers(base.layers, doomed);
@@ -363,7 +599,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setHist((h) => commit(h, map));
     setLayerIndex(0); setElIndex(null); setOthers([]);
     setNote(`Deleted ${doomed.length > 1 ? `${doomed.length} layers` : `layer ${base.layers[doomed[0]].name}`}`);
-  }, [base, working, symbol, elIndex, layerIndex, others]);
+  }, [base, working, symbol, elIndex, layerIndex, others, frame]);
   const deleteRef = useRef<() => void>(() => {});
   deleteRef.current = () => { if (!deletePointsRef.current()) deleteSelected(); };
   const deletePointsRef = useRef<() => boolean>(() => false);
@@ -417,13 +653,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       // In place the timeline panel takes the frame keys on the frames selected in it (F5, F6, F7, ⌥⌘C / X / V, ⌘⇧V, and , / . to step).
       if (embeddedRef.current && (/^F[567]$/.test(e.key) || (mod && e.altKey && /^Key[CXV]$/.test(e.code)) || (mod && e.shiftKey && e.code === "KeyV") || e.key === "," || e.key === ".")) return;
       // In place, ⌘Z is the scene's (it reaches the scene editor); here it is the editor's own.
-      if (mod && e.code === "KeyZ") { if (sceneHistory) return; take(); if (e.shiftKey) doRedo(); else doUndo(); return; }
+      if (mod && e.code === "KeyZ") { if (sceneHistory || document.body.dataset.cbPenDraft) return; take(); if (e.shiftKey) doRedo(); else doUndo(); return; }
+      // Direct Selection has points picked: Delete and the arrows are theirs (components/DirectOverlay).
+      if (document.body.dataset.cbPoints && (e.key === "Delete" || e.key === "Backspace" || e.key.startsWith("Arrow"))) return;
       // In place, the part menu's shortcuts (as the older pose view had them): ⌘X cut, ⌘F / ⌘B paste in front / back, ⌘↑ / ⌘↓ arrange
       // (⇧: all the way), ⌘D duplicate the layer, ⌘G / ⇧⌘G group / ungroup, H / ⇧H flip.
       if (embeddedRef.current && !e.altKey) {
         const act: PartAction | null = mod && e.code === "KeyX" ? "cut"
           : mod && !e.shiftKey && e.code === "KeyF" ? "pasteFront" : mod && !e.shiftKey && e.code === "KeyB" ? "pasteBack"
-          : mod && e.key === "ArrowUp" ? (e.shiftKey ? "toFront" : "forward") : mod && e.key === "ArrowDown" ? (e.shiftKey ? "toBack" : "backward")
+          : mod && (e.key === "ArrowUp" || e.code === "BracketRight") ? (e.shiftKey ? "toFront" : "forward") : mod && (e.key === "ArrowDown" || e.code === "BracketLeft") ? (e.shiftKey ? "toBack" : "backward")
           : mod && !e.shiftKey && e.code === "KeyD" ? "duplicate" : mod && e.code === "KeyG" ? (e.shiftKey ? "ungroup" : "group")
           : !mod && e.code === "KeyH" ? (e.shiftKey ? "flipV" : "flipH") : null;
         if (act) { take(); partActionRef.current(act); return; }
@@ -446,7 +684,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (e.key === "F5") { take(); (e.shiftKey ? commands["remove-frames"] : commands["insert-frame"])(); }
       else if (e.key === "F6") { take(); (e.shiftKey ? commands["clear-keyframe"] : commands["insert-keyframe"])(); }
       else if (e.key === "F7") { take(); commands["blank-keyframe"](); }
-      else if (!mod && !e.shiftKey && e.key.toLowerCase() === "a") { take(); togglePointRef.current(); }
+      // In place, A is the scene's Open Select (Direct Selection), which works inside the character too.
+      else if (!mod && !e.shiftKey && e.key.toLowerCase() === "a") { if (embeddedRef.current) return; take(); togglePointRef.current(); }
       else if (e.key === "," || e.key === ".") { take(); setFrame((f) => Math.max(0, Math.min(length - 1, f + (e.key === "," ? -1 : 1)))); }
     };
     window.addEventListener("keydown", onKey, true);
@@ -486,8 +725,23 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const f = found.clip.rootScale / poseScale(doc, stack[0].item);
       const toLevel = mul(invert(levelToPose), [f, 0, 0, f, 0, 0]);
       const elements = pasted.map((el) => ({ ...el, m: mul(toLevel, el.m) }) as FlaElement);
-      // A new layer on top, holding the part for the whole timeline. Layers that point at another layer (masks, folders) shift down with it.
       const first = pasted[0];
+      // Illustrator: onto the picked layer, in its keyframe here: ⌘V on top, ⌘F just in front of the picked parts, ⌘B just behind them.
+      const host = base.layers[layerIndex];
+      if (host && host.type !== "folder" && !host.locked && !host.off) {
+        const mine = [...(elIndex != null ? [elIndex] : []), ...others.filter((o) => o.layer === layerIndex).map((o) => o.el)];
+        const count = resolveElements(host, frame).length;
+        const at = place === "front" && mine.length ? Math.max(...mine) + 1 : place === "back" && mine.length ? Math.min(...mine) : count;
+        const next = setKeyElements(host, frame, (els) => [...els.slice(0, at), ...elements, ...els.slice(at)]);
+        const layersNow = base.layers.map((l, i) => (i === layerIndex ? next : l));
+        const mapNow = new Map(working);
+        mapNow.set(symbol, { ...base, layers: layersNow, length: lengthOf(layersNow) });
+        setHist((h) => commit(h, mapNow));
+        setElIndex(at); setOthers(elements.slice(1).map((_, i) => ({ layer: layerIndex, el: at + 1 + i })));
+        setNote(`Pasted ${pasted.length > 1 ? `${pasted.length} parts` : "the part"} from ${found.clip.docName} onto layer ${host.name}`);
+        return;
+      }
+      // No layer that can take it picked: a new layer on top, holding the part for the whole timeline. Layers that point at another layer (masks, folders) shift down with it.
       const name = pasted.length > 1 ? `Pasted ${pasted.length} parts` : `Pasted ${first.k === "instance" ? short(first.item).replace(/^Pasted from [^/]*\//, "") : first.k}`;
       const layer: Layer = { name, fileName: "", type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: Math.max(1, base.length), elements }] };
       // ⌘V above the picked layer (as the older pose view), ⌘F in front of everything, ⌘B behind everything.
@@ -501,7 +755,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     } catch (error) {
       setNote(error instanceof Error ? error.message : "Could not paste");
     }
-  }, [base, working, symbol, doc, stack, levelToPose, loadedHere, layerIndex]);
+  }, [base, working, symbol, doc, stack, levelToPose, loadedHere, layerIndex, elIndex, others, frame]);
   /** Swap: the selected part's symbol becomes the copied part (same place, same animation) on every keyframe of its layer. */
   const swapPart = useCallback(async () => {
     const found = readClip();
@@ -1373,7 +1627,26 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }}>
         <canvas data-testid="stage" ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
           onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext} />
-        {handleModel && canvas.current && (() => {
+        {drawTool && canvas.current && base && (() => {
+          // The scene's drawing tools over the open level: their layer is drawn in level units, placed as the canvas draws the level.
+          const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width, m = v.m;
+          const toWorld = (cx: number, cy: number) => { const p = levelPoint(cx, cy) || [0, 0]; return { x: p[0], y: p[1] }; };
+          return (
+            <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20 }}>
+              <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
+                {drawTool.mode === "direct"
+                  ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
+                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape}
+                      onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
+                  : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
+                      strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth}
+                      onSelect={() => undefined} onMode={drawTool.onMode} onCreate={(anchors, closed) => addDrawn(drawTool.build({ anchors, closed }))} onEdit={() => undefined} onLive={() => undefined}
+                      shapePaths={drawTool.shapePaths} onShape={(box) => addDrawn(drawTool.build({ box }))} onShapeClick={() => undefined} fillColor={drawTool.penStyle.fillColor} brush={drawTool.penStyle.brush} />}
+              </div>
+            </div>
+          );
+        })()}
+        {handleModel && canvas.current && !drawTool && (() => {
           // The box follows a drag in progress (the preview), the handles sit on it.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width;
           const G = drag?.kind === "handle" && drag.preview ? (() => { const h = drag.held[0], now = drag.preview!.get(h.layer); const m = now && resolveElements(now, frame)[h.el]?.m; return m ? mulM(m, invertM(h.m)) : null; })() : null;
@@ -1739,6 +2012,45 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     commitLayers(layers);
     layers = [];
   };
+  /** The picked parts when they are all on one layer that holds other parts here too: Illustrator then arranges and groups inside it. */
+  const inOneKeyframe = (): { layer: number; els: number[]; count: number } | null => {
+    if (!base) return null;
+    const sel = selected();
+    if (!sel.length || new Set(sel.map((o) => o.layer)).size !== 1) return null;
+    const layer = base.layers[sel[0].layer];
+    if (!layer || layer.locked) return null;
+    return { layer: sel[0].layer, els: sel.map((o) => o.el), count: resolveElements(layer, frame).length };
+  };
+  const arrangeInKeyframe = (mode: "toFront" | "toBack" | "forward" | "backward"): boolean => {
+    const here = inOneKeyframe();
+    if (!base || !here || here.count <= here.els.length) return false;
+    const picked = new Set(here.els);
+    let order = Array.from({ length: here.count }, (_, i) => i);
+    if (mode === "toFront" || mode === "toBack") { const moving = order.filter((i) => picked.has(i)), rest = order.filter((i) => !picked.has(i)); order = mode === "toFront" ? [...rest, ...moving] : [...moving, ...rest]; }
+    else if (mode === "forward") { for (let i = order.length - 2; i >= 0; i -= 1) if (picked.has(order[i]) && !picked.has(order[i + 1])) [order[i], order[i + 1]] = [order[i + 1], order[i]]; }
+    else { for (let i = 1; i < order.length; i += 1) if (picked.has(order[i]) && !picked.has(order[i - 1])) [order[i], order[i - 1]] = [order[i - 1], order[i]]; }
+    commitLayers(base.layers.map((l, i) => (i === here.layer ? setKeyElements(l, frame, (els) => order.map((o) => els[o]).filter(Boolean)) : l)));
+    const now = here.els.map((el) => order.indexOf(el));
+    setLayerIndex(here.layer); setElIndex(now[0]); setOthers(now.slice(1).map((el) => ({ layer: here.layer, el })));
+    return true;
+  };
+  const groupInKeyframe = (ungroup: boolean): boolean => {
+    const here = inOneKeyframe();
+    if (!base || !here) return false;
+    const els = resolveElements(base.layers[here.layer], frame);
+    const groups = new Set(here.els.map((i) => els[i]?.group).filter((g): g is string => Boolean(g)));
+    if (ungroup) {
+      if (!groups.size) return false;
+      commitLayers(base.layers.map((l, i) => (i === here.layer ? setKeyElements(l, frame, (list) => list.map((el) => (el.group && groups.has(el.group) ? (({ group: _g, ...rest }) => rest)(el) as FlaElement : el))) : l)));
+      say("Ungrouped.");
+      return true;
+    }
+    if (here.els.length < 2) return false;
+    const id = `g${Date.now().toString(36)}`, picked = new Set(here.els);
+    commitLayers(base.layers.map((l, i) => (i === here.layer ? setKeyElements(l, frame, (list) => list.map((el, ei) => (picked.has(ei) ? { ...el, group: id } : el))) : l)));
+    say(`Grouped ${here.els.length} parts on this layer — a click picks the group; Open Select (A) reaches its shapes.`);
+    return true;
+  };
   const partAction = (action: PartAction) => {
     setPartMenu(null);
     const ids = pickedLayers();
@@ -1751,13 +2063,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       case "pasteBack": void pastePart("back"); return;
       case "swap": void swapPart(); return;
       case "toFront": case "forward": case "backward": case "toBack":
+        if (arrangeInKeyframe(action)) return;
         if (needPart("arrange it")) arrangeWith((fla, current) => arrangeSymbolLayers(fla, current, ids, action === "toFront" ? "front" : action === "toBack" ? "back" : action), "It can't go further that way.");
         return;
       case "duplicate": if (needPart("duplicate its layer")) duplicateSelected(); return;
       case "flipH": case "flipV": flipSelected(action === "flipH" ? "h" : "v"); return;
       case "pivot": if (handleModel?.single) resetPivot(); else say("Pick one part (a symbol) to reset its registration point."); return;
-      case "group": if (needPart("group it")) arrangeWith((fla, current) => groupLayers(fla, current, ids), "These layers can't go in a folder together."); return;
+      case "group": if (groupInKeyframe(false)) return; if (needPart("group it")) arrangeWith((fla, current) => groupLayers(fla, current, ids), "These layers can't go in a folder together."); return;
       case "ungroup": {
+        if (groupInKeyframe(true)) return;
         if (!needPart("ungroup it") || !base) return;
         const folder = base.layers[ids[0]]?.parent;
         if (folder == null || base.layers[folder]?.type !== "folder") { say("This layer is not in a folder."); return; }

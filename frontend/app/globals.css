@@ -3558,10 +3558,10 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 /* Direct select (A), like Animate's Sub-selection tool: the selection is a thin light-blue outline with no transform handles. */
 .cb-direct-select .cb-transform-handle,.cb-direct-select .cb-rotate-handle,.cb-direct-select .cb-skew-edge,.cb-direct-select .cb-whole-corner-control,.cb-direct-select .cb-part-corner-control,
 .cb-direct-select .cb-group-corner,.cb-direct-select .cb-symbol-handle,.cb-direct-select .cb-symbol-turn,.cb-direct-select .cb-symbol-skew,.cb-direct-select .cb-part-rotate-handle{display:none!important}
-.cb-direct-select .cb-transform-box,.cb-direct-select .cb-transform-box.part-mode,.cb-direct-select .cb-transform-box-character{border:1px solid #6fc3ff!important;box-shadow:none!important}
-.cb-direct-select .cb-group-box{border-color:#6fc3ff!important}
-.cb-direct-select .cb-symbol-box-lines polygon{stroke:#6fc3ff!important;stroke-width:1!important;filter:none!important}
-.cb-direct-select .cb-transform-center-point,.cb-direct-select .cb-symbol-pivot,.cb-direct-select .cb-group-pivot{width:9px!important;height:9px!important;border:1px solid #6fc3ff!important;background:transparent!important;box-shadow:none!important}
+.cb-direct-select .cb-transform-box,.cb-direct-select .cb-transform-box.part-mode,.cb-direct-select .cb-transform-box-character{border:1px solid #4f80ff!important;box-shadow:none!important}
+.cb-direct-select .cb-group-box{border-color:#4f80ff!important}
+.cb-direct-select .cb-symbol-box-lines polygon{stroke:#4f80ff!important;stroke-width:1!important;filter:none!important}
+.cb-direct-select .cb-transform-center-point,.cb-direct-select .cb-symbol-pivot,.cb-direct-select .cb-group-pivot{width:9px!important;height:9px!important;border:1px solid #4f80ff!important;background:transparent!important;box-shadow:none!important}
 
 /* The stage column must not grow with the timeline's key-value bar: selecting a keyframe shifted the canvas */
 .cb-workspace{grid-template-columns:minmax(0,1fr)}
@@ -3674,3 +3674,255 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 .cb-ap-btn.active{background:#777;color:#fff;box-shadow:inset 0 0 0 2px #fff}
 .cb-ap-btn:disabled{opacity:.45;cursor:not-allowed}
 .cb-ap-btn svg .w{stroke:#fff}
+
+/* Drawing layers (Draw tools) */
+.cb-stage-drawing{position:absolute;transform-origin:center;touch-action:none;cursor:grab;user-select:none}
+.cb-stage-drawing.selected{outline:none}
+.cb-pen-overlay{pointer-events:all}
+.cb-pen-panel{width:254px}
+.cb-pen-panel-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px 4px;padding:16px 12px 14px}
+.cb-pen-panel-grid button{display:flex;flex-direction:column;align-items:center;gap:5px;border:0;background:transparent;color:#a8a7a7;font:400 10px/1.2 system-ui,sans-serif;text-align:center;cursor:pointer;padding:0}
+.cb-pen-panel-grid button svg{width:40px;height:40px;border-radius:4px;background:#3a3a3a;color:#fff}
+.cb-pen-panel-grid button:hover svg{background:#2c2c2c}
+.cb-pen-panel-grid button.active svg{box-shadow:inset 0 0 0 1.5px #fff}
+.cb-pen-panel-grid button.active{color:#fff}
+.cb-draw-flyout .cb-tool-flyout-item:disabled{opacity:.45}
+
+/* v165 — Fill / Stroke widget in the Colour flyout (after "Stroke updated.svg") */
+.cb-fs-widget{display:flex;justify-content:center;padding:6px 0 12px;background:#535353}
+.cb-fs-widget svg{display:block;background:#606060;border-radius:4px}
+/* ---- Colour dialog, Pen panel and the Pen option bar: built from "colour updated.svg", "pen.svg" and "Pen option header.svg" ---- */
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout){width:245px;min-width:245px;padding:0 0 24px;border-radius:18px;background:#535353;box-shadow:0 0 14px rgba(0,0,0,.7)}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-head{height:39px;padding:0;border-radius:18px 18px 0 0;background:#262626;color:#fff;font:400 15.4px/39px system-ui,sans-serif}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-grid{grid-template-columns:repeat(2,106px);gap:30px 0;padding:21px 20px 0 12px;justify-content:start}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item{gap:8px}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item svg{width:46px;height:46px;padding:0;border-radius:4px;background:#3a3a3a;box-shadow:none}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item:hover:not(:disabled) svg,.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item:focus-visible svg{background:#4b4b4b}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item.active svg{background:#262626;box-shadow:none}
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-item span{max-width:none;font:300 10.6px/1.2 system-ui,sans-serif;color:#a8a7a7;white-space:nowrap}
+/* Pen panel, from the updated "pen.svg" (1 SVG unit = 1.4646px): 2×2 grid, #444343 header with the × at the left. */
+.cb-light-dark.cb-pen-panel{width:265px;border-radius:25px;background:#606060;box-shadow:0 0 29px rgba(0,0,0,.5)}
+.cb-light-dark.cb-pen-panel>header{height:45px;background:#444343;font:400 18.7px/1 system-ui,sans-serif}
+.cb-light-dark.cb-pen-panel>header .cb-panel-close{left:20px;color:#9e9e9f}
+.cb-light-dark.cb-pen-panel>header .cb-panel-close svg{width:13.3px;height:13.3px}
+.cb-pen-panel .cb-pen-panel-grid{grid-template-columns:repeat(2,124px);gap:37.6px 0;padding:34px 8px 45.5px;justify-content:start}
+.cb-pen-panel .cb-pen-panel-grid button{gap:6px;font:300 11.6px/1.2 system-ui,sans-serif;letter-spacing:-.035em;color:#a8a7a7}
+.cb-pen-panel .cb-pen-panel-grid button span{max-width:none;white-space:nowrap}
+.cb-pen-panel .cb-pen-panel-grid button svg{width:46px;height:46px;border-radius:4px;background:transparent;color:#fff;box-shadow:none}
+.cb-pen-panel .cb-pen-panel-grid button:hover svg{background:#777}
+.cb-pen-panel .cb-pen-panel-grid button.active svg{background:#3a3a3a;box-shadow:none}
+.cb-pen-panel .cb-pen-panel-grid button.active{color:#a8a7a7}
+.cb-pen-panel .cb-pen-panel-grid button svg.cb-shift-glyph,.cb-pen-panel .cb-pen-panel-grid button:hover svg.cb-shift-glyph,.cb-pen-panel .cb-pen-panel-grid button.active svg.cb-shift-glyph{display:inline;width:5.33px;height:8.17px;margin:0 2.2px;border-radius:0;background:none;color:#a9a8a8}
+/* Pencil Stroke dialog, from "pen.pdf" (pen-01…06.svg, 1 SVG unit = 1.4646px): the strokes with their Round edge;
+   ☰ › Show options adds Smooth, Smooth Level, Weight, Arrowheads and Dashed Line. Everything sits where the design puts it. */
+.cb-light-dark.cb-pencil-stroke{width:333px;height:294px;border-radius:25px;background:#606060;box-shadow:0 0 29px rgba(0,0,0,.5);overflow:visible}
+.cb-light-dark.cb-pencil-stroke.expanded{height:481.5px}
+.cb-light-dark.cb-pencil-stroke>header{box-sizing:border-box;height:45px;padding-top:4px;border-radius:25px 25px 0 0;background:#444343;font:400 18.7px/1 system-ui,sans-serif}
+.cb-light-dark.cb-pencil-stroke>header .cb-panel-close{left:21.4px;color:#9e9e9f}
+.cb-light-dark.cb-pencil-stroke>header .cb-panel-close svg{width:13.3px;height:13.3px}
+.cb-ps-menu{position:absolute;left:283.7px;top:13.8px;width:19.9px;height:19.9px}
+.cb-ps-menu-button{display:block;width:19.9px;height:19.9px;padding:0;border:0;border-radius:4.3px;background:#606060;cursor:pointer}
+.cb-ps-menu-button svg{display:block;width:100%;height:100%}
+.cb-ps-menu-button:hover,.cb-ps-menu-button[aria-expanded="true"]{background:#6b6b6b}
+.cb-ps-pill{position:absolute;left:26.9px;top:-7.4px;z-index:6;width:126.5px;height:34.7px;padding:0 0 0 14.3px;border:1.46px solid #606060;border-radius:11.6px;background:#535353;color:#fff;font:300 18px/1 system-ui,sans-serif;letter-spacing:-.027em;text-align:left;white-space:nowrap;cursor:pointer;padding-bottom:3.2px}
+.cb-ps-pill:hover{background:#5b5b5b}
+.cb-pencil-stroke .cb-ps-round-label{position:absolute;left:237.4px;top:56.35px;color:#a8a8a9;font:300 13.7px/1 system-ui,sans-serif;letter-spacing:-.049em;white-space:nowrap}
+.cb-ps-row{position:absolute;left:0;width:100%;height:45.6px}
+.cb-ps-check{position:absolute;left:22.6px;top:11.6px;width:21.3px;height:14px;overflow:visible}
+.cb-ps-tile{position:absolute;left:58.7px;top:0;display:block;width:170.2px;height:45.6px;padding:0;border:0;background:#acacac;cursor:pointer}
+.cb-ps-tile svg{display:block;width:100%;height:100%}
+.cb-ps-row.active .cb-ps-tile{outline:1.46px solid #fff;outline-offset:-.73px}
+.cb-ps-box{position:absolute;width:51.2px;height:26px;padding:0;border:0;border-radius:5.5px;background:#444343;color:#fff;font:300 13.6px/1 system-ui,sans-serif;text-align:center;outline:none;cursor:ew-resize;padding:0 0 2px}
+.cb-ps-box:focus{box-shadow:0 0 0 1.46px #7db0ee;cursor:text}
+.cb-ps-round{left:236.8px;padding-left:3px}
+.cb-ps-scroll{position:absolute;left:314.2px;top:89.5px;width:9.5px;height:154.6px;border-radius:4.8px;background:#444343}
+.cb-ps-options{display:contents}
+.cb-ps-rule{position:absolute;left:22.5px;top:270.3px;width:291.7px;height:1.46px;background:#444343}
+.cb-ps-label{position:absolute;color:#fff;font:300 14.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-ps-sublabel{position:absolute;color:#a8a8a9;font:300 13.3px/1 system-ui,sans-serif;letter-spacing:-.027em;white-space:nowrap}
+.cb-ps-smooth-label{left:27.8px;top:288.55px}
+.cb-ps-smooth{position:absolute;left:27.6px;top:307.8px;display:grid;place-items:center;width:44.1px;height:30.4px;padding:0;border:0;border-radius:6.4px;background:#444343;cursor:pointer}
+.cb-ps-smooth svg{width:29.1px;height:4.1px}
+.cb-ps-smooth:hover{background:#3a3a3a}
+.cb-ps-level-label{left:204.1px;top:288.4px;transform:translateX(-50%)}
+.cb-ps-slider{position:absolute;left:99.7px;top:307.4px;width:214px;height:34px;cursor:pointer;outline:none;touch-action:none}
+.cb-ps-ruler{position:absolute;left:0;top:0;width:214px;height:5.6px;overflow:visible}
+.cb-ps-tick{position:absolute;top:7.55px;transform:translateX(-50%);color:#a8a8a9;font:300 9.1px/1 system-ui,sans-serif}
+.cb-ps-tick.active{color:#fff}
+.cb-ps-track{position:absolute;left:0;right:0;top:24.47px;height:1.46px;background:#fff}
+.cb-ps-knob{position:absolute;top:25.2px;box-sizing:border-box;width:14.9px;height:14.9px;margin:-7.45px 0 0 -7.45px;border:1.46px solid #606060;border-radius:50%;background:#7db0ee}
+.cb-ps-slider:focus-visible .cb-ps-knob{box-shadow:0 0 0 2px rgba(125,176,238,.55)}
+.cb-ps-weight-label{left:26.5px;top:350.7px}
+.cb-ps-weight{position:absolute;left:25.2px;top:369.9px;width:73.2px;height:26px;border-radius:5.5px;background:#444343}
+.cb-ps-weight-input{position:absolute;left:0;top:0;width:43.9px;height:26px;padding:0;border:0;border-radius:5.5px 0 0 5.5px;background:transparent;color:#fff;font:300 13.6px/1 system-ui,sans-serif;letter-spacing:-.12em;text-align:center;outline:none;cursor:ew-resize;padding-left:5px}
+.cb-ps-weight-input:focus{box-shadow:0 0 0 1.46px #7db0ee;cursor:text}
+.cb-ps-weight-chev{position:absolute;left:43.9px;top:0;display:grid;place-items:center;width:29.3px;height:26px;padding:0;border:0;border-left:1.46px solid #757575;border-radius:0 5.5px 5.5px 0;background:transparent;cursor:pointer}
+.cb-ps-weight-chev.open{box-shadow:inset 0 0 0 1.46px #757575}
+.cb-ps-chev{width:13.8px;height:6.9px;overflow:visible}
+.cb-ps-pop{position:absolute;z-index:6;margin:0;padding:9.2px 0 11.1px;list-style:none;border-radius:9.7px;background:#535353;box-shadow:0 0 12px rgba(0,0,0,.45)}
+.cb-ps-pop button{position:relative;display:flex;align-items:center;width:100%;height:19.3px;padding:0 0 0 34.7px;border:0;background:transparent;color:#fff;font:300 14.2px/1 system-ui,sans-serif;letter-spacing:-.035em;text-align:left;white-space:nowrap;cursor:pointer}
+.cb-ps-pop button:hover{background:#505051}
+.cb-ps-pop button.active{color:#7db0ee}
+.cb-ps-weight-list{left:63.7px;top:25.7px;width:90.8px}
+.cb-ps-weight-list svg{position:absolute;left:14.6px;top:50%;width:10.9px;height:7.4px;margin-top:-3.7px;overflow:visible}
+.cb-ps-arrows-label{left:164.6px;top:351.25px}
+.cb-ps-arrow{position:absolute;top:369.9px;width:73.2px;height:26px}
+.cb-ps-arrow-start{left:161.4px}
+.cb-ps-arrow-end{left:240.5px}
+.cb-ps-combo{display:flex;width:100%;height:100%;padding:0;border:0;border-radius:5.5px;background:#444343;overflow:hidden;cursor:pointer}
+.cb-ps-combo-face{display:block;flex:0 0 44.6px;height:26px;border-radius:5.5px 0 0 5.5px;background:#fff}
+.cb-ps-combo-face svg{display:block;width:100%;height:100%}
+.cb-ps-combo-chev{display:grid;flex:1;place-items:center;border-radius:0 5.5px 5.5px 0}
+.cb-ps-combo.open .cb-ps-combo-chev{box-shadow:inset 0 0 0 1.46px #757575}
+.cb-ps-arrow-list{top:25.7px;left:0;width:170px;padding:6px 0}
+.cb-ps-arrow-end .cb-ps-arrow-list{left:auto;right:0}
+.cb-ps-arrow-list button{gap:10px;height:28px;padding:0 10px;font-size:12.5px}
+.cb-ps-arrow-list .cb-ps-combo-face{flex:0 0 38px;height:22px;border-radius:4px}
+.cb-ps-dash-check{position:absolute;left:24.7px;top:419.3px;width:21px;height:21px;padding:0;border:0;border-radius:3.8px;background:#444343;cursor:pointer}
+.cb-ps-dash-check svg{position:absolute;left:3.6px;top:6.6px;width:14.9px;height:9.4px;overflow:visible}
+.cb-ps-dash-label{left:53px;top:422.7px;cursor:pointer}
+.cb-ps-dash-field{position:absolute;top:418.3px;width:35.4px;height:26px}
+.cb-ps-dash-field .cb-ps-box{left:0;top:0;width:35.4px}
+.cb-ps-dash-field.off .cb-ps-box{opacity:.5;cursor:default}
+.cb-ps-dash-field em{position:absolute;left:50%;top:30.1px;transform:translateX(-50%);color:#a8a8a9;font:300 13.4px/1 system-ui,sans-serif;letter-spacing:-.057em;font-style:normal;white-space:nowrap}
+/* Pen / Pencil options ("Pen option header.svg"), inside the header's tool-properties bar; that bar and the Canvas zoom read as one bar. */
+.cb-project-tab-row>.cb-tool-props-bar{display:flex;align-items:stretch;border-radius:10px 0 0 0}
+.cb-project-tab-row>.cb-tool-props-bar+.cb-editor-project-actions+.cb-canvas-zoom-toolbar,.cb-project-tab-row>.cb-tool-props-bar+.cb-canvas-zoom-toolbar{margin-left:0;border-radius:0 15px 0 0}
+.cb-draw-options{container-type:inline-size;flex:1 1 auto;min-width:0;padding:0 16px;display:flex;align-items:center;gap:18px;color:#eee;font:400 10.5px/1 system-ui,sans-serif;white-space:nowrap}
+.cb-dob-group{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
+.cb-dob-group>span{color:#eee;font:400 10.5px/1 system-ui,sans-serif}
+.cb-dob-box{height:22px;border:0;border-radius:5px;background:#3f3f3f;color:#fff;font:300 11px/1 system-ui,sans-serif}
+.cb-dob-smooth{width:30px;display:grid;place-items:center;cursor:pointer;padding:0}
+.cb-dob-smooth svg{width:20px;height:7px}
+.cb-dob-weight{width:36px;padding:0 3px;text-align:center;cursor:ew-resize;outline:none}
+.cb-dob-chev{flex:none;width:22px;height:22px;margin-left:-3px;padding:0;border:0;border-radius:5px;background:#3f3f3f;display:grid;place-items:center;cursor:pointer}
+.cb-dob-chev svg{width:11px;height:7px}
+.cb-dob-chev:hover,.cb-dob-smooth:hover{background:#4a4a4a}
+.cb-dob-preview{flex:0 1 auto;width:110px;min-width:36px;height:22px;border-radius:5px 0 0 5px;overflow:hidden;display:grid;place-items:center}
+.cb-dob-preview+.cb-dob-chev{margin-left:-7px;border-radius:0 5px 5px 0}
+.cb-dob-preview i{display:block}
+.cb-dob-strokes{background:#fff}.cb-dob-strokes i{width:88%;height:5px;background:#000}
+.cb-dob-strokes svg{display:block;width:100%;height:100%}
+.cb-dob-strokes-menu{min-width:190px}
+.cb-dob-strokes-menu button{display:flex;align-items:center;gap:9px}
+.cb-dob-strokes-menu button svg{flex:0 0 58px;height:16px;border-radius:3px;background:#acacac}
+.cb-dob-brushes{background:#9a9a9a}.cb-dob-brushes i{width:88%;height:3px;border-radius:2px;background:#2a2a2a}
+.cb-dob-menu{position:absolute;top:30px;right:0;z-index:1300;min-width:96px;margin:0;padding:4px;list-style:none;border-radius:8px;background:#2b2b2b;box-shadow:0 6px 18px rgba(0,0,0,.55)}
+.cb-dob-menu button{display:block;width:100%;padding:6px 10px;border:0;border-radius:5px;background:transparent;color:#ddd;font:300 12px/1 system-ui,sans-serif;text-align:left;cursor:pointer}
+.cb-dob-menu button:hover{background:#444}.cb-dob-menu button.active{color:#fff;background:#3a3a3a}
+.cb-dob-note{display:block;padding:6px 10px;color:#aaa;font:300 11px/1.3 system-ui,sans-serif;white-space:normal;max-width:150px}
+@container (max-width:560px){.cb-dob-group>span{display:none}}
+/* Rail: Fill / Stroke is bigger than the other tools (Illustrator); its grey box shows only while Colour is the selected group. */
+.cb-tool-rail .cb-tool-group-button.cb-colour-rail{width:45px;height:45px;flex:0 0 45px;padding:0;border-radius:4px;display:grid;place-items:center;background:transparent}
+.cb-tool-rail .cb-tool-group-button.cb-colour-rail.active,.cb-tool-rail .cb-tool-group-button.cb-colour-rail.open{background:#3a3a3a}
+.cb-tool-rail .cb-tool-group-button.cb-colour-rail:hover:not(.active):not(.open){background:transparent}
+.cb-tool-rail .cb-tool-group-button.cb-colour-rail svg.cb-colour-state{width:35px;height:32px;margin:-2px 0 0 -2px}
+.cb-tool-rail .cb-tool-group-button.cb-colour-rail .cb-tool-group-mark{right:3px;bottom:3px}
+/* Colour dialog: no close cross in its header ("colour updated.svg"); Esc or a click outside closes it. */
+.cb-tool-flyout.cb-colour-flyout:not(.cb-draw-flyout) .cb-tool-flyout-head>.cb-panel-close{display:none}
+/* Brush Stroke dialog, from "brush.svg" (1 SVG unit = 1.4646px): the Pencil Stroke frame (same header and width) with
+   the brushes, their names above each tile, the four tips and the Library / Like / New / Delete bar. */
+.cb-light-dark.cb-pencil-stroke.cb-brush-stroke{height:428.7px}
+.cb-bs-art{position:absolute;left:0;top:0;width:333.4px;height:428.7px;pointer-events:none;overflow:visible}
+.cb-bs-list{position:absolute;left:0;top:45px;width:100%;height:214px;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#444343 transparent}
+.cb-bs-row{position:absolute;left:0;width:100%;height:64.94px}
+.cb-bs-name{position:absolute;right:30.2px;top:12.2px;max-width:240px;overflow:hidden;text-overflow:ellipsis;color:#a7a7a8;font:300 13.3px/1 system-ui,sans-serif;letter-spacing:-.027em;white-space:nowrap;user-select:none}
+input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border-radius:4px;background:#444343;color:#fff;text-align:right;outline:none;box-shadow:0 0 0 1.46px #7db0ee;user-select:text}
+.cb-bs-check{top:37.5px}
+.cb-bs-tile{position:absolute;left:50.6px;top:31.4px;display:block;width:252.6px;height:32.2px;padding:0;border:0;background:#ababab;cursor:pointer}
+.cb-bs-tile svg{display:block;width:100%;height:100%}
+.cb-bs-tip{position:absolute;top:328.2px;width:36.5px;height:36.5px;padding:0;border:0;border-radius:8.7px;background:#ababab;cursor:pointer}
+.cb-bs-tip svg{display:block;width:100%;height:100%}
+.cb-bs-tip:hover{background:#b9b9b9}
+.cb-bs-tip.active{box-shadow:inset 0 0 0 1.46px #fff}
+.cb-bs-bar-button{position:absolute;top:386px;height:26px;padding:0;border:0;border-radius:5px;background:transparent;cursor:pointer}
+.cb-bs-bar-button:hover:not(:disabled){background:rgba(255,255,255,.08)}
+.cb-bs-bar-button:disabled{cursor:default;opacity:.45}
+.cb-bs-library{position:absolute;left:0;top:0}
+.cb-bs-library-button{left:27px;width:44px}
+.cb-bs-like{left:211px;width:28px}
+.cb-bs-new{left:252px;width:28px}
+.cb-bs-delete{left:287px;width:26px}
+.cb-bs-library-list{left:14.85px;top:418px;width:250px;padding:6px 0}
+.cb-bs-library-list button{gap:10px;height:34px;padding:0 10px}
+.cb-bs-library-face{display:block;flex:0 0 96px;height:22px;border-radius:3px;background:#ababab;overflow:hidden}
+.cb-bs-library-face svg{display:block;width:100%;height:100%}
+.cb-bs-library-name{flex:1;overflow:hidden;text-overflow:ellipsis}
+.cb-bs-library-list em{font-style:normal;color:#fff;font-size:11px}
+.cb-bs-library-list kbd{font:400 13px/1 system-ui,sans-serif;color:#d6d6d6}
+.cb-dob-brushes svg{display:block;width:100%;height:100%}
+.cb-dob-brushes{background:#ababab}
+/* Circle dialog (CB's own, in the Pencil Stroke panel's style): a preview of the oval, Start / End angle,
+   Inner radius, Close path and Reset. The size box (a click with the Circle tool) shares it. */
+.cb-light-dark.cb-pencil-stroke.cb-circle-panel{height:auto;padding-bottom:16px}
+.cb-cp-body{display:flex;gap:20px;align-items:center;padding:20px 24px 4px 24px}
+.cb-circle-panel .cb-cp-preview{display:block;flex:none;width:104px;height:104px;margin:0;border:0;border-radius:8px;background:#acacac}
+.cb-cp-preview svg{display:block;width:100%;height:100%}
+.cb-cp-fields{display:grid;gap:10px;flex:1;min-width:0}
+.cb-cp-row{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;height:26px;color:#fff;font:300 14.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-cp-row .cb-ps-box.cb-cp-box{position:static;flex:none;width:58px}
+.cb-cp-close{justify-content:flex-start}
+.cb-cp-close span{cursor:pointer}
+.cb-cp-close.off{opacity:.45}
+.cb-cp-close.off span{cursor:default}
+.cb-ps-dash-check.cb-cp-check{position:relative;left:auto;top:auto;flex:none}
+.cb-ps-dash-check.cb-cp-check:disabled{cursor:default}
+.cb-cp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 24px 0}
+.cb-cp-hint{color:#a8a8a9;font:300 12.5px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-cp-reset{height:28px;padding:0 16px 2px;border:0;border-radius:7px;background:#444343;color:#fff;font:300 14px/1 system-ui,sans-serif;cursor:pointer}
+.cb-cp-reset:hover:not(:disabled){background:#4f4e4e}
+.cb-cp-reset:disabled{opacity:.45;cursor:default}
+.cb-cp-ok{background:#2d8cff}
+.cb-cp-ok:hover:not(:disabled){background:#4a9cff}
+.cb-cp-modal{position:fixed;inset:0;z-index:4000;display:grid;place-items:center;background:rgba(0,0,0,.18)}
+.cb-light-dark.cb-pencil-stroke.cb-circle-size{position:relative;left:auto;top:auto;width:250px;height:auto;padding-bottom:16px}
+.cb-cp-size-fields{position:relative;display:grid;gap:10px;padding:20px 58px 4px 28px}
+.cb-cp-link{position:absolute;right:22px;top:33px;width:22px;height:34px;padding:0;border:0;border-radius:5px;background:transparent;color:#a8a8a9;cursor:pointer}
+.cb-cp-link.on{color:#fff;background:#444343}
+.cb-cp-link svg{display:block;width:12px;height:20px;margin:auto}
+.cb-circle-size .cb-cp-foot{justify-content:flex-end}
+/* Rectangle panel (CB's own, in the Circle panel's style): the four corner radii where their corners are, the lock between them. */
+.cb-rp-fields{display:grid;gap:10px;flex:1;min-width:0;justify-items:center}
+.cb-rp-title{color:#fff;font:300 14.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-rp-grid{display:grid;grid-template-columns:62px 30px 62px;grid-template-rows:26px 26px;gap:12px 6px;align-items:center}
+.cb-rp-grid .cb-ps-box.cb-cp-box{position:static;width:62px}
+.cb-rp-grid .cb-rp-tl{grid-area:1/1}
+.cb-rp-grid .cb-rp-tr{grid-area:1/3}
+.cb-rp-grid .cb-rp-br{grid-area:2/3}
+.cb-rp-grid .cb-rp-bl{grid-area:2/1}
+.cb-rp-lock{grid-area:1/2/3/3;justify-self:center;width:26px;height:38px;padding:0;border:0;border-radius:6px;background:transparent;color:#a8a8a9;cursor:pointer}
+.cb-rp-lock.on{color:#fff;background:#444343}
+.cb-rp-lock:hover{color:#fff}
+.cb-rp-lock svg{display:block;width:13px;height:17px;margin:auto}
+
+/* Illustrator selection (2026-12-01, from the user's Illustrator screenshots): one 1px line in Illustrator's layer blue
+   #4F80FF, eight hollow 6px handles (white, 1px blue edge), a small solid blue centre point; rotating happens in the
+   invisible zone just outside a corner (rotate cursor), as in Illustrator. Applies to every layer and to group boxes.
+   The handles keep a larger invisible grab area. */
+.studio-stage-host .cb-transform-box,
+.studio-stage-host .cb-transform-box.cb-transform-box-character{border-color:#4f80ff!important;box-shadow:none!important}
+.studio-stage-host .cb-selection-outline,
+.studio-stage-host .cb-group-box{border-color:#4f80ff!important}
+.studio-stage-host .cb-transform-box .cb-transform-handle,
+.studio-stage-host .cb-transform-box .cb-whole-corner-control .cb-corner-scale-handle,
+.studio-stage-host .cb-transform-box-character .cb-transform-handle{width:6px!important;height:6px!important;box-sizing:border-box!important;background:#fff!important;border:1px solid #4f80ff!important;border-radius:0!important;box-shadow:none!important}
+.studio-stage-host .cb-transform-box .cb-transform-handle::before,
+.studio-stage-host .cb-transform-box > .cb-transform-center-point::before,
+.studio-stage-host .cb-group-scale::before,
+.studio-stage-host .cb-group-pivot::before{content:"";position:absolute;inset:-5px}
+.studio-stage-host .cb-transform-box > .cb-transform-center-point,
+.studio-stage-host .cb-transform-box-character .cb-transform-center-point{width:5px!important;height:5px!important;background:#4f80ff!important;border:0!important;border-radius:50%!important;box-shadow:none!important}
+.studio-stage-host .cb-transform-box .cb-transform-center-point::after{display:none!important}
+.studio-stage-host .cb-group-scale{width:calc(6px / var(--cb-gz,1));height:calc(6px / var(--cb-gz,1));border-color:#4f80ff}
+.studio-stage-host .cb-group-pivot{width:calc(5px / var(--cb-gz,1));height:calc(5px / var(--cb-gz,1));border:0;background:#4f80ff}
+.studio-stage-host .cb-group-corner .cb-group-rotate,
+.studio-stage-host .cb-group-corner:hover .cb-group-rotate,
+.studio-stage-host .cb-group-rotate:active{opacity:0!important;
+  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 12 12,crosshair!important}
+.studio-stage-host .cb-transform-box.cb-no-centre > .cb-transform-center-point{opacity:0!important}
+/* The corner's hover area lets presses through to what is under it (a rectangle's live corner knob); its scale
+   handle and invisible rotate zone still take them. */
+.studio-stage-host .cb-transform-box .cb-whole-corner-control{pointer-events:none!important}
+.studio-stage-host .cb-transform-box .cb-whole-corner-control > *{pointer-events:auto!important}
+/* The multi-selection (group) box's handles: Illustrator's hollow squares too. */
+.studio-stage-host .cb-group-box .cb-group-scale{width:calc(6px / var(--cb-gz,1))!important;height:calc(6px / var(--cb-gz,1))!important;background:#fff!important;border:calc(1px / var(--cb-gz,1)) solid #4f80ff!important;box-shadow:none!important;border-radius:0!important}

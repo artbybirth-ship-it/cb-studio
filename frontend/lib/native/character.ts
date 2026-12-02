@@ -111,6 +111,11 @@ export type NativeCharacter = {
   /** Draws source time `seekMs` onto `canvas`, at `resolution` times the 720 × 960 box. With `view` (0..1 of the box: x, y, width, height), only that part
    *  is drawn: the canvas covers just it, `resolution` pixels per box pixel, so a zoomed-in character stays sharp at a cost set by the screen, not the zoom. */
   draw(canvas: HTMLCanvasElement, seekMs: number, resolution?: number, fit?: Fit | null, view?: NativeView | null): void;
+  /**
+   * Where the drawing's ink lies at source time `seekMs`, in box units (0..1 is the 720 × 960 box; art drawn past it, e.g. with the drawing
+   * tools inside the character, goes below 0 or past 1). Looked for up to one box beyond each side; null when nothing is drawn.
+   */
+  extent(seekMs: number, fit?: Fit | null): { x0: number; y0: number; x1: number; y1: number } | null;
   /** What the Animate player's colour finder answers, for this drawing (the colour tools use these when the native drawing is what is on screen). (x, y) are 0..1 over the 720 × 960 box. */
   colourAt(x: number, y: number, scope: string): { picked: string; original: string; current: string } | null;
   palette(scope: string): ColourEntry[];
@@ -126,11 +131,13 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
   let onlyNow: string[] | undefined | null = object.onlyParts;
   /** Where the last draw put the pose: the frame and placement the colour finder looks at. */
   let last: { frame: number; fit: Fit } | null = null;
+  /** extent() by frame and placement, until the part edits change. */
+  const extents = new Map<string, { x0: number; y0: number; x1: number; y1: number } | null>();
   return {
     get ready() { return Boolean(state); },
     setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
-    setPartEdits(edits) { partEditsNow = edits; state?.renderer.setPartEdits(edits); },
-    setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; state?.renderer.setOnlyParts(keys); },
+    setPartEdits(edits) { partEditsNow = edits; extents.clear(); state?.renderer.setPartEdits(edits); },
+    setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); state?.renderer.setOnlyParts(keys); },
     covers(target) {
       if (!state) return false;
       if (hasNativePose(target)) return true;
@@ -186,6 +193,31 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       renderer.setPartBase(new DOMMatrix().translate(-offX * scale, -offY * scale).scale(scale));
       renderer.drawSymbol(ctx, source.item, frame);
       last = { frame, fit };
+    },
+    extent(seekMs, fitOverride) {
+      if (!state || typeof OffscreenCanvas === "undefined") return null;
+      const { source, renderer, loaded } = state;
+      const timeline = renderer.timelineOf(source.item);
+      if (!timeline) return null;
+      const frames = Math.max(1, timeline.length);
+      const raw = Math.floor((seekMs / 1000) * source.fps + 1e-6);
+      const frame = object.loopMode === "loop" ? raw % frames : Math.min(frames - 1, raw);
+      const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+      const key = `${frame}|${fit.s}|${fit.tx}|${fit.ty}`;
+      if (extents.has(key)) return extents.get(key)!;
+      // The box with a box's room on every side, at a fifth of its size: enough to see where the ink ends.
+      const k = 0.2, W = Math.round(BOX_W * 3 * k), H = Math.round(BOX_H * 3 * k);
+      const scratch = new OffscreenCanvas(W, H), ctx = scratch.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.setTransform(fit.s * k, 0, 0, fit.s * k, (fit.tx + BOX_W) * k, (fit.ty + BOX_H) * k);
+      renderer.setPartBase(new DOMMatrix().translate(BOX_W * k, BOX_H * k).scale(k));
+      renderer.drawSymbol(ctx as unknown as CanvasRenderingContext2D, source.item, frame);
+      const data = ctx.getImageData(0, 0, W, H).data;
+      let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (data[(y * W + x) * 4 + 3] > 4) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const found = x1 < 0 ? null : { x0: x0 / (BOX_W * 3 * k) * 3 - 1, y0: y0 / (BOX_H * 3 * k) * 3 - 1, x1: (x1 + 1) / (BOX_W * 3 * k) * 3 - 1, y1: (y1 + 1) / (BOX_H * 3 * k) * 3 - 1 };
+      extents.set(key, found);
+      return found;
     },
     colourAt(x, y, scope) {
       if (!state || !last) return null;

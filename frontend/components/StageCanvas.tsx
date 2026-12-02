@@ -17,6 +17,12 @@ import { isMultiPartKey, memberPatches, parentPartKey, partMembers } from "@/lib
 import { inLayerSpan } from "@/lib/layerRows";
 import { peekSnapshot, readSnapshot, snapshotKey, writeSnapshot } from "@/lib/characterSnapshot";
 import { isTypingTarget } from "@/lib/typingTarget";
+import { pathD, pathsBounds, rectCornerRadii, worldToDrawing } from "@/lib/drawing";
+import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
+import { drawingShapes } from "@/lib/drawStroke";
+import PenOverlay, { type PenMode, type ShapeBox } from "@/components/PenOverlay";
+import DirectOverlay from "@/components/DirectOverlay";
+import type { DrawAnchor, DrawPath } from "@/types";
 
 type Props = {
   data: EditorData;
@@ -35,6 +41,16 @@ type Props = {
   /** Direct select (A): same picking as Select, drawn as a thin light-blue outline without handles. */
   directSelect?: boolean;
   toolMode?: "select" | "transform" | "scale" | "zoom" | "text";
+  /** Draw tools: the Pen tool (and its Add / Delete / Convert anchor modes) lays its layer over the stage. */
+  penMode?: PenMode | null;
+  penStyle?: { strokeColor: string; strokeWidth: number; smooth?: number; fillColor?: string; brush?: boolean };
+  /** Circle tool: the paths for a dragged box, the box when let go, and a click on the empty canvas. */
+  penShape?: { paths: (box: ShapeBox) => DrawPath[]; onShape: (box: ShapeBox) => void; onClick: (at: { x: number; y: number }, fromCentre: boolean) => void };
+  onPenMode?: (mode: PenMode) => void;
+  onPenCreate?: (anchors: DrawAnchor[], closed: boolean) => void;
+  onPenEdit?: (id: string, paths: DrawPath[] | null) => void;
+  /** Live corners (Illustrator): a corner knob of a selected Rectangle-tool rectangle was dragged to these radii (live; one undo step per drag). */
+  onRectCorners?: (id: string, radii: [number, number, number, number], single: boolean) => void;
   /** Text tool (Illustrator point type): the text layer being typed into (caret at clientX/Y, else
    *  at the end). The text is uncontrolled while editing; every change goes out through onTextInput. */
   editingText?: { id: string; clientX?: number; clientY?: number; nonce: number } | null;
@@ -197,6 +213,8 @@ const pointerAngle = (clientX: number, clientY: number, centerX: number, centerY
 // handle, registration point) is expressed by also moving the centre.
 const PIVOT_MIN = -2;
 const PIVOT_MAX = 3;
+/** Illustrator's selection colour (its first layer's Light Blue). */
+const SELECTION_BLUE = "#4f80ff";
 const stretchOf = (object: EditorObject) => ({
   x: clamp(Number(object.stretchX ?? 1) || 1, 0.02, 50),
   y: clamp(Number(object.stretchY ?? 1) || 1, 0.02, 50),
@@ -314,11 +332,30 @@ const holdToMove = (startX: number, startY: number, box: HTMLElement | null, arm
   };
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", directSelect = false, editingText = null, onCreateText, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, colourFrameAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, colourFrameAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
   const nativeCanvases = useRef(new Map<string, HTMLCanvasElement>());
+  /** Paths shown instead of the saved ones while a Pen / Direct Selection drag runs (by layer). */
+  const [penLive, setPenLive] = useState<Record<string, DrawPath[]> | null>(null);
+  /** Live corners: the knob clicked on its own (a drag then changes only that corner). */
+  const [liveCorner, setLiveCorner] = useState<{ id: string; index: number } | null>(null);
+  useEffect(() => { setLiveCorner(null); }, [selectedObjectId]);
+  const penFamily = penMode === "pen" || penMode === "add" || penMode === "delete" || penMode === "convert";
+  // Holding ⌘ / Ctrl with a drawing tool gives the Direct Selection tool for as long as it is held (Illustrator).
+  const [commandHeld, setCommandHeld] = useState(false);
+  const drawTool = Boolean(penMode && penMode !== "direct");
+  useEffect(() => {
+    if (!drawTool) { setCommandHeld(false); return; }
+    const key = (event: KeyboardEvent) => setCommandHeld(event.metaKey || event.ctrlKey);
+    const blur = () => setCommandHeld(false);
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    window.addEventListener("blur", blur);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", blur); };
+  }, [drawTool]);
+  const directActive = penMode === "direct" || (drawTool && commandHeld);
   const [editsDrawn, setEditsDrawn] = useState<ReadonlySet<string>>(new Set());
   const [nativeReady, setNativeReady] = useState<ReadonlySet<string>>(new Set());
   const nativeHandles = useRef(new Map<string, NativeCharacter>());
@@ -3294,8 +3331,91 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     );
   };
 
-  const renderSelectionGizmo = (object: EditorObject, selected: boolean) => {
+  /** Screen px per layer px of a drawing (its scale and the stage zoom), so outlines and knobs keep their size on screen. */
+  const screenPerLayer = (object: EditorObject) => {
+    const viewScale = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
+    const stretch = stretchOf(object);
+    const layerScale = Math.max(0.02, Number(resolveObjectTransformAtTime(object, playhead).scale || 1));
+    return viewScale * layerScale * Math.sqrt(Math.abs(stretch.x * stretch.y) || 1);
+  };
+  /** A selected drawing's path traced in the selection blue over its own stroke (Illustrator), and a Rectangle-tool rectangle's live corners. */
+  const renderPathHighlight = (object: EditorObject, paths: DrawPath[]) => {
+    const unit = 1 / screenPerLayer(object);
+    const rect = object.rect;
+    const showCorners = rect && !penMode && selectedIds.length === 1;
+    return (
+      <g className="cb-path-highlight">
+        {paths.map((path, index) => <path key={index} d={pathD(path)} fill="none" stroke={SELECTION_BLUE} strokeWidth={unit} style={{ pointerEvents: "none" }} />)}
+        {showCorners && renderLiveCorners(object, unit)}
+      </g>
+    );
+  };
+  /**
+   * Live corners (Illustrator): a knob inside each corner of a Rectangle-tool rectangle, at the centre of its rounding (a fixed
+   * distance in when the corner is square). Drag one to round all four corners; click one first to change only that corner.
+   */
+  const renderLiveCorners = (object: EditorObject, unit: number) => {
+    const rect = object.rect;
+    if (!rect) return null;
+    const lx = Math.min(rect.box.x0, rect.box.x1), hx = Math.max(rect.box.x0, rect.box.x1), ly = Math.min(rect.box.y0, rect.box.y1), hy = Math.max(rect.box.y0, rect.box.y1);
+    const fitted = rectCornerRadii(rect.box, rect.radii);
+    const corners = [{ x: lx, y: ly, dx: 1, dy: 1 }, { x: hx, y: ly, dx: -1, dy: 1 }, { x: hx, y: hy, dx: -1, dy: -1 }, { x: lx, y: hy, dx: 1, dy: -1 }];
+    const minimum = 12 * unit, limit = Math.min(hx - lx, hy - ly) / 2;
+    return corners.map((corner, index) => {
+      const offset = Math.min(limit, Math.max(minimum, Math.abs(fitted[index])));
+      const cx = corner.x + corner.dx * offset, cy = corner.y + corner.dy * offset;
+      const picked = liveCorner?.id === object.id && liveCorner.index === index;
+      return (
+        <g key={index} className="cb-live-corner" style={{ pointerEvents: "all", cursor: "default" }}
+          onPointerDown={(event) => beginLiveCorner(event, object, index, corner)}>
+          <circle cx={cx} cy={cy} r={7 * unit} fill="transparent" />
+          <circle cx={cx} cy={cy} r={3.6 * unit} fill={picked ? SELECTION_BLUE : "#fff"} stroke={SELECTION_BLUE} strokeWidth={unit} />
+          <circle cx={cx} cy={cy} r={1.3 * unit} fill={picked ? "#fff" : SELECTION_BLUE} />
+        </g>
+      );
+    });
+  };
+  const beginLiveCorner = (event: ReactPointerEvent<SVGGElement>, object: EditorObject, index: number, corner: { dx: number; dy: number }) => {
+    if (event.button !== 0 || !object.rect) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = object.rect;
+    const startLocal = worldToDrawing(object, clientToWorld(event.clientX, event.clientY));
+    const fitted = rectCornerRadii(rect.box, rect.radii);
+    const startRadius = fitted[index];
+    const sign = rect.radii[index] < 0 ? -1 : 1;
+    const limit = Math.min(Math.abs(rect.box.x1 - rect.box.x0), Math.abs(rect.box.y1 - rect.box.y0)) / 2;
+    // A knob clicked first (filled) is the only corner a drag changes; otherwise all four change together.
+    const single = liveCorner?.id === object.id && liveCorner.index === index;
+    const startX = event.clientX, startY = event.clientY;
+    let dragging = false;
+    const move = (moveEvent: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 3) return;
+        dragging = true;
+        window.dispatchEvent(new Event(SCRUB_START));
+      }
+      const local = worldToDrawing(object, clientToWorld(moveEvent.clientX, moveEvent.clientY));
+      const inward = ((local.x - startLocal.x) * corner.dx + (local.y - startLocal.y) * corner.dy) / 2;
+      const radius = sign * Math.round(Math.max(0, Math.min(limit, Math.abs(startRadius) + inward)));
+      const radii = (single ? rect.radii.map((value, i) => (i === index ? radius : value)) : [radius, radius, radius, radius]) as [number, number, number, number];
+      onRectCorners?.(object.id, radii, single);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      // Ends the undo group once the drag's last change has been applied (state updates land a moment later).
+      if (dragging) window.setTimeout(() => window.dispatchEvent(new Event(SCRUB_END)), 60);
+      else setLiveCorner(single ? null : { id: object.id, index });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const renderSelectionGizmo = (object: EditorObject, selected: boolean, geometryInset?: number) => {
     if (renderMode || !selected) return null;
+    // The Pen tool and its anchor tools show the path's points, not a bounding box (Illustrator); so does Direct Selection on a drawing.
+    if (penFamily || (directActive && object.type === "drawing")) return null;
     const partMode = object.type === "character" && (Boolean(activeCharacterPart) || characterIsolated);
     if (partMode) return null;
     const pivotX = clamp(object.pivotX ?? 0.5, PIVOT_MIN, PIVOT_MAX);
@@ -3309,17 +3429,20 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const zoomX = object.type === "character" ? viewScale : viewScale * layerScale * stretch.x;
     const zoomY = object.type === "character" ? viewScale : viewScale * layerScale * stretch.y;
     const lineWidths = `${1 / zoomY}px ${1 / zoomX}px`;
+    // A drawing's box sits on its path, not round its stroke (Illustrator's geometric bounds): the line is centred on the path.
+    const insetStyle = geometryInset != null && object.type !== "character" ? { inset: `${geometryInset - 0.5 / zoomY}px ${geometryInset - 0.5 / zoomX}px` } : {};
     if ((toolMode !== "transform" && toolMode !== "scale") || selectedIds.length > 1) {
       // Selection tool (V) / multi-selection: Animate's thin blue box hugging the artwork.
       return (
         <div
           className={`cb-selection-outline ${object.type === "character" ? "cb-transform-box-character" : ""}`}
-          style={{ ...(characterBoxStyle || {}), borderWidth: lineWidths }}
+          style={{ ...(characterBoxStyle || {}), ...insetStyle, borderWidth: lineWidths }}
         />
       );
     }
     const boxStyle = {
       ...(characterBoxStyle || {}),
+      ...insetStyle,
       ["--whole-control-zoom" as string]: String(Math.sqrt(zoomX * zoomY)),
       ["--cb-gz-x" as string]: String(zoomX),
       ["--cb-gz-y" as string]: String(zoomY),
@@ -3329,10 +3452,12 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       borderWidth: lineWidths,
     };
     const rotation = resolveObjectTransformAtTime(object, playhead).rotation || 0;
+    // Illustrator shows no centre point on an open path (only on closed shapes); the registration point still drags there.
+    const openPathOnly = object.type === "drawing" && (object.paths || []).length > 0 && (object.paths || []).every((path) => !path.closed);
     const corners = ["nw", "ne", "se", "sw"] as const;
     const sides = ["n", "e", "s", "w"] as const;
     return (
-      <div className={`cb-transform-box ${object.type === "character" ? "cb-transform-box-character" : ""} ${rotationToolActive ? "rotation-tool-active" : ""}`} style={boxStyle}>
+      <div className={`cb-transform-box ${object.type === "character" ? "cb-transform-box-character" : ""} ${rotationToolActive ? "rotation-tool-active" : ""} ${openPathOnly ? "cb-no-centre" : ""}`} style={boxStyle}>
         {corners.map((handle) => (
           <span key={`whole-corner-${handle}`} className={`cb-whole-corner-control cb-corner-${handle}`}>
             <button
@@ -3709,6 +3834,39 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             );
           }
 
+          if (object.type === "drawing") {
+            const livePaths = penLive?.[object.id];
+            const paths = livePaths ?? (object.paths || []);
+            const tight = pathsBounds(paths);
+            // The layer's box is centred on its origin. Saved paths are centred there (recentre), but paths being dragged
+            // (Pen / Direct Selection) are not yet: use a box spread evenly round the origin, so the line is drawn where it is
+            // and not shifted until the drag ends.
+            const halfW = Math.max(Math.abs(tight.minX), Math.abs(tight.minX + tight.width)), halfH = Math.max(Math.abs(tight.minY), Math.abs(tight.minY + tight.height));
+            const box = livePaths ? { ...tight, minX: -halfW, minY: -halfH, width: halfW * 2, height: halfH * 2 } : tight;
+            // Fill, line (width shape, Round edge, dashes) and arrowheads: lib/drawStroke, the same shapes the video renderer draws.
+            const { shapes, pad } = drawingShapes(object, paths);
+            const w = Math.max(1, box.width + pad * 2), h = Math.max(1, box.height + pad * 2);
+            return (
+              <div
+                key={object.id}
+                data-editor-object-id={object.id}
+                data-symbol-focus={inFocus(object) ? "" : undefined}
+                className={`cb-stage-drawing ${lockClass} ${selected && !renderMode ? "selected" : ""}`}
+                style={{ ...baseStyle, width: `${w}px`, height: `${h}px`, transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchOf(object).x, stretchOf(object).y), transformOrigin: "50% 50%" }}
+                onPointerDown={(event) => beginDrag(event, object)}
+              >
+                <svg width={w} height={h} viewBox={`${box.minX - pad} ${box.minY - pad} ${w} ${h}`} style={{ overflow: "visible", display: "block", pointerEvents: "none" }}>
+                  {shapes.map((shape, index) => (
+                    <path key={index} d={shape.d} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} strokeDasharray={shape.dash} opacity={shape.opacity}
+                      strokeLinecap={shape.cap} strokeLinejoin="round" style={{ pointerEvents: renderMode ? "none" : "visiblePainted" }} />
+                  ))}
+                  {selected && !renderMode && !penFamily && !directActive && renderPathHighlight(object, paths)}
+                </svg>
+                {renderSelectionGizmo(object, selected, pad)}
+              </div>
+            );
+          }
+
           if (object.type === "text") {
             const editing = !renderMode && editingText?.id === object.id;
             return (
@@ -3744,6 +3902,19 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             </div>
           );
         })}
+        {penMode && penMode !== "direct" && !renderMode && (
+          <PenOverlay mode={penMode} inactive={directActive} width={width} height={height} zoom={effectiveScale} clientToWorld={clientToWorld}
+            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden)} selectedId={selectedObjectId ?? null}
+            strokeColor={penStyle.strokeColor} strokeWidth={penStyle.strokeWidth} smooth={penStyle.smooth}
+            onSelect={(id) => onSelect?.(id)} onMode={(next) => onPenMode?.(next)} onCreate={(anchors, closed) => onPenCreate?.(anchors, closed)} onEdit={(id, paths) => onPenEdit?.(id, paths)} onLive={(next) => setPenLive(next ? { [next.id]: next.paths } : null)}
+            shapePaths={penShape?.paths} onShape={penShape?.onShape} onShapeClick={penShape?.onClick} fillColor={penStyle.fillColor} brush={penStyle.brush} />
+        )}
+        {directActive && !renderMode && (
+          <DirectOverlay width={width} height={height} zoom={effectiveScale} clientToWorld={clientToWorld}
+            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden)} selectedIds={selectedIds}
+            onSelectIds={(ids) => (onSelectionChange ? onSelectionChange(ids) : onSelect?.(ids[0] ?? null))} onEdit={(id, paths) => onPenEdit?.(id, paths)} onLive={setPenLive}
+            onRectCorners={onRectCorners} onMoveMany={onMoveMany} />
+        )}
         {groupBox && groupBoxIds.length > 1 && (() => {
           const zoomNow = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
           return (

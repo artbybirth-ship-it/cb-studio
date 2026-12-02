@@ -131,6 +131,63 @@
     timedLayers.push({el:el,object:object});
   }
 
+  // Drawing layers (Draw tools): the same Bezier paths the editor draws (lib/drawing.ts pathsBounds), painted by
+  // the editor's own lib/drawStroke.ts drawingShapes (in cb-native.js): fill, line shape, Round edge, dashes, arrowheads.
+  function drawingHandles(a){ return a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y; }
+  function drawingBounds(paths){
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    function take(x, y){ minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+    function bez(p0, p1, p2, p3, t){ var u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }
+    paths.forEach(function(path){
+      var list = path.anchors || [];
+      list.forEach(function(a){ take(a.x, a.y); });
+      var count = path.closed ? list.length : list.length - 1;
+      for(var i = 0; i < count; i++){
+        var a = list[i], b = list[(i + 1) % list.length];
+        if(drawingHandles(a) || drawingHandles(b)) for(var k = 1; k < 24; k++){ var t = k / 24; take(bez(a.x, a.outX, b.inX, b.x, t), bez(a.y, a.outY, b.inY, b.y, t)); }
+      }
+    });
+    return isFinite(minX) ? {minX:minX, minY:minY, width:maxX - minX, height:maxY - minY} : {minX:0, minY:0, width:0, height:0};
+  }
+  function addDrawing(object, z){
+    var paths = Array.isArray(object.paths) ? object.paths : [];
+    var box = drawingBounds(paths);
+    var drawn = window.CBNative.drawingShapes(object, paths);
+    var pad = drawn.pad;
+    var w = Math.max(1, box.width + pad * 2), h = Math.max(1, box.height + pad * 2);
+    var el = document.createElement('div');
+    el.style.position = 'absolute';
+    el.style.width = w + 'px';
+    el.style.height = h + 'px';
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', w); svg.setAttribute('height', h);
+    svg.setAttribute('viewBox', (box.minX - pad) + ' ' + (box.minY - pad) + ' ' + w + ' ' + h);
+    svg.style.overflow = 'visible'; svg.style.display = 'block';
+    drawn.shapes.forEach(function(shape){
+      var node = document.createElementNS(ns, 'path');
+      node.setAttribute('d', shape.d);
+      node.setAttribute('fill', shape.fill);
+      if (shape.opacity != null) node.setAttribute('opacity', shape.opacity);
+      if (shape.stroke) {
+        node.setAttribute('stroke', shape.stroke);
+        node.setAttribute('stroke-width', shape.strokeWidth);
+        if (shape.dash) node.setAttribute('stroke-dasharray', shape.dash);
+        node.setAttribute('stroke-linecap', shape.cap || 'butt');
+      }
+      node.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(node);
+    });
+    el.appendChild(svg);
+    el.style.left = Number(object.x || 0) + 'px';
+    el.style.top = Number(object.y || 0) + 'px';
+    el.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    el.style.zIndex = String(z);
+    el.style.transform = layerTransform(object);
+    stage.appendChild(el);
+    timedLayers.push({el:el,object:object});
+  }
+
   // Layers draw only inside their time span, on the timeline's 30 fps frame grid: from the start
   // frame to the frame before start + length (lib/layerRows.ts inLayerSpan, the same rule).
   function inTimeSpan(object, seconds){
@@ -351,7 +408,19 @@
     // The part tools' edits (move / rotate / scale / flip / hide of a rig part) at this time, drawn over the pose.
     if(native.handle.setOnlyParts) native.handle.setOnlyParts(entry.object.onlyParts || null);
     if(entry.object.partOverrides || entry.object.partKeyframes) native.handle.setPartEdits(resolvePartOverrides(entry.object, seconds == null ? currentTimeSeconds : seconds)); else native.handle.setPartEdits(null);
-    native.handle.draw(native.canvas, resolveSourceSeekMs(entry.object, seconds == null ? currentTimeSeconds : seconds), resolution, fit);
+    var seekMs = resolveSourceSeekMs(entry.object, seconds == null ? currentTimeSeconds : seconds);
+    // Art drawn inside the character past its box (the drawing tools): the canvas covers that art too, as on the stage.
+    var ink = native.handle.extent ? native.handle.extent(seekMs, fit) : null;
+    if(ink && (ink.x0 < -0.001 || ink.y0 < -0.001 || ink.x1 > 1.001 || ink.y1 > 1.001)){
+      var x0 = Math.min(0, ink.x0 - 0.01), y0 = Math.min(0, ink.y0 - 0.01), x1 = Math.max(1, ink.x1 + 0.01), y1 = Math.max(1, ink.y1 + 0.01);
+      var view = {x:x0, y:y0, width:x1 - x0, height:y1 - y0};
+      native.canvas.style.left = (view.x * 100) + '%'; native.canvas.style.top = (view.y * 100) + '%';
+      native.canvas.style.width = (view.width * 100) + '%'; native.canvas.style.height = (view.height * 100) + '%';
+      native.handle.draw(native.canvas, seekMs, resolution, fit, view);
+      return;
+    }
+    native.canvas.style.left = '0'; native.canvas.style.top = '0'; native.canvas.style.width = '100%'; native.canvas.style.height = '100%';
+    native.handle.draw(native.canvas, seekMs, resolution, fit);
   }
 
   function sendEdits(entry, seconds){
@@ -547,6 +616,7 @@
         if(object.type === 'background' || object.type === 'audio') return;
         if(object.type === 'character' && object.assetKind === 'animate-createjs' && object.assetUrl) addCharacter(object,z);
         else if(object.type === 'text') addText(object,z);
+        else if(object.type === 'drawing') addDrawing(object,z);
         else if(object.type === 'prop' && object.assetKind === 'image' && object.assetUrl) addImageLayer(object,z);
         else addProp(object,z);
       });

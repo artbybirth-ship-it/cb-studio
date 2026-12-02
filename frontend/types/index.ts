@@ -1,5 +1,23 @@
 /** "empty" = a timeline layer with only a blank keyframe (nothing placed yet; never rendered). */
-export type EditorObjectType = "character" | "text" | "background" | "audio" | "prop" | "empty";
+export type EditorObjectType = "character" | "text" | "background" | "audio" | "prop" | "empty" | "drawing";
+
+/** One anchor of a drawn path (Pen tool): its position and its two Bezier handles, all relative to the drawing layer's centre (before the layer's scale and rotation). A handle equal to the anchor is no handle (a corner). */
+export type DrawAnchor = { x: number; y: number; inX: number; inY: number; outX: number; outY: number };
+export type DrawPath = { anchors: DrawAnchor[]; closed: boolean };
+/** Circle panel (Animate's Oval options): start / end angle in degrees (equal = a whole oval), inner radius 0–99 % (a ring), close path (a pie, not an arc). */
+export type OvalOptions = { start: number; end: number; inner: number; close: boolean };
+export type OvalShape = OvalOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
+/** Rectangle panel: the corner radii (top-left, top-right, bottom-right, bottom-left; negative scoops the corner inwards, Animate) and whether they move together. */
+export type RectOptions = { radii: [number, number, number, number]; locked: boolean };
+export type RectShape = RectOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
+/** Pencil Stroke panel: the width shape along a drawing's line. */
+export type StrokeProfile = "uniform" | "taperBoth" | "taperStart" | "taperEnd";
+/** Pencil Stroke panel: the shape at a line's start or end (Illustrator's arrowheads). */
+export type ArrowHead = "none" | "arrow" | "open" | "barbed" | "half" | "circle" | "ring" | "square" | "diamond" | "bar";
+/** Brush Stroke panel: how a brushed line is painted (lib/brushes.ts). */
+export type BrushKind = "scribble" | "watercolour" | "blurry" | "ink" | "chalk" | "marker";
+/** Brush Stroke panel: the brush tip (small round, large round, flat calligraphic, tapered round). */
+export type BrushTip = "round" | "roundLarge" | "flat" | "tapered";
 export type EditorAssetKind = "placeholder" | "animate-createjs" | "image" | "audio";
 
 /** Character-part keys come from each source character manifest. */
@@ -241,6 +259,32 @@ export type EditorObject = {
   textStrokeColor?: string;
   textStrokeWidth?: number;
   textShadowColor?: string;
+  /** Drawing layers (Draw tools): the paths, drawn with `fillColor` (none when unset) and `strokeColor` / `strokeWidth` px. */
+  paths?: DrawPath[];
+  strokeColor?: string;
+  strokeWidth?: number;
+  strokeCap?: "butt" | "round" | "square";
+  /** Dashed stroke (Dashed Line): dash and gap lengths in px, then an optional second dash / gap pair.
+   *  Unset strokeDash: solid. A gap of 0 / unset is as long as its dash; dash 0 with a gap draws dots. */
+  strokeDash?: number;
+  strokeGap?: number;
+  strokeDash2?: number;
+  strokeGap2?: number;
+  /** Pencil Stroke panel: width shape (unset: uniform), Round edge 0–50 % of the weight (unset: from strokeCap, round = 50) and arrowheads. */
+  strokeProfile?: StrokeProfile;
+  strokeRound?: number;
+  arrowStart?: ArrowHead;
+  arrowEnd?: ArrowHead;
+  /** Brush tool: a brushed line is painted by this brush with this tip instead of a plain stroke (unset: plain). */
+  brushKind?: BrushKind;
+  brushTip?: BrushTip;
+  /** Circle tool: the oval this drawing still is (its box in the layer's own units and the Circle panel's options), so the panel can change it.
+   *  Any edit of its points makes it an ordinary drawing (unset). */
+  oval?: OvalShape;
+  /** Rectangle tool: the rectangle this drawing still is (its box in the layer's own units and its corner radii); unset once its points are edited. */
+  rect?: RectShape;
+  /** An Illustrator group inside one layer (⌘G on shapes that share a layer): a click selects the whole group; the timeline keeps the layer's row. */
+  shapeGroup?: string;
   assetKind?: EditorAssetKind;
   assetUrl?: string;
   /** Static library thumbnail for source actions. */
