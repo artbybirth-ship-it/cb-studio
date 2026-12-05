@@ -109,10 +109,10 @@ try:
     check("older edits were converted", said.startswith("Older edits on this character were converted"), said)
     # In place the converted edits are kept with the first change: hide a layer and show it again (the picture is the same).
     # Each click is checked on the editor before the next (on a busy machine a click measured before a redraw can land elsewhere).
-    SHOWN = "(document.querySelector(\"[data-symbol-row='1'] .cb-symbol-eye\")?.getAttribute('aria-pressed') === 'true' ? 'false' : 'true')"  # the panel's eye is pressed while the layer is hidden
+    SHOWN = "(document.querySelector(\"[data-pose-row='L1'] .cb-layer-eye\")?.getAttribute('aria-pressed') === 'true' ? 'true' : 'false')"  # the timeline's eye is pressed while the layer is shown
     def eye_to(state):
         for attempt in range(3):
-            click("[data-symbol-row='1'] .cb-symbol-eye")
+            click("[data-pose-row='L1'] .cb-layer-eye")
             for _ in range(20):
                 if js(SHOWN) == state: return True
                 time.sleep(0.25)

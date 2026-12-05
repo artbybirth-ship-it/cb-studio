@@ -59,7 +59,7 @@ try:
         r = js("(()=>{const e=document.querySelector('[data-editor-object-id]');const r=e.getBoundingClientRect();return [r.left,r.top,r.width,r.height]})()")
         return Image.open(io.BytesIO(base64.b64decode(cmd("Page.captureScreenshot", format="png", clip={"x": r[0], "y": r[1], "width": r[2], "height": r[3], "scale": 1})["data"]))).convert("RGB")
     def stage_px(x, y):
-        return js(f"(()=>{{const c=document.querySelector('[data-testid=native-stage-host] [data-testid=stage]');const r=c.getBoundingClientRect();const d=c.getContext('2d').getImageData(Math.round(({x}-r.left)*c.width/r.width),Math.round(({y}-r.top)*c.height/r.height),1,1).data;return [d[0],d[1],d[2]]}})()")
+        return js(f"(()=>{{const c=(()=>{{const s=document.querySelector('[data-testid=native-stage-host] [data-testid=stage]');return s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s}})();const r=c.getBoundingClientRect();const d=c.getContext('2d').getImageData(Math.round(({x}-r.left)*c.width/r.width),Math.round(({y}-r.top)*c.height/r.height),1,1).data;return [d[0],d[1],d[2]]}})()")
 
     cmd("Runtime.enable"); cmd("Page.enable")
     src = [p for p in get("http://localhost:3000/api/projects") if p["id"] == SOURCE][0]["scenes"][0]["editor_data"]["objects"][0]
@@ -75,7 +75,7 @@ try:
     # ---- opens in place
     check("a double-click opens the pose in place", enter())
     check("no beta window or button", not js("!!document.querySelector('[data-testid=native-dialog],[data-testid=open-native]')"))
-    check("its timeline is the scene's own timeline panel, in the timeline row", bool(js("!!document.querySelector('[data-testid=native-timeline-host] .cb-symbol-timeline')")))
+    check("its timeline is the scene's own timeline panel, in the timeline row", bool(js("!!document.querySelector('[data-testid=native-timeline-host] .cb-frame-timeline .cb-pose-row')")))
     crumbs = js("document.querySelector('.cb-symbol-crumbs').textContent")
     check("the crumbs say where you are", "Scene" in crumbs and (o.get("name") or "") in crumbs, crumbs)
     shot("1-in-place")
@@ -114,7 +114,7 @@ try:
     click_at(*empty_spot(js))
     check("a click on empty stage drops the pick", not js(PICKED))
     fr = pose_rect(js)
-    spot = js(f"""(()=>{{const c=document.querySelector('[data-testid=native-stage-host] [data-testid=stage]');const r=c.getBoundingClientRect();const g=c.getContext('2d');const k=c.width/r.width;
+    spot = js(f"""(()=>{{const c=(()=>{{const s=document.querySelector('[data-testid=native-stage-host] [data-testid=stage]');return s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s}})();const r=c.getBoundingClientRect();const g=c.getContext('2d');const k=c.width/r.width;
       for(let fy=0.5;fy<0.95;fy+=0.03){{const x={fr[0]}+{fr[2]}*0.5,y={fr[1]}+{fr[3]}*fy;const d=g.getImageData(Math.round((x-r.left)*k),Math.round((y-r.top)*k),1,1).data;if(d[3]>200&&(d[0]+d[1]+d[2])<600)return [x,y]}}return null}})()""")
     check("found a coloured spot on the native stage", bool(spot), str(spot))
     key("l", "KeyL", 76, 4)

@@ -3312,83 +3312,23 @@ body.cb-scrubbing,body.cb-scrubbing *{cursor:ew-resize!important;user-select:non
 .cb-frame-move-ghost{position:absolute;top:2px;bottom:2px;z-index:6;border-radius:2px;background:rgba(84,104,255,.45);box-shadow:inset 0 0 0 1.5px #fff;pointer-events:none}
 .cb-frame-move-ghost.invalid{background:rgba(214,66,53,.45);box-shadow:inset 0 0 0 1.5px #ff8a80}
 
-/* ---- Step inside a character: its own Animate timeline (SymbolTimeline, view only). */
-.cb-symbol-timeline{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;height:100%;background:#151515;border:1px solid #262626;color:#bdbdbd;font:12px/1.2 system-ui,sans-serif}
-.cb-symbol-toolbar{display:flex;align-items:center;gap:14px;min-height:44px;padding:0 12px;background:#232323;border-bottom:1px solid #4d4d4d}
+/* ---- Step inside a character: the pose timeline's own bits (crumbs, Ease and value boxes, Library pictures) used by PoseTimeline. */
 .cb-symbol-crumbs{display:flex;align-items:center;min-width:220px;flex:1;overflow:hidden;white-space:nowrap}
-.cb-symbol-native{flex:none;border:1px solid #5b6fb5;background:#2b3358;color:#cfdbff;font:inherit;font-size:12px;padding:3px 9px;border-radius:5px;cursor:pointer}
-.cb-symbol-native:hover{background:#38437a}
 .cb-symbol-crumbs span{display:inline-flex;align-items:center;min-width:0}
 .cb-symbol-crumbs i{margin:0 7px;color:#6f6f6f;font-style:normal}
 .cb-symbol-crumbs button{border:0;background:transparent;color:#8fb1ff;font:inherit;padding:2px 3px;border-radius:4px;cursor:pointer}
 .cb-symbol-crumbs button:hover{background:#2f3550;color:#c9d7ff}
 .cb-symbol-crumbs b{color:#fff;font-weight:600;overflow:hidden;text-overflow:ellipsis}
-.cb-symbol-note{padding:3px 8px;border-radius:999px;background:#3a3320;color:#e8cf86;font-size:11px}
 .cb-symbol-ease{display:flex;align-items:center;gap:7px;min-width:0;color:#cfcfcf;font-size:11px}
 .cb-symbol-ease-where{max-width:180px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#9a9a9a}
 .cb-symbol-ease-label{color:#fff}
 .cb-symbol-ease .cb-ease-word{font-style:normal;color:#9a9a9a}
 .cb-symbol-ease .cb-ease-input{width:46px;height:20px;box-sizing:border-box;border:1px solid #5468ff;border-radius:4px;background:#111;color:#fff;font-size:11px;text-align:center}
 .cb-symbol-ease-custom{color:#e8cf86}
-.cb-symbol-ease-reset{height:20px;padding:0 8px;border:0;border-radius:4px;background:#333;color:#ddd;font:inherit;cursor:pointer}
-.cb-symbol-ease-reset:hover{background:#444;color:#fff}
-.cb-symbol-span.is-picked{box-shadow:inset 0 0 0 1px #fff}
-.cb-symbol-fps{color:#8b8b8b;font-size:11px}
-.cb-symbol-transport{display:flex;align-items:center;gap:4px}
-.cb-symbol-transport button{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:5px;background:transparent;color:#d3d3d3;cursor:pointer}
-.cb-symbol-transport button:hover{background:#333}
-.cb-symbol-transport svg{width:15px;height:15px}
 .cb-symbol-counter{min-width:64px;margin-left:6px;color:#9a9a9a;font-variant-numeric:tabular-nums;font-size:11px}
-.cb-symbol-grid{position:relative;overflow:auto;min-height:0}
-.cb-symbol-head,.cb-symbol-row{display:grid;grid-template-columns:var(--cb-sym-panel) max-content;width:max-content;min-width:100%}
-.cb-symbol-head{position:sticky;top:0;z-index:6;height:26px;background:#111;border-bottom:1px solid #2a2a2a}
-.cb-symbol-head-name{position:sticky;left:0;z-index:2;display:flex;align-items:center;padding:0 10px;background:#1b1b1b;border-right:1px solid #2a2a2a;color:#8b8b8b;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cb-symbol-ruler{position:relative;height:26px;cursor:pointer;background:repeating-linear-gradient(90deg,#2b2b2b 0 1px,transparent 1px var(--cb-sym-cell)) 0 17px/100% 9px no-repeat}
-.cb-symbol-ruler span{position:absolute;top:3px;transform:translateX(-50%);color:#7a7a7a;font-size:9px}
-.cb-symbol-ruler-head{position:absolute;top:0;bottom:0;background:rgba(77,99,255,.55);border-left:1px solid #4d63ff;border-right:1px solid #4d63ff}
-.cb-symbol-end{position:absolute;top:0;bottom:0;width:1px;background:#5f5f5f}
-.cb-symbol-row{height:var(--cb-sym-row);border-bottom:1px solid #222}
-.cb-symbol-layer{position:sticky;left:0;z-index:3;display:flex;align-items:center;gap:6px;min-width:0;padding-right:6px;background:#171717;border-right:1px solid #2a2a2a}
-.cb-symbol-row.is-selected .cb-symbol-layer{background:#27304f}.cb-symbol-row.is-selected .cb-symbol-layer-name{color:#fff}
-.cb-symbol-layer{cursor:default}
-.cb-symbol-row.is-folder .cb-symbol-layer{background:#1c1c1c}
-.cb-symbol-type,.cb-symbol-fold{display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:transparent;color:#9a9a9a}
-.cb-symbol-fold{cursor:pointer;border-radius:4px}.cb-symbol-fold:hover{background:#2b2b2b;color:#ddd}
-.cb-symbol-type svg,.cb-symbol-fold svg{width:15px;height:15px}
-.cb-symbol-layer-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#cfcfcf;font-size:11.5px}
-.cb-symbol-swatch{flex:0 0 9px;width:9px;height:9px;border:2px solid;border-radius:2px}
-.cb-symbol-eye{display:grid;place-items:center;flex:0 0 24px;width:24px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:#9a9a9a;cursor:pointer}
-.cb-symbol-eye:hover{background:#2b2b2b;color:#fff}.cb-symbol-eye.off{color:#e06c5e}
-.cb-symbol-eye svg{width:15px;height:15px}
-.cb-symbol-row.is-hidden .cb-symbol-layer-name{color:#6a6a6a;text-decoration:line-through}
-.cb-symbol-row.is-hidden .cb-symbol-lane{opacity:.45}
-.cb-symbol-lane{position:relative;height:100%;background:#111 repeating-linear-gradient(90deg,#222 0 1px,transparent 1px var(--cb-sym-cell))}
-.cb-symbol-span{position:absolute;top:1px;bottom:1px;box-sizing:border-box;border-left:1px solid #000;background:#4a4a4a;overflow:hidden}
-.cb-symbol-span.blank{background:#4a4a4a}
-.cb-symbol-span.classic{background:#7059a8}
-.cb-symbol-span.shape{background:#4f8f4c}
-.cb-symbol-key{position:absolute;left:calc(var(--cb-sym-cell) / 2);bottom:4px;width:6px;height:6px;margin-left:-3px;border-radius:50%;background:#000;box-shadow:0 0 0 1px rgba(255,255,255,.35)}
-.cb-symbol-key.movable{cursor:ew-resize}.cb-symbol-key.movable::before{content:"";position:absolute;left:-5px;right:-5px;top:-6px;bottom:-6px}
-.cb-symbol-key.pickable{cursor:pointer}.cb-symbol-key.pickable::before{content:"";position:absolute;left:-5px;right:-5px;top:-6px;bottom:-6px}
-.cb-symbol-key.movable.pickable{cursor:ew-resize}
-.cb-symbol-key.chosen{box-shadow:0 0 0 2px #fff}
-.cb-symbol-values{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:34px;padding:4px 12px;background:#1d1d1d;border-bottom:1px solid #2c2c2c;color:#cfcfcf;font-size:11px}
-.cb-symbol-values-where{max-width:200px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#9a9a9a}
 .cb-symbol-value{display:inline-flex;align-items:center;gap:5px}.cb-symbol-value span{color:#9a9a9a}
 .cb-symbol-value input{width:64px;height:22px;box-sizing:border-box;border:1px solid #3a3a3a;border-radius:4px;background:#111;color:#fff;font-size:11px;text-align:center;cursor:ew-resize}
 .cb-symbol-value input:focus{cursor:text;border-color:#5468ff;outline:0}
-.cb-symbol-copycell{position:absolute;top:0;bottom:0;background:rgba(255,64,160,.28);outline:2px solid #ff40a0;outline-offset:-2px;pointer-events:none;z-index:6;box-shadow:0 0 10px 2px rgba(255,64,160,.8)}
-.cb-symbol-copycell b{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#ff40a0;border:2px solid #fff;box-shadow:0 0 8px 2px #ff40a0}
-.cb-symbol-copysrc{position:absolute;top:0;bottom:0;outline:2px dashed #ffd166;outline-offset:-2px;pointer-events:none;z-index:6}
-.cb-symbol-span.is-moved.is-picked{box-shadow:inset 0 0 0 1px #fff}
-.cb-symbol-ease-reset:disabled{opacity:.4;cursor:default}
-.cb-symbol-key.blank{background:#fff;box-shadow:inset 0 0 0 1.4px #000}
-.cb-symbol-arrow{position:absolute;left:calc(var(--cb-sym-cell) + 2px);right:calc(var(--cb-sym-cell) / 2);top:50%;height:1px;background:#111}
-.cb-symbol-arrow::after{content:"";position:absolute;right:-1px;top:-3px;border:3.5px solid transparent;border-left:6px solid #111;border-right:0}
-.cb-symbol-hold{position:absolute;right:2px;bottom:3px;width:5px;height:9px;border:1px solid #111;background:#fff;box-sizing:border-box}
-.cb-symbol-label,.cb-symbol-sound{position:absolute;left:calc(var(--cb-sym-cell) + 3px);top:2px;color:#ffd7d0;font-size:9px;white-space:nowrap}
-.cb-symbol-sound{color:#cfe7ff}
-.cb-symbol-playhead{position:absolute;top:0;bottom:0;width:2px;background:#4d63ff;z-index:5;pointer-events:none;min-height:100%}
 /* The scene around the character you are inside fades (Animate's edit in place, Illustrator's
    isolation mode) and can't be picked until you step out. */
 .cb-isolating [data-editor-object-id]:not([data-symbol-focus]),.cb-isolating .cb-stage-background{opacity:.28!important;filter:saturate(.5)}
@@ -3423,17 +3363,6 @@ body.cb-scrubbing,body.cb-scrubbing *{cursor:ew-resize!important;user-select:non
 .cb-symbol-edge{position:absolute;height:9px;pointer-events:auto;touch-action:none}
 .cb-symbol-box-note{position:absolute;transform:translate(0,-130%);padding:1px 6px;border-radius:999px;background:#3a3320;color:#e8cf86;font-size:10px;font-weight:600;pointer-events:none;white-space:nowrap}
 .cb-symbol-sel{position:absolute;top:0;bottom:0;z-index:4;background:rgba(77,99,255,.28);border:1px solid rgba(124,142,255,.85);box-sizing:border-box;pointer-events:none}
-.cb-symbol-framemenu{position:fixed;z-index:3000}
-.cb-symbol-head-name{justify-content:space-between;gap:6px}
-.cb-symbol-layer-tools{display:inline-flex;align-items:center;gap:2px}
-.cb-symbol-layer-tools button{display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:#a9a9a9;font-size:12px;cursor:pointer}
-.cb-symbol-layer-tools button:hover:not(:disabled){background:#333;color:#fff}.cb-symbol-layer-tools button:disabled{opacity:.35;cursor:default}
-.cb-symbol-layer-tools svg{width:14px;height:14px}
-.cb-symbol-lock{display:grid;place-items:center;flex:0 0 20px;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:#6f6f6f;cursor:pointer}
-.cb-symbol-lock:hover{background:#2b2b2b;color:#ddd}.cb-symbol-lock.on{color:#ffd166}.cb-symbol-lock svg{width:14px;height:14px}
-.cb-symbol-row.is-locked .cb-symbol-layer-name{color:#8a8a8a}.cb-symbol-row.is-locked .cb-symbol-lane{opacity:.7}
-.cb-symbol-rename{flex:1;min-width:0;height:20px;box-sizing:border-box;border:1px solid #5468ff;border-radius:4px;background:#111;color:#fff;font-size:11px;padding:0 5px;outline:0}
-.cb-symbol-row.drop-before{box-shadow:inset 0 2px 0 #5468ff}.cb-symbol-row.drop-after{box-shadow:inset 0 -2px 0 #5468ff}.cb-symbol-row.drop-into{box-shadow:inset 0 0 0 2px #5468ff}
 body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none}
 .cb-symbol-pivot{position:absolute;width:13px;height:13px;margin:-6.5px 0 0 -6.5px;box-sizing:border-box;border:3px solid #161616;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #fff;pointer-events:none}
 .cb-symbol-pivot.movable{pointer-events:auto;cursor:move;touch-action:none}
@@ -3558,7 +3487,7 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 
 /* Direct select (A), like Animate's Sub-selection tool: the selection is a thin light-blue outline with no transform handles. */
 .cb-direct-select .cb-transform-handle,.cb-direct-select .cb-rotate-handle,.cb-direct-select .cb-skew-edge,.cb-direct-select .cb-whole-corner-control,.cb-direct-select .cb-part-corner-control,
-.cb-direct-select .cb-group-corner,.cb-direct-select .cb-symbol-handle,.cb-direct-select .cb-symbol-turn,.cb-direct-select .cb-symbol-skew,.cb-direct-select .cb-part-rotate-handle{display:none!important}
+.cb-direct-select .cb-group-corner,.cb-direct-select .cb-symbol-handle,.cb-direct-select .cb-symbol-turn,.cb-direct-select .cb-part-rotate-handle{display:none!important}
 .cb-direct-select .cb-transform-box,.cb-direct-select .cb-transform-box.part-mode,.cb-direct-select .cb-transform-box-character{border:1px solid #4f80ff!important;box-shadow:none!important}
 .cb-direct-select .cb-group-box{border-color:#4f80ff!important}
 .cb-direct-select .cb-symbol-box-lines polygon{stroke:#4f80ff!important;stroke-width:1!important;filter:none!important}
@@ -3567,8 +3496,6 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 /* The stage column must not grow with the timeline's key-value bar: selecting a keyframe shifted the canvas */
 .cb-workspace{grid-template-columns:minmax(0,1fr)}
 .cb-workspace>*{min-width:0}
-.cb-symbol-framemenu{max-height:calc(100vh - 16px);overflow-y:auto}
-.cb-symbol-key.replacing{outline:2px solid #ff40a0;outline-offset:1px;background:#ff40a0!important}
 
 /* One look for every selection box, the thin one the character box has outside a pose: a 1px dark line with a faint white halo,
    9px square handles, a 12px registration circle. (Direct select keeps its own light-blue look, below.) */
@@ -3950,6 +3877,12 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .cb-lib-list::-webkit-scrollbar-thumb{min-height:47px;border:5px solid #727272;border-radius:9px;background:#444343}
 .cb-lib-list.drop,.cb-lib-folder.drop{outline:1px solid #4f80ff;outline-offset:-1px}
 .cb-lib-empty{margin:18px 6px;color:#d0d0d0;font:300 12.5px/1.45 system-ui,sans-serif;text-align:center}
+/* Animate's document menu: whose library the panel shows (this project's, or a character's). */
+.cb-lib-doc{position:relative;flex:0 0 auto;display:block;margin:10px 14px 0 23px}
+.cb-lib-doc select{width:100%;height:28px;padding:0 28px 0 10px;border:1px solid #444343;border-radius:6px;background:#4a4646;color:#fff;font:300 13px/1 system-ui,sans-serif;appearance:none;-webkit-appearance:none;cursor:pointer;outline:none}
+.cb-lib-doc select:focus-visible{border-color:#4f80ff}
+.cb-lib-doc svg{position:absolute;right:10px;top:50%;width:10px;height:6px;color:#e9e8e9;transform:translateY(-50%);pointer-events:none}
+.cb-lib-note{flex:0 0 auto;margin:8px 14px 0 23px;color:#d0d0d0;font:300 11.5px/1.35 system-ui,sans-serif}
 .cb-lib-row{display:grid;grid-template-columns:17px 39px minmax(0,1fr) 12px;align-items:center;column-gap:10px;height:45px;margin-bottom:7px;padding:0 8px 0 11px;border-radius:7px;color:#fff;font:300 13.5px/1 system-ui,sans-serif;cursor:grab;user-select:none}
 .cb-lib-row .cb-lib-name{margin-left:5px}
 .cb-lib-row:hover{background:#565353}
@@ -4006,3 +3939,115 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .cb-sym-props-row button:disabled{opacity:.4;cursor:default}
 .cb-sym-props-row button.ok{background:#0567df}
 .cb-sym-props-row button.ok:hover{background:#1474ea}
+
+/* Stage C3a: the scene engine paints the canvas (StageCanvas .cb-engine-canvas). The editor's own elements stay in place, invisible,
+   so clicks, handles and drags work as before; their selection boxes, handles and path highlights still show. */
+.cb-engine-paints .cb-stage-background{opacity:0!important}
+.cb-engine-paints [data-engine-drawn]>.cb-character-source-frame,
+.cb-engine-paints [data-engine-drawn]>.cb-character-preview-fallback,
+.cb-engine-paints [data-engine-drawn]>.cb-native-character-canvas,
+.cb-engine-paints [data-engine-drawn]>.cb-persistent-part-replacement,
+.cb-engine-paints [data-engine-drawn].cb-stage-prop-image>img,
+.cb-engine-paints [data-engine-drawn] .cb-drawing-shape,
+.cb-engine-paints [data-engine-drawn]>.cb-stage-text-content,
+.cb-engine-paints [data-engine-drawn].cb-stage-prop>span,
+.cb-engine-paints [data-engine-drawn].cb-stage-prop>small{opacity:0!important}
+.cb-engine-paints [data-engine-drawn].cb-stage-prop:not(.cb-stage-prop-image){background:transparent!important;border-color:transparent!important}
+/* Stage C3b: over the see-through part of something the engine draws, the Selection tool shows the plain arrow (only painted art is picked). */
+.cb-engine-off-art [data-engine-drawn],.cb-engine-off-art [data-engine-drawn] .cb-character-tight-hitbox{cursor:default!important}
+
+/* ---- Timeline head (item 27: "item #27 ka design.svg" + the annotated screenshot; 1 design unit = 1.12 px) ---- */
+.cb-timeline .cb-timeline-toolbar.cb-head{display:flex!important;align-items:center;gap:0;padding:0 16px 0 calc(var(--cb-layer-panel-width,210px) + 12px);background:#262626;border-bottom:1px solid #5d5d5e;min-height:46px;color:#e9e8e9}
+.cb-timeline .cb-timeline-toolbar.cb-head .cb-scene-menu{position:relative;left:auto;top:auto;transform:none;flex:none}
+.cb-head-sep{flex:none;width:1px;align-self:stretch;background:#5d5d5e}
+.cb-timeline-toolbar.cb-head>.cb-head-sep:not(.cb-head-sep-short){margin:0 22px 0 9px}
+.cb-head-sep-short{align-self:center;height:36px}
+.cb-timeline-toolbar.cb-head>.cb-head-sep-short{margin:0 0 0 10px}
+.cb-head :is(.cb-head-zoom,.cb-head-transport,.cb-head-switch,.cb-head-menu)>button{border:0;padding:0;background:transparent;color:inherit;font:inherit;cursor:pointer;display:grid;place-items:center;border-radius:3px;width:auto;min-width:0;flex:none}
+.cb-head :is(.cb-head-zoom,.cb-head-transport,.cb-head-switch,.cb-head-menu)>button svg{display:block;pointer-events:none;max-width:none}
+.cb-head-zoom{display:flex;align-items:center;flex:none}
+.cb-head-zoom>button{height:30px}
+.cb-head-zoom>button:hover,.cb-head-transport>button:hover{background:rgba(255,255,255,.07)}
+.cb-head-slider{position:relative;flex:none;margin:0 9.27px 0 9.13px;width:95.54px;height:20.83px}
+.cb-head-slider input[type=range]{position:absolute;left:-5.52px;top:0;width:107.22px;height:20.83px;margin:0;padding:0;background:transparent;-webkit-appearance:none;appearance:none;cursor:pointer}
+.cb-head-slider input[type=range]::-webkit-slider-runnable-track{height:20.83px;background:transparent;border:0}
+.cb-head-slider input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:13.44px;height:13.44px;margin-top:3.43px;border:0;border-radius:50%;background:#fff}
+.cb-head-slider input[type=range]::-moz-range-track{background:transparent;border:0}
+.cb-head-slider input[type=range]::-moz-range-thumb{width:13.44px;height:13.44px;border:0;border-radius:50%;background:#fff}
+.cb-head-slider input[type=range]:focus{outline:none}
+.cb-head .cb-head-reset{margin-left:8.37px}
+.cb-head .cb-head-fit{margin-left:8.9px}
+.cb-head-middle{flex:1;min-width:0;display:flex;justify-content:center}
+.cb-head-switches{display:flex;align-items:center}
+.cb-head-switch{position:relative;flex:none;width:38px;height:33px;border-radius:3px}
+.cb-head-switch:hover{background:#353535}
+.cb-head-switch.on{background:#535353}
+.cb-head .cb-head-switch>.cb-head-switch-btn{width:100%;height:100%}
+.cb-head-switches>.cb-head-sep-short{margin:0 2.6px 0 5.2px}
+.cb-head-onion+.cb-head-multi{margin-left:1px}
+.cb-head .cb-head-switch>.cb-head-corner{position:absolute;width:12px;height:12px;padding:0 2px 2px 0;display:flex;align-items:flex-end;justify-content:flex-end;border-radius:2px}
+.cb-head .cb-head-onion>.cb-head-corner{right:4.78px;bottom:4.32px}
+.cb-head .cb-head-multi>.cb-head-corner{right:6.64px;bottom:4.32px}
+.cb-head .cb-head-switch>.cb-head-corner:hover{background:rgba(255,255,255,.14)}
+.cb-head-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:120;box-sizing:border-box;width:135.4px;min-height:calc(var(--cb-head-menu-rows,3) * 17.86px + 17.2px);padding:8.6px 0;border:.5px solid #9a9a9a;border-radius:4.6px;background:#262626}
+.cb-head .cb-head-menu>button{position:relative;display:block;width:100%;height:17.86px;padding:0 0 0 37.2px;border-radius:0;text-align:left;font-size:10.8px;font-weight:400;line-height:17.86px;color:#cdcccb;white-space:nowrap;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+.cb-head .cb-head-menu>button:hover:not(:disabled){background:#3f3f3f}
+.cb-head .cb-head-menu>button:disabled{color:#7a7a7a;cursor:default}
+.cb-head .cb-head-menu>button .cb-head-check{position:absolute;left:0;top:0;width:37.2px;height:17.86px}
+.cb-head-transport{display:flex;align-items:center;flex:none}
+.cb-head-transport>button{height:30px}
+.cb-head .cb-head-prev{margin-left:16.24px}.cb-head .cb-head-play{margin-left:20.05px}.cb-head .cb-head-next{margin-left:19.04px}.cb-head .cb-head-last{margin-left:17.02px}
+/* the same head inside a character */
+
+/* ---- Keyframe skin settings (item 27b, the dialog sheet "diolouge box for onion skin.svg"; 1 sheet unit = 1.11 px) ---- */
+.cb-onion-dialog{position:fixed;z-index:400;box-sizing:border-box;background:#535353;border-radius:14.00px;box-shadow:0 0 19.98px rgba(0,0,0,.75);color:#fff;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;user-select:none}
+.cb-onion-title{position:absolute;left:0;top:0;right:0;background:#262626;border-radius:14.00px 14.00px 0 0;cursor:move}
+.cb-onion-close{position:absolute;border:0;padding:0;background:transparent;cursor:pointer;display:grid;place-items:center;border-radius:3px}
+.cb-onion-close:hover{background:#3a3a3a}
+.cb-onion-close svg{display:block}
+.cb-onion-text{position:absolute;line-height:1;white-space:nowrap;transform:translate(-50%,-50%);pointer-events:none;font-weight:400}
+.cb-onion-text.cb-onion-left{transform:translate(0,-50%)}
+.cb-onion-text.cb-onion-right{transform:translate(-100%,-50%)}
+.cb-onion-heading{font-size:14px}
+.cb-onion-label{font-size:12px}
+.cb-onion-label.cb-onion-range-label{font-size:10.7px}
+.cb-onion-digit{font-size:10.6px;color:#a7a7a8}
+.cb-onion-digit.center{color:#fff;font-weight:600}
+.cb-onion-name{font-size:9.9px}
+.cb-onion-dialog input.cb-onion-num{position:absolute;box-sizing:border-box;margin:0;padding:0;border:0;outline:0;text-align:center;font:inherit;line-height:1;cursor:ew-resize}
+.cb-onion-dialog input.cb-onion-num:focus{cursor:text}
+.cb-onion-dialog input.cb-onion-opacity{left:110.28px;top:63.45px;width:44.67px;height:18.61px;border-radius:3.93px;background:#444343;box-shadow:inset 0 0 0 0.56px #ababab;color:#fff;font-size:12.2px}
+.cb-onion-range{position:absolute;border-radius:3.93px;background:#444343}
+.cb-onion-dialog input.cb-onion-range-value{left:0;top:0;width:33.26px;height:100%;border-radius:3.93px 0 0 3.93px;background:#fff;color:#000;font-size:12.6px}
+.cb-onion-range-open{position:absolute;right:0;top:0;width:19.18px;height:100%;border:0;padding:0;background:transparent;cursor:pointer;display:grid;place-items:center;border-radius:0 3.93px 3.93px 0}
+.cb-onion-range-open:hover,.cb-onion-range-open[aria-expanded="true"]{background:#535353}
+.cb-onion-range-open svg{display:block}
+.cb-onion-range .cb-head-menu{width:66.60px;left:auto;right:0}
+.cb-onion-mode{position:absolute;border:0;padding:0;border-radius:3.93px;background:#444343;cursor:pointer;display:grid;place-items:center}
+.cb-onion-mode.on{box-shadow:inset 0 0 0 0.56px #fff}
+.cb-onion-mode:not(.on):hover{background:#4b4a4a}
+.cb-onion-mode svg{display:block;pointer-events:none}
+.cb-onion-ticks{position:absolute;pointer-events:none}
+.cb-onion-swatch{position:absolute;box-sizing:border-box;border-radius:3.74px;box-shadow:inset 0 0 0 0.56px #000;display:grid;place-items:center;color:#fff;font-size:7.2px;line-height:1;cursor:pointer;overflow:hidden}
+.cb-onion-swatch input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0}
+.cb-onion-swatch.off{background:#717172;box-shadow:inset 0 0 0 0.56px #494949;color:#494949;font-size:10px;cursor:default}
+
+/* ---- C4d-2: a pose's layers in the scene's timeline (Timeline.tsx pose rows) */
+.cb-timeline .cb-timeline-toolbar.cb-head.has-crumbs{padding-left:12px}
+.cb-timeline-toolbar.cb-head>.cb-timeline-crumbs{flex:0 1 auto;min-width:60px}
+.cb-timeline-toolbar.cb-head>.cb-symbol-ease{flex:none;margin-left:14px}
+.cb-timeline-toolbar .cb-head-transport .cb-symbol-counter{margin-left:14px}
+.cb-pose-row .cb-layer-select{display:flex!important;align-items:center;gap:5px}
+.cb-pose-row .cb-layer-select>b{display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;padding:0;border-radius:4px;color:#b9b9b9}
+.cb-pose-row .cb-layer-select>b svg{width:15px;height:15px}
+.cb-pose-row .cb-pose-fold{cursor:pointer}
+.cb-pose-row .cb-pose-fold:hover{background:#3a3a3a;color:#fff}
+.cb-pose-row.is-folder .cb-track-lane{background:#1b1b1b}
+.cb-timeline-row.drop-into .cb-layer-name{box-shadow:inset 0 0 0 2px #6f87ff!important}
+.cb-pose-restore{width:auto!important;padding:0 5px!important;border-radius:8px;font:11px system-ui}
+.cb-frame-timeline .cb-frame-span.cb-span-pose{background-color:#585858;cursor:default}
+.cb-tween-span.is-shape{background:#9fd89a}
+.cb-frame-timeline .cb-keyframe-cell.chosen{box-shadow:inset 0 0 0 2px #fff}
+.cb-pose-mark{position:absolute;top:2px;z-index:5;max-width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:10px system-ui;color:#e8cf86;pointer-events:none}
+.cb-native-timeline-host>.cb-timeline{height:100%;box-sizing:border-box}
+.cb-pose-swatch{flex:none;width:9px;height:9px;margin-right:3px;border:2px solid;border-radius:2px;box-sizing:border-box;align-self:center}

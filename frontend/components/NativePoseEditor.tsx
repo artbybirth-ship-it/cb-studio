@@ -15,7 +15,7 @@ import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from ".
 import type { Ease, FlaDocument, FlaElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../lib/fla/xfl";
 import type { NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
-import { addAnchor, bendEdge, convertAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
+import { addAnchor, bendEdge, convertAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
 import { deleteLibraryItems, duplicateLibraryItems, folderOf, leafOf, libraryFolders, libraryItems, libraryUses, lockLibraryItems, newLibraryItem, renameLibraryItems, setLibraryFolders } from "../lib/native/libraryOps";
@@ -23,7 +23,8 @@ import { IDENTITY, addPicture, importElements, invert, mul, poseScale, registerL
 import { copyClip, readClip } from "../lib/native/clipboard";
 import { loadNativeDoc } from "../lib/native/loadDoc";
 import { EaseControl } from "./Timeline";
-import SymbolTimeline, { PoseLibraryPictures, type FlaFrame, type FrameOp } from "./SymbolTimeline";
+import { PoseLibraryPictures, type FlaFrame, type FrameOp } from "./poseTimelineParts";
+import PoseTimeline from "./PoseTimeline";
 import { arrangeNative, arrangedPositions, arrangementOf, asTheFileHasThem, fileArrangement, flaSymbolOf } from "../lib/native/timelineView";
 import PartMenu, { type PartAction } from "./PartMenu";
 import { arrangeSymbolLayers, groupLayers, ungroupLayer } from "../lib/symbolLayers";
@@ -36,9 +37,14 @@ import type { MediaLibraryItem } from "../lib/mediaLibrary";
 import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props";
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
+import { AI_BLUE } from "../lib/drawCursors";
+import { BOX_BLUE, BOX_CENTRE_DOT, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, ROTATE_CURSOR, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
 import PenOverlay, { type PenMode, type ShapeBox } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay from "./DirectOverlay";
+import { useTimelineHead } from "./TimelineHead";
+import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
+import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
 import { deleteAnchorsSplit, pathD, shiftAnchor } from "../lib/drawing";
@@ -56,6 +62,11 @@ type Drag = { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matr
 let frameClipboard: { clips: Array<{ offset: number; clip: FrameClip }>; from: number; layer: number; symbol: string } | null = null;
 const lengthOf = (layers: Layer[]) => Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d)));
 const short = (name: string) => name.split("/").pop() || name;
+/** A layer that plays a sound (Animate's audio layer): it holds only sound, never a drawing, a part or a character. */
+const holdsSound = (layer: Layer | undefined) => Boolean(layer?.frames.some((k) => k.sound));
+/** Copied frames that hold something to see (drawings, parts): they can't go onto an audio layer. */
+const clipHasArt = (clip: FrameClip) => clip.frames.some((k) => k.elements.length > 0);
+const SOUND_ONLY = "The Audio layer holds only sound";
 /** A library name as people read it: Animate files can keep characters such as "<" as codes ("&#060Path&#062 copy 2" is "<Path> copy 2"). */
 const readable = (name: string) => short(name).replace(/&#0*(\d+);?/g, (_, code: string) => String.fromCharCode(Number(code))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 /**
@@ -123,15 +134,34 @@ const sideOfPart = (timeline: Timeline, layer: number, el: number, item: string,
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
 
 /** Where a drawing's ink lies, in the units `draw` draws in (found on a big scratch canvas at half size); null when nothing is drawn. */
-function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void): { x: number; y: number; w: number; h: number } | null {
-  const SIZE = 1400, S = 0.5;
+/**
+ * The ink's box of what `draw` draws, in its own units. Looked for within ±1400 units of the origin, or, given `around` (where the ink
+ * roughly is: a drawn shape's points), in that area wherever it lies (a shape inside a symbol can sit far from the origin).
+ */
+function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void, around?: { x0: number; y0: number; x1: number; y1: number } | null): { x: number; y: number; w: number; h: number } | null {
+  const SIZE = 1400;
+  let S = 0.5, cx = 0, cy = 0;
+  if (around && Number.isFinite(around.x0) && Number.isFinite(around.y1)) {
+    const pad = Math.max(20, 0.1 * Math.max(around.x1 - around.x0, around.y1 - around.y0));
+    S = Math.min(4, (SIZE * 0.9) / Math.max(1, around.x1 - around.x0 + 2 * pad, around.y1 - around.y0 + 2 * pad));
+    cx = (around.x0 + around.x1) / 2; cy = (around.y0 + around.y1) / 2;
+  }
   const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true })!;
-  ctx.setTransform(S, 0, 0, S, SIZE / 2, SIZE / 2);
+  ctx.setTransform(S, 0, 0, S, SIZE / 2 - cx * S, SIZE / 2 - cy * S);
   draw(ctx);
   const data = ctx.getImageData(0, 0, SIZE, SIZE).data;
   let x0 = SIZE, y0 = SIZE, x1 = -1, y1 = -1;
   for (let y = 0; y < SIZE; y += 1) for (let x = 0; x < SIZE; x += 1) if (data[(y * SIZE + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-  return x1 < 0 ? null : { x: (x0 - SIZE / 2) / S, y: (y0 - SIZE / 2) / S, w: (x1 - x0) / S, h: (y1 - y0) / S };
+  return x1 < 0 ? null : { x: (x0 - SIZE / 2) / S + cx, y: (y0 - SIZE / 2) / S + cy, w: (x1 - x0) / S, h: (y1 - y0) / S };
+}
+/** Where a drawn shape's points lie (anchors and curve controls: the outline lies within), in its own units. */
+function pointsBounds(el: ShapeElement): { x0: number; y0: number; x1: number; y1: number } | null {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const path of shapeOutlines(el)) for (const cmd of path) for (let k = 1; k + 1 < cmd.length; k += 2) {
+    const x = cmd[k] as number, y = cmd[k + 1] as number;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  return x1 >= x0 ? { x0, y0, x1, y1 } : null;
 }
 
 /** The colour tools' view of the open level (what the Animate player's colour finder answers), for the scene editor's dropper and the like. */
@@ -158,7 +188,10 @@ const shapeRefOf = (id: string): ShapeRef | null => {
 };
 const NEAR_PT = 1e-3;
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary, enginePaint = null }: {
+  /** In place, with the scene engine on (Stage C4d-3): the pose is painted by the scene's engine, in the character's place in the scene's
+   *  stack, through the painter registered here; this editor's own canvas keeps only the marks (points, the box being dragged). */
+  enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
   doc: FlaDocument; renderer: NativeRenderer; poses: Pose[];
   /** Where this character's .fla came from: lets a copied part be found again after a reload. */
   flaUrl?: string;
@@ -199,6 +232,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   placement?: () => { box: HTMLElement; fit: Fit } | null;
   /** In place: the wheel / a pinch and the Zoom tool's click over the stage zoom the scene's canvas about that screen point. */
   onViewZoom?: (factor: number, clientX: number, clientY: number) => void;
+  /** In place: a Zoom tool drag over the stage — this screen rectangle (client px) fills the scene's window. */
+  onViewZoomRect?: (x0: number, y0: number, x1: number, y1: number) => void;
+  /** In place: a Zoom tool click — the scene's next zoom level in (or out, ⌥), centred on that screen point. */
+  onViewZoomStep?: (out: boolean, clientX: number, clientY: number) => void;
   /** In place: Space-drag or the middle button over the stage moves the scene's canvas (screen pixels). */
   onViewPan?: (dx: number, dy: number) => void;
   /** In place: the scene's Zoom tool is on (a click zooms in there, ⌥-click zooms out). */
@@ -279,13 +316,21 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [spaceHeld, setSpaceHeld] = useState(false);
   const panDrag = useRef<{ x: number; y: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  /** In place: a Zoom tool press — where it started, and the box it has dragged (screen px) once it moved 5px. */
+  const zoomDrag = useRef<{ x: number; y: number; alt: boolean; moved: boolean } | null>(null);
+  const [zoomBox, setZoomBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  // In place, a drawing tool's layer (Pen, Pencil, Brush, Circle, Rectangle, Open Select) takes no pointer itself: the canvas gets every
+  // press, decides pan / zoom / menus once, then hands the rest to the tool here (one input route for every tool); the tool's cursor shows on the canvas.
+  const toolInput = useRef<OverlayInput | null>(null);
+  const [toolCursor, setToolCursor] = useState<string | null>(null);
   /** In place: where the pose sits on this stage's canvas (the pose's units -> canvas pixels), measured from the character on the scene. */
   const [placeM, setPlaceM] = useState<Matrix | null>(null);
   const [note, setNote] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   /** Where the dimmed rest of the pose (below and above the part being edited) is drawn before it goes onto the stage. */
   const dimCanvases = useRef<{ below?: OffscreenCanvas; above?: OffscreenCanvas }>({});
-  /** The stage's size on screen (CSS pixels); its canvas has a third more pixels. In place it follows the scene's canvas area. */
+  /** The stage's size on screen (CSS pixels); its canvas has the screen's own pixels (`density` per CSS pixel, as the scene draws), so the
+   *  pose is as sharp inside as on the scene. In place it follows the scene's canvas area. */
   const [stageCss, setStageCss] = useState({ w: 570, h: 420 });
   useEffect(() => {
     const host = embedded?.stage;
@@ -296,7 +341,24 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     observer.observe(host);
     return () => observer.disconnect();
   }, [embedded?.stage]);
-  const canvasW = Math.round((stageCss.w * 4) / 3), canvasH = Math.round((stageCss.h * 4) / 3);
+  // The screen's pixels per CSS pixel (2 on Retina / 4K; page zoom changes it too); followed live, as moving the window to another screen changes it.
+  const [density, setDensity] = useState(() => (typeof window === "undefined" ? 1 : Math.max(0.5, Number(window.devicePixelRatio || 1))));
+  useEffect(() => {
+    let query: MediaQueryList | null = null;
+    const update = () => {
+      setDensity(Math.max(0.5, Number(window.devicePixelRatio || 1)));
+      query?.removeEventListener("change", update);
+      query = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`) || null;
+      query?.addEventListener("change", update);
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => { window.removeEventListener("resize", update); query?.removeEventListener("change", update); };
+  }, []);
+  const canvasW = Math.round(stageCss.w * density), canvasH = Math.round(stageCss.h * density);
+  /** Canvas pixels for one unit of the marks' sizes (points, pick reach, box line): the sizes were made for 4/3 canvas pixels per CSS pixel,
+   *  so they stay the same on screen at any density. */
+  const ui = (density * 3) / 4;
   /** Set when a double-click steps into a part: the frame it was playing and the point clicked, in its own space, to select what lies under it once the new level is open. */
   const arriving = useRef<{ frame: number; at: [number, number] } | null>(null);
 
@@ -475,8 +537,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const shape = shapeFromDrawing(object);
     if (!shape) return;
     const layer = base.layers[layerIndex];
-    if (!layer || layer.type === "folder" || layer.locked || layer.off) {
-      const text = "Pick a layer to draw on (not a folder, a locked or a hidden layer).";
+    if (!layer || layer.type === "folder" || layer.locked || layer.off || holdsSound(layer)) {
+      const text = holdsSound(layer) ? `${SOUND_ONLY}: pick another layer to draw on.` : "Pick a layer to draw on (not a folder, a locked or a hidden layer).";
       setNote(text); onNotice?.(text);
       return;
     }
@@ -551,16 +613,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = base.layers.slice();
     for (const { offset, clip: c } of clip.clips) {
       const i = first + offset, layer = layers[i];
-      if (!layer || layer.type === "folder" || layer.locked) { skipped += 1; continue; }
+      if (!layer || layer.type === "folder" || layer.locked || (holdsSound(layer) && clipHasArt(c))) { skipped += 1; continue; }
       layers[i] = pasteFrames(layer, at, c);
     }
-    if (skipped === clip.clips.length) { setNote("These layers can't take the frames (locked, folders, or past the last layer)"); return; }
+    if (skipped === clip.clips.length) { setNote("These layers can't take the frames (locked, folders, audio layers, or past the last layer)"); return; }
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
     setHist((h) => commit(h, map));
     const length = Math.max(...clip.clips.map((c) => c.clip.length));
     setLayerIndex(first); setFrame(at); setRange([at, at + length - 1]);
-    setNote(`Pasted ${length} frame${length > 1 ? "s" : ""}${skipped ? ` (${skipped} layer${skipped > 1 ? "s" : ""} skipped: locked, folders or past the last layer)` : ""}`);
+    setNote(`Pasted ${length} frame${length > 1 ? "s" : ""}${skipped ? ` (${skipped} layer${skipped > 1 ? "s" : ""} skipped: locked, folders, audio layers or past the last layer)` : ""}`);
   }, [base, working, symbol, layerIndex, range, allLayers]);
   const framesRef = useRef({ copy: copyFramesCmd, paste: pasteFramesCmd });
   framesRef.current = { copy: copyFramesCmd, paste: pasteFramesCmd };
@@ -696,9 +758,20 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return () => window.removeEventListener("keydown", onKey, true);
   }, [commands, length]);
 
+  // Play: with the timeline head's Loop on it goes on from frame 1 after the last frame, otherwise it stops on the last frame
+  // (Play there starts again from frame 1), as on the scene.
+  const [timelineHead] = useTimelineHead();
+  const loopRef = useRef(timelineHead.loop);
+  loopRef.current = timelineHead.loop;
   useEffect(() => {
     if (!playing) return;
-    const timer = window.setInterval(() => setFrame((f) => (f + 1) % length), 1000 / fps);
+    if (!loopRef.current) setFrame((f) => (f >= length - 1 ? 0 : f));
+    const timer = window.setInterval(() => setFrame((f) => {
+      if (f + 1 < length) return f + 1;
+      if (loopRef.current) return 0;
+      setPlaying(false);
+      return f;
+    }), 1000 / fps);
     return () => window.clearInterval(timer);
   }, [playing, length, fps]);
 
@@ -732,7 +805,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const first = pasted[0];
       // Illustrator: onto the picked layer, in its keyframe here: ⌘V on top, ⌘F just in front of the picked parts, ⌘B just behind them.
       const host = base.layers[layerIndex];
-      if (host && host.type !== "folder" && !host.locked && !host.off) {
+      if (host && host.type !== "folder" && !host.locked && !host.off && !holdsSound(host)) {
         const mine = [...(elIndex != null ? [elIndex] : []), ...others.filter((o) => o.layer === layerIndex).map((o) => o.el)];
         const count = resolveElements(host, frame).length;
         const at = place === "front" && mine.length ? Math.max(...mine) + 1 : place === "back" && mine.length ? Math.min(...mine) : count;
@@ -755,7 +828,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commit(h, map));
       setLayerIndex(at); setElIndex(0); setOthers([]); setFrame(0); setRange([0, 0]);
-      setNote(`${name} from ${found.clip.docName} as a new layer`);
+      setNote(`${name} from ${found.clip.docName} as a new layer${holdsSound(host) ? " (the Audio layer holds only sound)" : ""}`);
     } catch (error) {
       setNote(error instanceof Error ? error.message : "Could not paste");
     }
@@ -1126,18 +1199,27 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return () => onColourFrame(null);
   }, [onColourFrame, renderer]);
 
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el || !shown) return;
+  // Onion skin inside the pose (item 27b, Stage C4d-3), as on the scene: the open level's keyframes around the frame, on its unlocked, shown
+  // layers ("Selected frames": the selected parts' layers), tinted in the head's colours (or outlined) under the frame. Not while playing.
+  const poseOnion = useMemo((): { ghosts: OnionGhost[]; timeline: Timeline; outline: boolean; key: string } | null => {
+    if (!timelineHead.onion || playing || !shown) return null;
+    const picked = new Set([layerIndex, ...others.map((o) => o.layer)]);
+    const skinned = shown.layers.map((layer, i) => layer.type !== "folder" && layer.type !== "guide" && layer.type !== "mask" && !layer.locked && !layer.off
+      && (timelineHead.onionFrames !== "selected" || picked.has(i)));
+    const frames = shown.layers.flatMap((layer, i) => (skinned[i] ? layer.frames.map((key) => key.i) : []));
+    const ghosts = ghostsAround(frames, frame, { range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity });
+    if (!ghosts.length) return null;
+    const timeline: Timeline = { ...shown, layers: shown.layers.map((layer, i) => (skinned[i] || layer.type === "folder" || layer.type === "mask" ? layer : { ...layer, off: true })) };
+    return { ghosts, timeline, outline: timelineHead.onionOutline, key: `${ghosts.map((g) => `${g.frame}:${g.color}:${g.alpha}`).join(",")}|${timelineHead.onionOutline}|${skinned.join("")}` };
+  }, [timelineHead, playing, shown, frame, layerIndex, others]);
+
+  /** Paints the open level as `v` places it on `ctx` (a canvas `cw` × `ch` pixels): the pose with its edits, and inside a part the rest of
+   *  the pose dimmed around it. This editor's canvas, or the scene engine's (Stage C4d-3). */
+  const paintPose = (ctx: CanvasRenderingContext2D, v: View, cw: number, ch: number) => {
+    if (!shown) return;
     renderer.overrides.clear();
     for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
     renderer.overrides.set(symbol, shown);
-    const ctx = el.getContext("2d")!;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    // In place the scene shows through around the pose; elsewhere a white stage.
-    if (embedded) ctx.clearRect(0, 0, el.width, el.height);
-    else { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, el.width, el.height); }
-    const v = viewOf(el.width, el.height);
     // Inside a part (Animate's Edit in Place): the rest of the pose stays in view, dimmed, as it stood when the part was stepped into, and the
     // part keeps its place in it: what lies below it is drawn dimmed, then the part in full, then what lies above it dimmed again. Each side is
     // drawn apart first (a mask in it may reset the canvas's alpha), then laid on the stage faded.
@@ -1149,11 +1231,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         const side = (which: "below" | "above") => {
           for (const level of levels) if (level.line) renderer.overrides.set(level.item, sideOfPart(level.line, level.part.at!.layer, level.part.at!.el, level.part.item, level.keep, which));
           const target = dimCanvases.current[which];
-          const canvasNow = target && target.width === el.width && target.height === el.height ? target : (dimCanvases.current[which] = new OffscreenCanvas(el.width, el.height));
+          const canvasNow = target && target.width === cw && target.height === ch ? target : (dimCanvases.current[which] = new OffscreenCanvas(cw, ch));
           const dim = canvasNow.getContext("2d")!;
           dim.setTransform(1, 0, 0, 1, 0, 0);
           dim.globalAlpha = 1;
-          dim.clearRect(0, 0, el.width, el.height);
+          dim.clearRect(0, 0, cw, ch);
           dim.setTransform(root[0], root[1], root[2], root[3], root[4], root[5]);
           renderer.drawSymbol(dim, stack[0].item, stack[1].at!.frame);
           for (const level of levels) { const own = working.get(level.item); if (own) renderer.overrides.set(level.item, own); else renderer.overrides.delete(level.item); }
@@ -1164,9 +1246,69 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       : null;
     const fade = (layer: OffscreenCanvas) => { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = DIMMED; ctx.drawImage(layer, 0, 0); ctx.restore(); };
     if (around) fade(around.below);
+    if (poseOnion) {
+      renderer.overrides.set(symbol, poseOnion.timeline);
+      for (const ghost of poseOnion.ghosts) {
+        const { canvas: skin, ctx: g } = canvasAt(0, cw, ch);
+        g.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
+        renderer.drawSymbol(g, symbol, ghost.frame);
+        laySkin(ctx, skin, g, ghost, { outline: poseOnion.outline }, 1.25 * density);
+      }
+      renderer.overrides.set(symbol, shown);
+    }
     ctx.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
     renderer.drawSymbol(ctx, symbol, frame);
     if (around) fade(around.above);
+  };
+  const paintPoseRef = useRef(paintPose);
+  paintPoseRef.current = paintPose;
+  /** The open level on the scene engine's canvas: the character's box there -> the pose in the box (its fit) -> the parts stepped into. */
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const engineView = (boxToCanvas: DOMMatrix): View | null => {
+    const fit = placementRef.current?.()?.fit;
+    if (!fit) return null;
+    const root = mulM([boxToCanvas.a, boxToCanvas.b, boxToCanvas.c, boxToCanvas.d, boxToCanvas.e, boxToCanvas.f], [fit.s, 0, 0, fit.s, fit.tx, fit.ty]);
+    const m = stackRef.current.slice(1).reduce((outer: Matrix, level) => mulM(outer, level.m), root);
+    return { m, back: invertM(m), s: Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1 };
+  };
+  const engineViewRef = useRef(engineView);
+  engineViewRef.current = engineView;
+  // The engine paints the pose once it is placed on the scene; until then (and with the engine off) this canvas paints it.
+  const enginePaints = Boolean(enginePaint && embedded && placeM);
+  const enginePaintRef = useRef(enginePaint);
+  enginePaintRef.current = enginePaint;
+  // This canvas keeps painting the pose until the engine has painted it once (no blank frame at the hand-over).
+  const [engineLive, setEngineLive] = useState(false);
+  const engineLiveRef = useRef(false);
+  useEffect(() => {
+    const engine = enginePaintRef.current;
+    if (!enginePaints || !engine) return;
+    engine.register((ctx, boxToCanvas) => {
+      const v = engineViewRef.current(boxToCanvas);
+      if (!v) return;
+      paintPoseRef.current(ctx, v, ctx.canvas.width, ctx.canvas.height);
+      if (!engineLiveRef.current) { engineLiveRef.current = true; setEngineLive(true); }
+    });
+    engine.redraw();
+    return () => { engine.register(null); engineLiveRef.current = false; setEngineLive(false); };
+  }, [enginePaints]);
+  const engineOwns = enginePaints && engineLive;
+
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || !shown) return;
+    const ctx = el.getContext("2d")!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // In place the scene shows through around the pose; elsewhere a white stage.
+    if (embedded) ctx.clearRect(0, 0, el.width, el.height);
+    else { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, el.width, el.height); }
+    const v = viewOf(el.width, el.height);
+    if (engineOwns) enginePaintRef.current?.redraw();
+    else { paintPose(ctx, v, el.width, el.height); if (enginePaints) enginePaintRef.current?.redraw(); }
+    renderer.overrides.clear();
+    for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
+    renderer.overrides.set(symbol, shown);
     // No per-part registration crosshairs: the single-part pink transformation point (handle-pivot) is the only marker.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     // Point editing: the main selected part, when it is a drawn shape, shows its anchors (squares) and curve control points (dots).
@@ -1176,12 +1318,24 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (shape?.k === "shape") {
         const toScreen = (p: Pt): Pt => onCanvas(v, applyM(shape.m, p));
         const { anchors, controls } = shapePoints(shape);
-        ctx.lineWidth = 1; ctx.strokeStyle = "rgba(229,0,125,0.55)";
+        // As the scene's Direct selection (DirectOverlay, Illustrator): the shape's outline in blue, its curve handles as blue lines with
+        // blue dots, its anchors as small squares (white, filled blue when selected); sizes in screen pixels (`density` canvas px each).
+        const line = density, grip = 2.5 * density, dot = 2.6 * density;
+        ctx.lineWidth = line; ctx.strokeStyle = AI_BLUE;
+        ctx.beginPath();
+        for (const path of shapeOutlines(shape)) for (const cmd of path) {
+          if (cmd[0] === "Q") { const [qx, qy] = toScreen([cmd[1], cmd[2]]), [x, y] = toScreen([cmd[3], cmd[4]]); ctx.quadraticCurveTo(qx, qy, x, y); }
+          else { const [x, y] = toScreen([cmd[1], cmd[2]]); if (cmd[0] === "M") ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+        }
+        ctx.stroke();
         for (const c of controls) { const [cx, cy] = toScreen(c.at), [ax, ay] = toScreen(c.a), [bx, by] = toScreen(c.b); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(cx, cy); ctx.lineTo(bx, by); ctx.stroke(); }
-        ctx.fillStyle = "#e5007d";
-        for (const c of controls) { const [x, y] = toScreen(c.at); ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill(); }
-        ctx.lineWidth = 1.5; ctx.strokeStyle = "#1a73e8"; ctx.fillStyle = "#fff";
-        for (const a of anchors) { const [x, y] = toScreen(a); ctx.fillStyle = selPts.some((p) => samePoint(p, a)) ? "#1a73e8" : "#fff"; ctx.fillRect(x - 4, y - 4, 8, 8); ctx.strokeRect(x - 4, y - 4, 8, 8); }
+        ctx.fillStyle = AI_BLUE;
+        for (const c of controls) { const [x, y] = toScreen(c.at); ctx.beginPath(); ctx.arc(x, y, dot, 0, Math.PI * 2); ctx.fill(); }
+        for (const a of anchors) {
+          const [x, y] = toScreen(a);
+          if (selPts.some((p) => samePoint(p, a))) { ctx.fillStyle = AI_BLUE; ctx.fillRect(x - grip, y - grip, grip * 2, grip * 2); }
+          else { ctx.fillStyle = "#fff"; ctx.fillRect(x - grip, y - grip, grip * 2, grip * 2); ctx.strokeRect(x - grip + line / 2, y - grip + line / 2, grip * 2 - line, grip * 2 - line); }
+        }
         // Where the points are on the canvas, for the headless tests.
         el.dataset.points = JSON.stringify([...anchors.slice(0, 60).map((a) => ({ k: "anchor", p: toScreen(a), sel: selPts.some((q) => samePoint(q, a)) })), ...controls.slice(0, 30).map((c) => ({ k: "control", p: toScreen(c.at), a: toScreen(c.a), b: toScreen(c.b) }))]);
         el.dataset.pointCount = String(anchors.length);
@@ -1191,11 +1345,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (!pointsShown) { delete el.dataset.points; delete el.dataset.pointCount; delete el.dataset.pointSel; }
     if (drag?.kind === "box") {
-      ctx.strokeStyle = "#1a73e8"; ctx.fillStyle = "rgba(26,115,232,0.12)"; ctx.lineWidth = 1;
+      // The scene's selection marquee (.cb-selection-marquee).
+      ctx.strokeStyle = "#2b9bff"; ctx.fillStyle = "rgba(43,155,255,0.08)"; ctx.lineWidth = density;
       const x = Math.min(drag.from[0], drag.to[0]), y = Math.min(drag.from[1], drag.to[1]), w = Math.abs(drag.to[0] - drag.from[0]), h = Math.abs(drag.to[1] - drag.from[1]);
       ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
     }
-  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey]);
+  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion]);
   // The selected points belong to one shape at one frame.
   useEffect(() => { setSelPts([]); }, [symbol, frame, layerIndex, elIndex, pointMode]);
   // After Undo / Redo (or any change to the shape), only the selected points the shape still has stay selected.
@@ -1242,13 +1397,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   function pick(cx: number, cy: number): { layer: number; el: number } | null {
     if (!shown || !canvas.current) return null;
     const v = viewOf(canvas.current.width, canvas.current.height), [x, y] = toLevel(v, cx, cy);
-    // About 4 screen pixels of tolerance (the canvas has 4/3 pixels per CSS pixel).
-    return pickAt(shown, frame, x, y, v.s, 5);
+    // About 4 screen pixels of tolerance.
+    return pickAt(shown, frame, x, y, v.s, 5 * ui);
   }
 
   /** Double-click: step into the symbol under the pointer (and select what lies under it there); on empty stage, step back out. */
   const onStageDouble = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!shown || !canvas.current || (embedded && (zoomTool || spaceHeld))) return;
+    // A drawing tool keeps the double-click when it uses it (Pen: finish the path); only Open Select steps into / out of symbols.
+    if (drawTool && toolInput.current) { if (toolInput.current.doubleClick(e) || drawTool.mode !== "direct") return; }
     const rect = e.currentTarget.getBoundingClientRect();
     const cx = (e.clientX - rect.left) * (e.currentTarget.width / rect.width), cy = (e.clientY - rect.top) * (e.currentTarget.height / rect.height);
     // Point editing a shape: a double-click on one of its edges adds an anchor there (the outline keeps its shape).
@@ -1362,7 +1519,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const v = viewOf(canvas.current.width, canvas.current.height);
     const screen = (p: Pt): Pt => onCanvas(v, applyM(shape.m, p));
     const { anchors, controls } = shapePoints(shape);
-    const R = 9;
+    const R = 9 * ui;
     let best: { ref: PointRef; d: number } | null = null;
     // Anchors win over a control point lying on top of them.
     for (const a of anchors) { const [x, y] = screen(a), d = Math.hypot(x - cx, y - cy); if (d <= R && (!best || d < best.d)) best = { ref: { kind: "anchor", at: a }, d }; }
@@ -1391,10 +1548,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return;
     }
     if (embedded && zoomTool && e.button === 0) {
-      onViewZoom?.(e.altKey ? 1 / 1.25 : 1.25, e.clientX, e.clientY);
+      // As on the scene: a click steps the zoom in (⌥: out) about that spot; a drag draws a box that then fills the window.
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      zoomDrag.current = { x: e.clientX, y: e.clientY, alt: e.altKey, moved: false };
       return;
     }
     focusRef.current = "stage";
+    if (drawTool && toolInput.current) { toolInput.current.press(e); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
     const [cx, cy] = toCanvas(e);
     const point = pointAt(cx, cy);
@@ -1461,6 +1622,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       panDrag.current = { x: e.clientX, y: e.clientY };
       return;
     }
+    const zooming = zoomDrag.current;
+    if (zooming) {
+      if (!zooming.moved && Math.hypot(e.clientX - zooming.x, e.clientY - zooming.y) < 5) return;
+      zooming.moved = true;
+      setZoomBox({ left: Math.min(zooming.x, e.clientX), top: Math.min(zooming.y, e.clientY), width: Math.abs(e.clientX - zooming.x), height: Math.abs(e.clientY - zooming.y) });
+      return;
+    }
+    if (drawTool && toolInput.current) { toolInput.current.move(e); return; }
     if (!drag || !shown || !canvas.current) return;
     const [cx, cy] = toCanvas(e);
     if (drag.kind === "box") { setDrag({ ...drag, to: [cx, cy] }); return; }
@@ -1496,13 +1665,26 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base!.layers[h.layer], frame, h.el, [h.m[0], h.m[1], h.m[2], h.m[3], h.m[4] + dx, h.m[5] + dy]));
     setDrag({ ...drag, preview });
   };
-  const onStageUp = () => {
+  const onStageUp = (e?: React.PointerEvent<Element>) => {
     if (panDrag.current) { panDrag.current = null; setPanning(false); return; }
+    const zooming = zoomDrag.current;
+    if (zooming) {
+      zoomDrag.current = null;
+      setZoomBox(null);
+      if (e?.type === "pointercancel") return;
+      const out = zooming.alt || Boolean(e?.altKey);
+      if (zooming.moved && !out && e) {
+        if (onViewZoomRect) onViewZoomRect(zooming.x, zooming.y, e.clientX, e.clientY);
+      } else if (onViewZoomStep) onViewZoomStep(out, zooming.x, zooming.y);
+      else onViewZoom?.(out ? 1 / 1.25 : 1.25, zooming.x, zooming.y);
+      return;
+    }
+    if (drawTool && toolInput.current && e?.currentTarget === canvas.current) { toolInput.current.release(e); return; }
     const drag = dragNow.current;
     if (drag?.kind === "anchors" && drag.to) setSelPts(drag.to);
     if (drag?.kind === "box" && drag.points) {
       const ps = pointShape(shown);
-      const big = Math.abs(drag.to[0] - drag.from[0]) > 3 || Math.abs(drag.to[1] - drag.from[1]) > 3;
+      const big = Math.abs(drag.to[0] - drag.from[0]) > 3 * ui || Math.abs(drag.to[1] - drag.from[1]) > 3 * ui;
       if (ps && big) {
         const [x0, x1] = [Math.min(drag.from[0], drag.to[0]), Math.max(drag.from[0], drag.to[0])], [y0, y1] = [Math.min(drag.from[1], drag.to[1]), Math.max(drag.from[1], drag.to[1])];
         const inside = shapePoints(ps.shape).anchors.filter((a) => { const [x, y] = ps.screen(a); return x >= x0 && x <= x1 && y >= y0 && y <= y1; });
@@ -1524,7 +1706,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       map.set(symbol, { ...base!, layers, length: lengthOf(layers) });
       setHist((h) => commit(h, map));
     } else if (drag?.kind === "box") {
-      const big = Math.abs(drag.to[0] - drag.from[0]) > 3 || Math.abs(drag.to[1] - drag.from[1]) > 3;
+      const big = Math.abs(drag.to[0] - drag.from[0]) > 3 * ui || Math.abs(drag.to[1] - drag.from[1]) > 3 * ui;
       if (big) {
         const inside = boxPick(Math.min(drag.from[0], drag.to[0]), Math.min(drag.from[1], drag.to[1]), Math.max(drag.from[0], drag.to[0]), Math.max(drag.from[1], drag.to[1]));
         const all = [...selected(), ...inside.filter((n) => !selected().some((o) => same(o, n)))];
@@ -1548,7 +1730,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     renderer.overrides.clear();
     for (const [name, t] of working) renderer.overrides.set(name, t);
     const alone: Layer = { ...layer, parent: null, type: "normal", off: false, frames: [{ i: state.key.i, d: state.key.d, elements: [{ ...el, m: IDENTITY } as FlaElement] }] };
-    const ink = inkBox((ctx) => renderer.drawTimeline(ctx, { name: "", layers: [alone], length: Math.max(1, base?.length || 1) }, frame));
+    const ink = inkBox((ctx) => renderer.drawTimeline(ctx, { name: "", layers: [alone], length: Math.max(1, base?.length || 1) }, frame), el.k === "shape" ? pointsBounds(el) : null);
     const box = ink ? { x0: ink.x, y0: ink.y, x1: ink.x + Math.max(ink.w, 0.5), y1: ink.y + Math.max(ink.h, 0.5) } : null;
     if (boxCache.current.size > 300) boxCache.current.clear();
     boxCache.current.set(key, box);
@@ -1665,6 +1847,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const target = base.layers[d.toLayer];
       if (!target || target.type === "folder" || target.locked) { setNote("That layer can't take the keyframe (locked or a folder)"); return; }
       const clip = copyFrames(base.layers[d.layer], d.from, d.from + d.d - 1);
+      if (holdsSound(target) && clipHasArt(clip)) { setNote(`${SOUND_ONLY}: the keyframe's drawing can't go there`); return; }
       edit((l) => pasteFrames(l, d.to, clip), d.toLayer);
       setLayerIndex(d.toLayer); setFrame(d.to); setRange([d.to, d.to + d.d - 1]);
       setNote(`Copied the keyframe to ${target.name} frame ${d.to + 1}`);
@@ -1790,33 +1973,25 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const edge = embedded ? 0 : 1;
   const stageEl = (
         <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }}>
-        <canvas data-testid="stage" ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
-          onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext} />
+        <canvas data-testid="stage" data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : drawTool && toolCursor ? toolCursor : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
+          onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext}
+          onPointerLeave={() => toolInput.current?.leave()} />
+        {zoomBox && typeof document !== "undefined" && createPortal(<div className="cb-selection-marquee" data-testid="zoom-box" style={{ position: "fixed", ...zoomBox }} aria-hidden="true" />, document.body)}
         {drawTool && canvas.current && base && (() => {
           // The scene's drawing tools over the open level: their layer is drawn in level units, placed as the canvas draws the level.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width, m = v.m;
           const toWorld = (cx: number, cy: number) => { const p = levelPoint(cx, cy) || [0, 0]; return { x: p[0], y: p[1] }; };
           return (
-            <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20 }}
-              onPointerDownCapture={(e) => {
-                // Space-drag or the middle button pans, as on the canvas below: taken before the Pen / Pencil / Open Select layer sees the press
-                // (a path being drawn is kept). The canvas captures the pointer, so its own move / up handlers run the pan.
-                if (!embedded || !canvas.current || !(e.button === 1 || (e.button === 0 && spaceHeld))) return;
-                e.preventDefault();
-                e.stopPropagation();
-                canvas.current.setPointerCapture(e.pointerId);
-                panDrag.current = { x: e.clientX, y: e.clientY };
-                setPanning(true);
-              }}>
+            <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20, pointerEvents: "none" }}>
               <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
                 {drawTool.mode === "direct"
                   ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
-                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape}
+                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape} inputRef={toolInput} onCursor={setToolCursor}
                       onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
                   : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
                       strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth}
                       onSelect={() => undefined} onMode={drawTool.onMode} onCreate={(anchors, closed) => addDrawn(drawTool.build({ anchors, closed }))} onEdit={() => undefined} onLive={() => undefined}
-                      shapePaths={drawTool.shapePaths} onShape={(box) => addDrawn(drawTool.build({ box }))} onShapeClick={() => undefined} fillColor={drawTool.penStyle.fillColor} brush={drawTool.penStyle.brush} />}
+                      shapePaths={drawTool.shapePaths} onShape={(box) => addDrawn(drawTool.build({ box }))} onShapeClick={() => undefined} fillColor={drawTool.penStyle.fillColor} brush={drawTool.penStyle.brush} inputRef={toolInput} onCursor={setToolCursor} />}
               </div>
             </div>
           );
@@ -1832,29 +2007,32 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           const centre: [number, number] = [(corners[0][0] + corners[2][0]) / 2, (corners[0][1] + corners[2][1]) / 2];
           const pivotNow = drag?.kind === "pivot" && drag.preview ? (() => { const e2 = resolveElements(drag.preview!.get(drag.layer)!, frame)[drag.el]; return e2?.k === "instance" ? toCss(applyM(e2.m, e2.pivot)) : null; })() : null;
           const pivot = pivotNow ?? toCss(G ? applyM(G, handleModel.pivot) : handleModel.pivot);
-          const square: React.CSSProperties = { position: "absolute", width: 9, height: 9, marginLeft: -5, marginTop: -5, background: "#fff", border: "1px solid #1a73e8", boxSizing: "border-box", touchAction: "none" };
-          const cursors: Record<string, string> = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize" };
+          // The scene's Illustrator box (lib/boxLook): a thin blue line, small white squares, the curved-arrow rotate zone round each corner,
+          // skew strips along the edges, every cursor turned with the box as it lies on screen; one part keeps the pink transformation point.
+          const square: React.CSSProperties = { position: "absolute", width: BOX_SQUARE, height: BOX_SQUARE, marginLeft: -BOX_SQUARE / 2, marginTop: -BOX_SQUARE / 2, background: "#fff", border: `1px solid ${BOX_BLUE}`, boxSizing: "border-box", touchAction: "none" };
           const edges: Array<[Handle, number, number]> = [["skew-n", 0, 1], ["skew-e", 1, 2], ["skew-s", 2, 3], ["skew-w", 3, 0]];
+          const degreesTo = (x: number, y: number) => (Math.atan2(y - centre[1], x - centre[0]) * 180) / Math.PI;
           return (
-            <div data-testid="handles" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+            <div data-testid="handles" className="cb-pose-box" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
               <svg width={stageCss.w + 2} height={stageCss.h + 2} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden="true">
-                <polygon points={corners.map((p) => p.join(",")).join(" ")} fill="none" stroke="#1a73e8" strokeWidth={1} />
+                <polygon points={corners.map((p) => p.join(",")).join(" ")} fill="none" stroke={BOX_BLUE} strokeWidth={1} />
               </svg>
               {edges.map(([name, a, b]) => {
-                const [x0, y0] = corners[a], [x1, y1] = corners[b], len = Math.hypot(x1 - x0, y1 - y0);
+                const [x0, y0] = corners[a], [x1, y1] = corners[b], len = Math.hypot(x1 - x0, y1 - y0), along = Math.atan2(y1 - y0, x1 - x0);
                 return <i key={name} data-testid={`handle-${name}`} title="Skew: drag along this edge" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
-                  style={{ position: "absolute", left: (x0 + x1) / 2, top: (y0 + y1) / 2, width: Math.max(0, len - 24), height: 7, transform: `translate(-50%, -50%) rotate(${Math.atan2(y1 - y0, x1 - x0)}rad)`, pointerEvents: "auto", touchAction: "none", cursor: name === "skew-n" || name === "skew-s" ? "ew-resize" : "ns-resize" }} />;
+                  style={{ position: "absolute", left: (x0 + x1) / 2, top: (y0 + y1) / 2, width: Math.max(0, len - BOX_ROTATE_ZONE), height: BOX_SKEW_STRIP, transform: `translate(-50%, -50%) rotate(${along}rad)`, pointerEvents: "auto", touchAction: "none", cursor: skewCursorAlong((along * 180) / Math.PI) }} />;
               })}
               {(["nw", "ne", "se", "sw"] as const).map((name) => {
                 const [x, y] = at(HANDLE_AT[name]), ox = x - centre[0], oy = y - centre[1], ol = Math.hypot(ox, oy) || 1;
                 return <i key={`turn-${name}`} data-testid={`handle-rotate-${name}`} title="Rotate (Shift: 15° steps)" onPointerDown={beginHandle("rotate")} onPointerMove={moveHandle} onPointerUp={onStageUp}
-                  style={{ position: "absolute", left: x + (ox / ol) * 14, top: y + (oy / ol) * 14, width: 18, height: 18, marginLeft: -9, marginTop: -9, borderRadius: 9, pointerEvents: "auto", touchAction: "none", cursor: "alias" }} />;
+                  style={{ position: "absolute", left: x + (ox / ol) * 4, top: y + (oy / ol) * 4, width: BOX_ROTATE_ZONE, height: BOX_ROTATE_ZONE, marginLeft: -BOX_ROTATE_ZONE / 2, marginTop: -BOX_ROTATE_ZONE / 2, pointerEvents: "auto", touchAction: "none", cursor: ROTATE_CURSOR }} />;
               })}
               {(Object.keys(HANDLE_AT) as Handle[]).map((name) => {
                 const [x, y] = at(HANDLE_AT[name]);
                 return <i key={name} data-testid={`handle-${name}`} title="Scale (Shift on a corner: keep the shape; Alt: from the transformation point)" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
-                  style={{ ...square, left: x, top: y, pointerEvents: "auto", cursor: cursors[name] }} />;
+                  style={{ ...square, left: x, top: y, pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
               })}
+              {!handleModel.single && <i data-testid="handle-centre" aria-hidden="true" style={{ position: "absolute", left: centre[0], top: centre[1], width: BOX_CENTRE_DOT, height: BOX_CENTRE_DOT, marginLeft: -BOX_CENTRE_DOT / 2, marginTop: -BOX_CENTRE_DOT / 2, borderRadius: "50%", background: BOX_BLUE, pointerEvents: "none" }} />}
               {handleModel.single && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
                 style={{ position: "absolute", left: pivot[0], top: pivot[1], width: 14, height: 14, marginLeft: -7, marginTop: -7, borderRadius: 7, border: "2px solid #e5007d", background: "rgba(255,255,255,.6)", boxSizing: "border-box", pointerEvents: "auto", touchAction: "none", cursor: "move" }} />}
             </div>
@@ -1963,7 +2141,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         </div>
       )
   );
-  // ---- In place: the scene editor's own timeline panel (components/SymbolTimeline.tsx), the one timeline UI of every pose. It shows this
+  // ---- In place: the scene editor's own timeline panel (components/Timeline.tsx through PoseTimeline), the one timeline of scene and pose. It shows this
   // native timeline as it is (nothing laid over it) and its commands run on the native timeline here.
   const original = doc.symbols.get(symbol)?.timeline;
   const panelSymbol = useMemo(() => (shown ? flaSymbolOf(shown, { name: symbol, js: renderer.classOfItem(symbol), fps, original, classOf: (item) => renderer.classOfItem(item) }) : null),
@@ -2061,11 +2239,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         let skipped = 0;
         for (const { offset, clip: c } of clip.clips) {
           const i = sel.layers[0] + offset, layer = layers[i];
-          if (!layer || layer.type === "folder" || layer.locked) { skipped += 1; continue; }
+          if (!layer || layer.type === "folder" || layer.locked || (holdsSound(layer) && clipHasArt(c))) { skipped += 1; continue; }
           layers[i] = pasteFrames(layer, sel.from, c);
         }
         commitLayers(layers);
-        if (skipped) say(`${skipped} layer${skipped > 1 ? "s" : ""} of the copy had nowhere to go (locked, a folder, or past the last layer).`);
+        if (skipped) say(`${skipped} layer${skipped > 1 ? "s" : ""} of the copy had nowhere to go (locked, a folder, an audio layer, or past the last layer).`);
         return;
       }
       case "move": if (!per((l) => moveFrames(l, sel.from, sel.to, by))) say("No keyframes moved: select frames that hold keyframes (the first keyframe of a layer stays)."); return;
@@ -2078,7 +2256,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   const setPanelEase = (layer: number, at: number, value: number | null) => edit((l) => setEase(l, at, value == null ? (fileEaseAt(layer, at) ?? {}) : easeOfNumber(value)), layer);
   const panelEl = embedded && panelSymbol ? (
-    <SymbolTimeline
+    <PoseTimeline
       key={`${stack.length}:${symbol}`}
       crumbs={[...(crumbs || []), ...stack.map((l, i) => (i === 0 ? (poses.find((p) => p.item === l.item)?.name || readable(l.item)) : readable(l.item)))]}
       symbol={panelSymbol}
@@ -2162,6 +2340,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         if (!key) return;
         if (!target || target.type === "folder" || target.locked) { say("That layer can't take the keyframe (locked or a folder)"); return; }
         const copied = copyFrames(base.layers[fromLayer], key.i, key.i + key.d - 1);
+        if (holdsSound(target) && clipHasArt(copied)) { say(`${SOUND_ONLY}: the keyframe's drawing can't go there`); return; }
         edit((l) => pasteFrames(l, toAt, copied), toLayer);
       }}
     />
@@ -2265,6 +2444,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   const partActionRef = useRef(partAction);
   partActionRef.current = partAction;
+  // In place, Esc steps out one level at a time (as a double-click on empty stage, and as the older pose view did): out of the part
+  // stepped into first; at the pose's own level the scene's Esc takes it back to the scene. Registered while inside a part, after the
+  // scene's own, so it closes first (lib/escClose).
+  useEscClose(Boolean(embedded) && stack.length > 1, () => setStack((st) => (st.length > 1 ? st.slice(0, -1) : st)));
   useEscClose(Boolean(partMenu), () => setPartMenu(null));
   useEffect(() => {
     if (!partMenu) return;

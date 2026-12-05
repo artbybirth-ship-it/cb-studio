@@ -49,4 +49,24 @@ assert.equal(pc.applyPieceEdits(tl, { deleted: ["shape_99"] }, numbering).lost.l
 // without a numbering nothing is guessed
 const none = pc.applyPieceEdits(tl, { deleted: ["shape"] }, null);
 assert.equal(none.timeline, tl); assert.equal(none.lost.length, 1);
+// exportShapes: which shapes / unnamed instances each layer of the export shows at each frame (state tweens and single-shape tweens)
+const armJs = `(lib.Arm = function(mode,startPosition,loop,reversed) {
+	// Layer_2
+	this.shape = new cjs.Shape();
+	this.shape._off = true;
+	this.timeline.addTween(cjs.Tween.get(this.shape).wait(3).to({_off:false},0).wait(4).to({_off:true,y:2.5},2).wait(1));
+	// Layer 1 (mask)
+	var mask = new cjs.Shape();
+	// Layer_1
+	this.shape_1 = new cjs.Shape();
+	this.timeline.addTween(cjs.Tween.get({}).to({state:[{t:this.shape_2},{t:this.instance},{t:this.shape_1}]}).to({state:[{t:this.shape_3,p:{x:1}}]},5).to({state:[]},2).wait(3));
+}).prototype = p = new cjs.MovieClip();`;
+const ex = pc.exportShapes(armJs).get("Arm");
+assert.deepEqual(ex.map((l) => l.layer), ["Layer_2", "Layer 1", "Layer_1"], "layers top first, (mask) dropped");
+assert.deepEqual(pc.exportShownAt(ex[0], 0), [], "switched off at first");
+assert.deepEqual(pc.exportShownAt(ex[0], 3), ["shape"], "switched on at 3");
+assert.deepEqual(pc.exportShownAt(ex[0], 9), [], "off again at 9");
+assert.deepEqual(pc.exportShownAt(ex[2], 0), ["shape_2", "instance", "shape_1"], "state at 0, back to front, instances kept");
+assert.deepEqual(pc.exportShownAt(ex[2], 6), ["shape_3"], "state from 5 on");
+assert.deepEqual(pc.exportShownAt(ex[2], 7), [], "empty state from 7");
 console.log("pieces ok");

@@ -72,19 +72,19 @@ try:
             to_scene()
             js("""(()=>{const els=[...document.querySelectorAll('[title*="step inside it"]')].sort((a,b)=>a.getBoundingClientRect().left-b.getBoundingClientRect().left);const e=els[%d];if(!e)return;const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*0.4,view:window}))})()""" % which)
             if not wait("[data-testid=native-editor] [data-testid=stage]", 90): shot(f"enter-{name}-{which}-no-stage"); continue
-            if not wait(".cb-symbol-timeline [data-symbol-row]", 30): shot(f"enter-{name}-{which}-no-panel"); return False
+            if not wait(".cb-pose-row", 30): shot(f"enter-{name}-{which}-no-panel"); return False
             time.sleep(2)
             c = crumbs()
             if len(c) > 1 and c[1].startswith(name): return True
             to_scene()
         return False
-    PANEL = ".cb-symbol-timeline"
+    PANEL = ".cb-frame-timeline"
     def layer_names():
-        return js(f"[...document.querySelectorAll('{PANEL} [data-symbol-row] .cb-symbol-layer-name')].map(e=>e.textContent)")
+        return js(f"[...document.querySelectorAll('{PANEL} .cb-pose-row .cb-layer-title')].map(e=>e.textContent)")
     def frames_of(row):
         """A row's keyframes as the panel draws them: {first frame: frames}."""
-        return {a: b for a, b in (js(f"""(()=>{{const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));
-          return [...document.querySelectorAll('[data-symbol-row="{row}"] .cb-symbol-span')].map(s=>[Math.round(parseFloat(s.style.left)/c),Math.round(parseFloat(s.style.width)/c)])}})()""") or [])}
+        return {a: b for a, b in (js(f"""(()=>{{const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-cell'));
+          return [...document.querySelectorAll('[data-pose-row="L{row}"] .cb-keyframe-cell')].map(s=>[Math.round(parseFloat(s.style.left)/c),Number(s.dataset.d)||1])}})()""") or [])}
     keys = lambda row: sorted(frames_of(row))
     span = lambda row, k: frames_of(row).get(k)
     note = lambda: js("document.querySelector('[data-testid=native-editor]')?.dataset.note || ''")
@@ -93,8 +93,8 @@ try:
         cmd("Input.dispatchKeyEvent", type="keyDown", key=k, code=code, windowsVirtualKeyCode=vk, modifiers=mods); cmd("Input.dispatchKeyEvent", type="keyUp", key=k, code=code, windowsVirtualKeyCode=vk, modifiers=mods); time.sleep(0.8)
     def frame_xy(row, f):
         """Frame f of a row on screen, the grid scrolled so that it is clear of the layer names."""
-        return js(f"""(()=>{{const lane=document.querySelector('[data-symbol-row="{row}"] .cb-symbol-lane');const box=document.querySelector('.cb-symbol-grid');
-          const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));lane.scrollIntoView({{block:'nearest'}});
+        return js(f"""(()=>{{const lane=document.querySelector('[data-pose-row="L{row}"] .cb-track-lane');const box=document.querySelector('.cb-timeline-tracks');
+          const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-cell'));lane.scrollIntoView({{block:'nearest'}});
           const g=box.getBoundingClientRect(), x=lane.getBoundingClientRect().left+({f}+0.5)*c;
           if(x<g.left+260)box.scrollLeft-=g.left+300-x; else if(x>g.left+box.clientWidth-40)box.scrollLeft+=x-(g.left+box.clientWidth-120);
           const r=lane.getBoundingClientRect();return [r.left+({f}+0.5)*c,r.top+r.height/2]}})()""")
@@ -129,11 +129,13 @@ try:
     before = layer_names()
     press_keys("v", "KeyV", 86, 4)
     for _ in range(40):
-        if len(layer_names() or []) == len(before) + 1: break
+        if note().startswith("Pasted"): break
         time.sleep(0.5)
     after = layer_names()
-    check("paste adds one layer on top", len(after) == len(before) + 1 and after[1:] == before, f"{before[:2]} -> {after[:2]}")
+    # ⌘V goes onto the picked layer (Illustrator), but the picked top layer is the Audio layer, which holds only sound: a new layer above it
+    check("paste adds one layer on top (the picked Audio layer holds only sound)", len(after) == len(before) + 1 and after[1:] == before, f"{note()} · {before[:2]} -> {after[:2]}")
     check("the new layer is named after the head", (after[0] or "").startswith("Pasted"), after[0])
+    check("the Audio layer has nothing to see on it", after[1] == "Audio" and not js("!!document.querySelector('[data-pose-row=\"L1\"] .cb-span-pose[title*=\"step inside\"]')"), after[1])
     shot("3-pasted")
     full = span(0, 0)
     check("it has a keyframe covering the timeline", keys(0) == [0] and (full or 0) >= 90, f"{keys(0)} {full} frames")
@@ -156,7 +158,7 @@ try:
     at_frame(20); press_keys("F6", "F6", 117, 8)
     check("⇧F6 clears the keyframe", keys(0) == [0], str(keys(0)))
     # the pasted head is a symbol: its frames offer to step inside it
-    check("the pasted head is a symbol instance in its layer", bool(js(f"!!document.querySelector('[data-symbol-row=\"0\"] .cb-symbol-span[title*=\"step inside\"]')")))
+    check("the pasted head is a symbol instance in its layer", bool(js(f"!!document.querySelector('[data-pose-row=\"L0\"] .cb-span-pose[title*=\"step inside\"]')")))
     shot("4-after-commands")
 
     # ---- save, reload, reopen
@@ -176,7 +178,7 @@ try:
     cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"); time.sleep(8)
     check("after reload Sardar's pose reopens", enter("Sardar"))
     names = layer_names()
-    check("the pasted layer is still there", bool(names) and names[0].startswith("Pasted"), str(names[:2]))
+    check("the pasted layer is still there", bool(names) and names[0].startswith("Pasted") and names[1] == "Audio", str(names[:2]))
     shot("5-reopened")
     to_scene()
 finally:

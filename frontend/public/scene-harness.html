@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CB Studio Scene Harness</title>
+  <style>
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff}
+    canvas{position:absolute;left:0;top:0;display:block}
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <!-- Stage C2: the scene drawn by the one engine (lib/scene/render.ts, bundled by tools/stage-c/build-scene-bundle.js) on one canvas.
+       Same address and hooks as public/render-harness.html: ?scene=&width=&height=&scale=, window.__CBS_RENDER_READY__ /
+       __CBS_RENDER_ERROR__ / __CBS_RENDER_BOOTED__, await window.__CBS_SET_TIME__(seconds). -->
+  <script src="/vendor/cb-scene.js"></script>
+  <script>
+  (function(){
+    window.__CBS_RENDER_READY__ = false;
+    window.__CBS_RENDER_ERROR__ = '';
+    window.__CBS_RENDER_BOOTED__ = true;
+    var params = new URLSearchParams(location.search);
+    function fail(text){ window.__CBS_RENDER_ERROR__ = text; console.error('[CBS scene harness]', text); }
+    async function fetchJson(url){
+      var response = await fetch(url, {cache:'no-store'});
+      if(!response.ok) throw new Error(url + ' -> HTTP ' + response.status);
+      return response.json();
+    }
+    async function boot(){
+      try{
+        if(!window.CBScene) throw new Error('The scene engine (cb-scene.js) did not load');
+        var sceneId = params.get('scene');
+        if(!sceneId) throw new Error('Missing scene id');
+        // The text fonts the editor offers (lib/fonts.ts), before anything is drawn.
+        var link = document.createElement('link'); link.rel = 'stylesheet'; link.href = window.CBScene.fontsHref; document.head.appendChild(link);
+        await new Promise(function(done){ link.onload = done; link.onerror = done; setTimeout(done, 8000); });
+        var scene = await fetchJson('/api/scenes/' + encodeURIComponent(sceneId));
+        var project = await fetchJson('/api/projects/' + encodeURIComponent(scene.project));
+        var width = Number(params.get('width')) || Number(project.width || 1920);
+        var height = Number(params.get('height')) || Number(project.height || 1080);
+        var scale = Number(params.get('scale')) || 1;
+        var canvas = document.getElementById('scene');
+        canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
+        canvas.style.width = canvas.width + 'px'; canvas.style.height = canvas.height + 'px';
+        var doc = window.CBScene.toScene(scene.editor_data || {background:'#ffffff', objects:[]}, scene.duration_seconds);
+        var prepared = await window.CBScene.prepareScene(doc);
+        // A character the engine cannot draw stops the export with the reason (as the MP4 page always has), never a video without it.
+        var missing = [];
+        prepared.notDrawn.forEach(function(reason, id){ missing.push(id + ': ' + reason); });
+        if(missing.length) throw new Error('Not drawn: ' + missing.join('; '));
+        var ctx = canvas.getContext('2d');
+        window.__CBS_SET_TIME__ = function(seconds){
+          return new Promise(function(resolve){
+            try{ window.CBScene.drawScene(ctx, prepared, Math.floor(Math.max(0, Number(seconds) || 0) * doc.fps + 1e-4), {width:width, height:height}, scale); }
+            catch(error){ fail(error && error.message ? error.message : String(error)); }
+            requestAnimationFrame(function(){ requestAnimationFrame(resolve); });
+          });
+        };
+        await window.__CBS_SET_TIME__(0);
+        window.__CBS_RENDER_READY__ = true;
+      }catch(error){ fail(error && error.message ? error.message : String(error)); }
+    }
+    boot();
+  })();
+  </script>
+</body>
+</html>

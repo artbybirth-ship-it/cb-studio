@@ -74,7 +74,7 @@ try:
     said = js("document.querySelector('[data-testid=native-editor]')?.dataset.note || ''")
     check("the dialog says the older edits were converted", said.startswith("Older edits on this character were converted") and "Sardar_01" in said, said)
     # Layer 1's keyframes as the timeline panel draws them.
-    keys = js("(()=>{const c=parseFloat(getComputedStyle(document.querySelector('.cb-symbol-timeline')).getPropertyValue('--cb-sym-cell'));return [...document.querySelectorAll('[data-symbol-row=\"1\"] .cb-symbol-span')].map(s=>Math.round(parseFloat(s.style.left)/c)).sort((a,b)=>a-b)})()")
+    keys = js("(()=>{const c=parseFloat(getComputedStyle(document.querySelector('.cb-frame-timeline')).getPropertyValue('--cb-cell'));return [...document.querySelectorAll('[data-pose-row=\"L1\"] .cb-keyframe-cell')].map(s=>Math.round(parseFloat(s.style.left)/c)).sort((a,b)=>a-b)})()")
     check("layer 1 has the moved keyframes (15 moved to 20)", keys == [0, 9, 20, 27, 69, 79, 85], str(keys))
     # In place, Undo is the scene's: the converted edits are the starting point, so opening the pose saves nothing yet.
     time.sleep(2)

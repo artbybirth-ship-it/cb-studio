@@ -19,7 +19,12 @@ async function resolve(assetUrl: string): Promise<PoseSource | null> {
   const where = assetUrl.match(/^(.*?\/)cb-isolated-symbols\/([^/]+)\//);
   if (!js || !script || !where) return null;
   const flaUrl = script.replace(/\.js$/i, ".fla");
-  const index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
+  // The timeline index is kept under the pose folder's name; some uploads keep it under the export file's own name instead
+  // ("Murali Character_HTML5 Canvas.js" → cb-fla-timeline/murali-character-html5-canvas/).
+  const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const fileBase = (() => { try { return decodeURIComponent(script.split("/").pop() || "").replace(/\.js$/i, ""); } catch { return ""; } })();
+  let index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
+  if (!index.ok && fileBase && slug(fileBase) !== where[2]) index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
   if (!index.ok) return null;
   const item = ((await index.json()) as { symbols?: Record<string, { name: string }> }).symbols?.[js]?.name;
   if (!item) return null;

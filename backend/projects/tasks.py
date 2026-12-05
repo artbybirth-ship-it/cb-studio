@@ -97,10 +97,10 @@ async def _goto_render_page(page, url: str):
 
 def _preflight_frontend_runtime():
     base_url = os.getenv("FRONTEND_RENDER_URL", "http://frontend:3000").rstrip("/")
-    checks = [
-        ("CreateJS runtime", f"{base_url}/vendor/createjs"),
-        ("Static render harness", f"{base_url}/render-harness.html"),
-    ]
+    harness = os.getenv("RENDER_HARNESS_PAGE", "scene-harness.html").lstrip("/")
+    checks = [("Static render harness", f"{base_url}/{harness}")]
+    # The older page draws characters with their Animate players (CreateJS); the scene engine is one script.
+    checks.append(("Scene engine", f"{base_url}/vendor/cb-scene.js") if harness == "scene-harness.html" else ("CreateJS runtime", f"{base_url}/vendor/createjs"))
     failures = []
     for label, url in checks:
         try:
@@ -136,7 +136,10 @@ async def _open_harness(context, scene, width: int, height: int, capture_scale: 
     # v27 intentionally bypasses the Next.js/React render route. The dedicated static
     # harness has no hydration/build delay and talks directly to the saved scene API +
     # original CreateJS player iframe.
-    url = f"{base_url}/render-harness.html?scene={scene.id}&width={width}&height={height}&scale={capture_scale:.6f}"
+    # The page filmed: the one scene engine (Stage C2, public/scene-harness.html). RENDER_HARNESS_PAGE=render-harness.html goes back
+    # to the older page (each layer as its own element, characters by their Animate player).
+    harness = os.getenv("RENDER_HARNESS_PAGE", "scene-harness.html").lstrip("/")
+    url = f"{base_url}/{harness}?scene={scene.id}&width={width}&height={height}&scale={capture_scale:.6f}"
     page = await context.new_page()
     # Errors only: four tabs repeating every CreateJS deprecation warning drowned the log.
     page.on("console", lambda message: print(f"[render-browser] {message.text}") if message.type == "error" else None)

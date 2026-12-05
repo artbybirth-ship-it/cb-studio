@@ -15,6 +15,7 @@ import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, type PartEdit } from "./render";
 import { hexOf, parseColour, sameFamily, toHsl, type ColourRule } from "./colour";
 import { resolvePoseSource, type PoseSource } from "./resolve";
+import { exportShapes, type ExportShapes } from "./pieces";
 
 export const BOX_W = 720, BOX_H = 960;
 /** A part of the character's box, as 0..1 of it. */
@@ -54,6 +55,25 @@ function fitOf(key: string, loaded: NativeLoaded, item: string) {
   const fit = { s, tx: (BOX_W - bw * s) / 2 - bx * s, ty: (BOX_H - bh * s) / 2 - by * s };
   fitCache.set(key, fit);
   return fit;
+}
+
+/** How each .fla's export names its drawn shapes (read once from the export's script beside it; null when it is not there or does not say). */
+const numberings = new Map<string, Promise<ExportShapes | null>>();
+function shapeNumbering(flaUrl: string): Promise<ExportShapes | null> {
+  let found = numberings.get(flaUrl);
+  if (!found) {
+    found = (async () => {
+      try {
+        const response = await fetch(flaUrl.replace(/\.fla(\?.*)?$/i, ".js"));
+        if (!response.ok) return null;
+        const js = await response.text();
+        const table = exportShapes(js);
+        return table.size ? table : null;
+      } catch { return null; }
+    })();
+    numberings.set(flaUrl, found);
+  }
+  return found;
 }
 
 export type NativeCharacterSource = { assetUrl?: string; loopMode?: string; nativePose?: Record<string, NativeEdits>; colorReplacements?: ColourRule[]; onlyParts?: string[] };
@@ -111,6 +131,13 @@ export type NativeCharacter = {
   /** Draws source time `seekMs` onto `canvas`, at `resolution` times the 720 × 960 box. With `view` (0..1 of the box: x, y, width, height), only that part
    *  is drawn: the canvas covers just it, `resolution` pixels per box pixel, so a zoomed-in character stays sharp at a cost set by the screen, not the zoom. */
   draw(canvas: HTMLCanvasElement, seekMs: number, resolution?: number, fit?: Fit | null, view?: NativeView | null): void;
+  /** The frame of the pose that source time `seekMs` shows (what draw draws): the same frame draws the same picture. -1 before loading. */
+  frameAt(seekMs: number): number;
+  /**
+   * Draws source time `seekMs` straight into `ctx` (the scene's own canvas, Stage C2): `boxToCanvas` takes the 720 × 960 box to the
+   * canvas's pixels. Nothing is cleared and nothing is measured: art past the box is drawn where it is, at the canvas's sharpness.
+   */
+  drawInto(ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix, seekMs: number, fit?: Fit | null): void;
   /**
    * Where the drawing's ink lies at source time `seekMs`, in box units (0..1 is the 720 × 960 box; art drawn past it, e.g. with the drawing
    * tools inside the character, goes below 0 or past 1). Looked for up to one box beyond each side; null when nothing is drawn.
@@ -120,6 +147,38 @@ export type NativeCharacter = {
   colourAt(x: number, y: number, scope: string): { picked: string; original: string; current: string } | null;
   palette(scope: string): ColourEntry[];
   relatives(hex: string, scope: string): { strokes: string[]; shadows: string[]; lights: string[] };
+  // ---- The rig's parts, as the Animate player answers them (cb-animate-bridge.js), for a pose with a named rig. All answer null when the
+  // pose has none (the player's guessed parts are used then), or before loading. Points and boxes are 0..1 of the 720 × 960 box; each
+  // looks at the frame and placement of the last draw.
+  /** The parts, back to front, with their labels ("Left Arm"). */
+  parts(): Array<{ key: string; label: string }> | null;
+  /** The player's stage size (the units part offsets are in); null before loading. */
+  stageSize(): { width: number; height: number } | null;
+  /** The part drawn top-most at (x, y), or at a point `tol` away (the part edits included); "" when none. */
+  partAt(x: number, y: number, tol?: number): string | null;
+  /** Whether part `key` has a pixel at (x, y) (other parts in front do not count). */
+  partHitTest(key: string, x: number, y: number): boolean | null;
+  /** Where part `key` is drawn unedited (a swapped symbol as swapped). */
+  partBounds(key: string): { x: number; y: number; width: number; height: number } | null;
+  /** Parts in drawing order, back to front (Distribute to Layers): `keys`, or every part shown now. Null when a key is not a top-level part. */
+  partsByStack(keys?: string[]): Array<{ key: string; label: string }> | null;
+  /** The parts shown now whose box touches the given one; with `container`, the pieces inside that part (else its drawn shapes). */
+  partsInRect(x0: number, y0: number, x1: number, y1: number, container?: string): string[] | null;
+  // ---- Inside parts (Stage C4b part 2b): named pieces ("head/hair") and drawn shapes by the export's names ("head/lips/shape_3").
+  /** Whether parts can be looked into here: a named rig whose export's shape names are known (prepareNesting reads them). */
+  canNest(): boolean;
+  /** Reads how the export names drawn shapes (once per file); true when parts can then be looked into. */
+  prepareNesting(): Promise<boolean>;
+  /** The piece of part `parentKey` at (x, y), else the drawn shape there (`add`: shapes only, toggled in `current`); { key: "" } when nothing; null when it cannot say. */
+  subPartAt(parentKey: string, x: number, y: number, current: string, add: boolean): { key: string; label?: string; bounds?: { x: number; y: number; width: number; height: number } } | null;
+  /** The label of any part key ("Head › Hair"); null when the drawing does not have it. */
+  partLabel(key: string): string | null;
+  /** Draws only parts `keys` (pieces inside parts too), as drawInto does: the entered part laid over its washed-out character. */
+  drawOnlyInto(ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix, seekMs: number, fit: Fit | null | undefined, keys: string[]): void;
+  /** The library symbol (by its Animate class, "Symbol2copy9") part `key` is drawn from. Null when `key` is not a top-level part. */
+  partSymbolName(key: string): string | null;
+  /** Distribute as Still: parts as vector SVG as drawn now, in the player's units (its stage, playerWidth × playerHeight). Null when a key is not a top-level part, or nothing is drawn. */
+  partsToSvg(keys: string[]): { svg: string; x: number; y: number; width: number; height: number; playerWidth: number; playerHeight: number; skipped: Record<string, number> } | null;
 };
 export type ColourEntry = { color: string; current: string; fills: number; strokes: number };
 
@@ -133,17 +192,51 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
   let last: { frame: number; fit: Fit } | null = null;
   /** extent() by frame and placement, until the part edits change. */
   const extents = new Map<string, { x0: number; y0: number; x1: number; y1: number } | null>();
+  /** partBounds() by frame, placement and part, until the part edits change. */
+  const partBoxes = new Map<string, { x: number; y: number; width: number; height: number } | null>();
+  /** The frame and placement the part questions look at: those of the last draw (else the first frame, as placed by its artwork). */
+  const placed = () => {
+    if (!state) return null;
+    const { source, renderer, loaded } = state;
+    return { source, renderer, frame: last ? last.frame : 0, fit: last ? last.fit : fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item) };
+  };
+  const rig = () => { const at = placed(); return at && at.renderer.rigParts(at.source.item).length ? at : null; };
+  /** The part at box pixel (px, py): a one-pixel drawing with the point in its middle (as the colour finder). */
+  const partNear = (px: number, py: number, only?: string) => {
+    const at = rig();
+    if (!at) return null;
+    const { s, tx, ty } = at.fit;
+    const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
+    ctx.setTransform(s, 0, 0, s, tx - px + 0.5, ty - py + 0.5);
+    at.renderer.setPartBase(new DOMMatrix().translate(-px + 0.5, -py + 0.5));
+    return at.renderer.partAt(ctx, at.source.item, at.frame, 0.5, 0.5, only);
+  };
+  const hiddenNow = (key: string) => partEditsNow?.[key]?.visible === false;
+  const boundsOf = (key: string): { x: number; y: number; width: number; height: number } | null => {
+    const at = rig();
+    if (!at) return null;
+    const { s, tx, ty } = at.fit, id = `${at.frame}|${s}|${tx}|${ty}|${key}`;
+    if (partBoxes.has(id)) return partBoxes.get(id)!;
+    // Half the box's size, with a quarter box of room on every side.
+    const Q = 0.5, M = 0.25, toScratch = new DOMMatrix().scale(Q).translate(M * BOX_W, M * BOX_H);
+    const b = at.renderer.partBox(at.source.item, at.frame, key, toScratch.multiply(new DOMMatrix([s, 0, 0, s, tx, ty])), toScratch,
+      Math.round(BOX_W * (1 + 2 * M) * Q), Math.round(BOX_H * (1 + 2 * M) * Q), Q);
+    const found = b ? { x: (b.x0 - M * BOX_W) / BOX_W, y: (b.y0 - M * BOX_H) / BOX_H, width: (b.x1 - b.x0) / BOX_W, height: (b.y1 - b.y0) / BOX_H } : null;
+    partBoxes.set(id, found);
+    return found;
+  };
+
   return {
     get ready() { return Boolean(state); },
     setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
-    setPartEdits(edits) { partEditsNow = edits; extents.clear(); state?.renderer.setPartEdits(edits); },
+    setPartEdits(edits) { partEditsNow = edits; extents.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
     setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); state?.renderer.setOnlyParts(keys); },
     covers(target) {
       if (!state) return false;
       if (hasNativePose(target)) return true;
       if (!drawsNatively(target)) return false;
-      const known = state.renderer.partKeys(state.source.item);
-      return partKeysUsed(target).every((key) => known.has(key));
+      const { renderer, source } = state;
+      return partKeysUsed(target).every((key) => renderer.target(source.item, key));
     },
     async load() {
       const source = object.assetUrl ? await resolvePoseSource(object.assetUrl) : null;
@@ -167,7 +260,30 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       for (const edit of edits) for (const [name, timeline] of Object.entries(edit.symbols)) if (loaded.doc.symbols.has(name)) renderer.overrides.set(name, timeline);
       fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
       state = { source, renderer, loaded };
+      // Edits on pieces inside parts are found by the export's shape names: read them before the first draw.
+      if (partKeysUsed(object as CoverageSource).some((key) => key.includes("/"))) renderer.setShapeNumbering(await shapeNumbering(source.flaUrl));
       return true;
+    },
+    frameAt(seekMs) {
+      if (!state) return -1;
+      const timeline = state.renderer.timelineOf(state.source.item);
+      if (!timeline) return -1;
+      const frames = Math.max(1, timeline.length);
+      const raw = Math.floor((seekMs / 1000) * state.source.fps + 1e-6);
+      return object.loopMode === "loop" ? raw % frames : Math.min(frames - 1, raw);
+    },
+    drawInto(ctx, boxToCanvas, seekMs, fitOverride) {
+      if (!state) return;
+      const { source, renderer, loaded } = state;
+      const frame = this.frameAt(seekMs);
+      if (frame < 0) return;
+      const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+      ctx.save();
+      ctx.setTransform(boxToCanvas.multiply(new DOMMatrix([fit.s, 0, 0, fit.s, fit.tx, fit.ty])));
+      renderer.setPartBase(boxToCanvas);
+      renderer.drawSymbol(ctx, source.item, frame);
+      ctx.restore();
+      last = { frame, fit };
     },
     draw(canvas, seekMs, resolution = 1, fitOverride, view) {
       if (!state) return;
@@ -226,6 +342,90 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
     },
     palette(scope) { return state ? paletteOf(state.renderer, state.source.item, scope) : []; },
     relatives(hexIn, scope) { return state ? relativesOf(state.renderer, state.source.item, hexIn, scope) : { strokes: [], shadows: [], lights: [] }; },
+    stageSize() { return state ? { ...state.renderer.stage } : null; },
+    parts() { const at = rig(); return at ? at.renderer.rigParts(at.source.item).map(({ key, label }) => ({ key, label })) : null; },
+    partAt(x, y, tol = 0) {
+      if (!rig()) return null;
+      for (const [dx, dy] of [[0, 0], [tol, 0], [-tol, 0], [0, tol], [0, -tol]]) {
+        const key = partNear((x + dx) * BOX_W, (y + dy) * BOX_H);
+        if (key) return key;
+        if (!tol) break;
+      }
+      return "";
+    },
+    partHitTest(key, x, y) {
+      if (!rig()) return null;
+      return Boolean(partNear(x * BOX_W, y * BOX_H, key));
+    },
+    partBounds: (key) => boundsOf(key),
+    partsByStack(keys) {
+      const at = rig();
+      if (!at) return null;
+      const list = at.renderer.rigParts(at.source.item);
+      if (keys?.length && keys.some((key) => !list.some((part) => part.key === key))) return null;
+      return list.filter((part) => (keys?.length ? keys.includes(part.key) : !hiddenNow(part.key)) && boundsOf(part.key)).map(({ key, label }) => ({ key, label }));
+    },
+    partsInRect(x0, y0, x1, y1, container) {
+      const at = rig();
+      if (!at) return null;
+      const touches = (key: string) => { const b = boundsOf(key); return Boolean(b && b.x <= x1 && b.x + b.width >= x0 && b.y <= y1 && b.y + b.height >= y0); };
+      if (container) {
+        const parent = at.renderer.target(at.source.item, container);
+        if (!parent?.item || parent.path == null) return null;
+        const pieces = at.renderer.childPieces(parent.item, parent.path).map((piece) => `${container}/${piece.id}`);
+        const keys = pieces.length ? pieces : at.renderer.shapesUnder(at.source.item, at.frame, container);
+        return keys.filter((key) => !hiddenNow(key) && touches(key));
+      }
+      return at.renderer.rigParts(at.source.item).filter((part) => !hiddenNow(part.key) && touches(part.key)).map((part) => part.key);
+    },
+    canNest() { return Boolean(rig() && state?.renderer.namesShapes); },
+    async prepareNesting() {
+      if (!state) return false;
+      if (state.renderer.namesShapes) return true;
+      const { renderer, source } = state;
+      const numbering = await shapeNumbering(source.flaUrl);
+      if (numbering && !renderer.namesShapes) { renderer.setShapeNumbering(numbering); extents.clear(); partBoxes.clear(); }
+      return Boolean(numbering);
+    },
+    subPartAt(parentKey, x, y, current, add) {
+      const at = rig();
+      if (!at || !at.renderer.namesShapes) return null;
+      const px = x * BOX_W, py = y * BOX_H, { s, tx, ty } = at.fit;
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
+      ctx.setTransform(s, 0, 0, s, tx - px + 0.5, ty - py + 0.5);
+      at.renderer.setPartBase(new DOMMatrix().translate(-px + 0.5, -py + 0.5));
+      const found = at.renderer.subPartAt(ctx, at.source.item, at.frame, 0.5, 0.5, parentKey, current || "", add);
+      if (!found?.key) return found;
+      return { ...found, bounds: boundsOf(found.key) ?? undefined };
+    },
+    partLabel(key) { const at = rig(); return at ? at.renderer.target(at.source.item, key)?.label ?? null : null; },
+    drawOnlyInto(ctx, boxToCanvas, seekMs, fitOverride, keys) {
+      if (!state) return;
+      const { source, renderer, loaded } = state;
+      const frame = this.frameAt(seekMs);
+      if (frame < 0) return;
+      const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+      ctx.save();
+      ctx.setTransform(boxToCanvas.multiply(new DOMMatrix([fit.s, 0, 0, fit.s, fit.tx, fit.ty])));
+      renderer.setPartBase(boxToCanvas);
+      renderer.drawOnly(ctx, source.item, frame, keys);
+      ctx.restore();
+    },
+    partSymbolName(key) {
+      const at = rig();
+      if (!at) return null;
+      const part = at.renderer.rigParts(at.source.item).find((entry) => entry.key === key);
+      return part ? at.renderer.classOfItem(part.item) : null;
+    },
+    partsToSvg(keys) {
+      const at = rig();
+      if (!at) return null;
+      if (!keys.length || keys.some((key) => !at.renderer.rigParts(at.source.item).some((part) => part.key === key))) return null;
+      const { s, tx, ty } = at.fit, W = at.renderer.stage.width, H = at.renderer.stage.height;
+      const toStage = new DOMMatrix().scale(W / BOX_W, H / BOX_H);
+      const found = at.renderer.partsSvg(at.source.item, at.frame, keys, toStage.multiply(new DOMMatrix([s, 0, 0, s, tx, ty])), toStage);
+      return found ? { ...found, playerWidth: W, playerHeight: H } : null;
+    },
   };
 }
 

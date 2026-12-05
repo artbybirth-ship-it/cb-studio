@@ -68,6 +68,10 @@ export type FlaDocument = {
   binData: Map<string, Uint8Array>;
   /** Not imported yet and used on the stage's own timeline (symbols carry their own). */
   warnings: string[];
+  /** The library symbols in the document's own order (DOMDocument's Include list): Animate names their export classes by it. */
+  libraryOrder?: string[];
+  /** Symbols given a class name of their own in Animate (Linkage: "Sardar_01"), by symbol. */
+  linkage?: Record<string, string>;
 };
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
@@ -328,7 +332,57 @@ function brushesOf(xml: string | undefined): Record<string, Brush> {
 
 const text = (bytes: Uint8Array | undefined) => (bytes ? new TextDecoder().decode(bytes) : "");
 
-/** Reads an .fla file. onProgress(0…1) is called as the library is read. */
+/**
+ * A document's library symbols, each read from its XML the first time it is asked for: a character's pose draws a few dozen of a
+ * library's hundreds, and reading them all took most of a .fla's load (Sardar.fla: ~540 of ~600 ms). Names, kinds and order are
+ * known at once (has, keys, size); get reads the one symbol; whatever walks the symbols themselves (values, entries, for…of, a copy)
+ * reads the rest first, so every use sees the same symbols as a library read whole.
+ */
+export class LibrarySymbols extends Map<string, LibrarySymbol> {
+  private unread = new Map<string, () => LibrarySymbol>();
+  /** A symbol to be read by `read` when it is first asked for. */
+  later(name: string, read: () => LibrarySymbol) { super.set(name, undefined as never); this.unread.set(name, read); }
+  get(name: string) {
+    const read = this.unread.get(name);
+    if (read) { this.unread.delete(name); super.set(name, read()); }
+    return super.get(name);
+  }
+  set(name: string, symbol: LibrarySymbol) { this.unread?.delete(name); return super.set(name, symbol); }
+  delete(name: string) { this.unread.delete(name); return super.delete(name); }
+  clear() { this.unread.clear(); super.clear(); }
+  /** How many symbols are not read yet. */
+  get unreadCount() { return this.unread.size; }
+  /** Reads symbols not read yet while `more()` says so (all of them when no `more`); true when none is left. */
+  readMore(more: () => boolean = () => true) {
+    for (const name of this.unread.keys()) { if (!more()) break; this.get(name); }
+    return this.unread.size === 0;
+  }
+  values() { this.readMore(); return super.values(); }
+  entries() { this.readMore(); return super.entries(); }
+  [Symbol.iterator]() { return this.entries(); }
+  forEach(each: (symbol: LibrarySymbol, name: string, map: Map<string, LibrarySymbol>) => void, self?: unknown) { this.readMore(); super.forEach(each, self); }
+}
+
+const XML_ENTITY: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+/** An attribute of a tag's text as the XML parser gives it (white space as spaces, entities replaced). */
+function attributeOf(tag: string, name: string): string | null {
+  const found = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`));
+  if (!found) return null;
+  return (found[1] ?? found[2]).replace(/[\t\n\r]/g, " ").replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g, (whole, code: string) =>
+    code[0] === "#" ? String.fromCodePoint(parseInt(code[1] === "x" ? code.slice(2) : code.slice(1), code[1] === "x" ? 16 : 10)) : XML_ENTITY[code] ?? whole);
+}
+/** A library file's first tag (its root element): its name and text, from the start of the file only; null when it can't be found. */
+function rootTagOf(bytes: Uint8Array): { name: string; tag: string } | null {
+  for (const length of [4096, bytes.length]) {
+    const head = new TextDecoder().decode(bytes.subarray(0, length)).replace(/<!--[\s\S]*?-->/g, "");
+    const found = head.match(/<([A-Za-z_][\w.:-]*)(?=[\s/>])[^>]*>/);
+    if (found) return { name: found[1].split(":").pop()!, tag: found[0] };
+    if (length >= bytes.length) break;
+  }
+  return null;
+}
+
+/** Reads an .fla file. onProgress(0…1) is called as it is read. Library symbols are read when first used (LibrarySymbols). */
 export async function readFla(file: Blob, name: string, onProgress?: (fraction: number) => void): Promise<FlaDocument> {
   const entries = await readZip(new Uint8Array(await file.arrayBuffer()));
   const documentXml = text(entries.get("DOMDocument.xml"));
@@ -336,18 +390,40 @@ export async function readFla(file: Blob, name: string, onProgress?: (fraction: 
   const parser = new DOMParser();
   const doc = parser.parseFromString(documentXml, "application/xml").documentElement;
   if (!doc || doc.localName !== "DOMDocument") throw new Error("The Animate document could not be read.");
-  const symbols = new Map<string, LibrarySymbol>();
+  const symbols = new LibrarySymbols();
   const libraryFiles = [...entries.keys()].filter((key) => key.startsWith("LIBRARY/") && key.endsWith(".xml"));
-  for (let index = 0; index < libraryFiles.length; index += 1) {
-    const root = parser.parseFromString(text(entries.get(libraryFiles[index])), "application/xml").documentElement;
-    if (root?.localName === "DOMSymbolItem") {
-      const symbolName = root.getAttribute("name") || libraryFiles[index].slice(8, -4);
+  const nameOfFile = new Map<string, string>(), linkage: Record<string, string> = {};
+  for (const file of libraryFiles) {
+    const bytes = entries.get(file)!;
+    const readRoot = () => parser.parseFromString(text(bytes), "application/xml").documentElement;
+    const symbolOf = (root: Element_, symbolName: string): LibrarySymbol => {
       const warnings = new Set<string>();
       const timeline = timelineOf(path_(root, "timeline", "DOMTimeline"), warnings);
-      symbols.set(symbolName, { name: symbolName, type: root.getAttribute("symbolType") || "movie clip", timeline, warnings: [...warnings] });
+      return { name: symbolName, type: root.getAttribute("symbolType") || "movie clip", timeline, warnings: [...warnings] };
+    };
+    const head = rootTagOf(bytes);
+    const named = head && attributeOf(head.tag, "name");
+    if (head && head.name !== "DOMSymbolItem") continue;
+    if (head && named !== "") {
+      // The name and kind from the first tag; the timeline when the symbol is first used.
+      const symbolName = named || file.slice(8, -4);
+      symbols.later(symbolName, () => symbolOf(readRoot(), symbolName));
+      nameOfFile.set(file.slice(8, -4), symbolName);
+      const linked = attributeOf(head.tag, "linkageClassName");
+      if (linked) linkage[symbolName] = linked;
+      continue;
     }
-    if (index % 20 === 19) { onProgress?.((index + 1) / libraryFiles.length); await new Promise((resolve) => setTimeout(resolve, 0)); }
+    // A first tag this can't read: the whole file, now (as before).
+    const root = readRoot();
+    if (root?.localName === "DOMSymbolItem") {
+      const symbolName = root.getAttribute("name") || file.slice(8, -4);
+      symbols.set(symbolName, symbolOf(root, symbolName));
+      nameOfFile.set(file.slice(8, -4), symbolName);
+      const linked = root.getAttribute("linkageClassName");
+      if (linked) linkage[symbolName] = linked;
+    }
   }
+  const libraryOrder = kids(child(doc, "symbols"), "Include").map((include) => (include.getAttribute("href") || "").replace(/\.xml$/i, "")).map((href) => nameOfFile.get(href) ?? href);
 
   const bitmaps = new Map<string, BitmapItem>();
   for (const item of kids(child(doc, "media"), "DOMBitmapItem")) {
@@ -367,6 +443,18 @@ export async function readFla(file: Blob, name: string, onProgress?: (fraction: 
   return {
     name: name.replace(/\.fla$/i, ""), width: num(doc.getAttribute("width"), 550), height: num(doc.getAttribute("height"), 400),
     fps: num(doc.getAttribute("frameRate"), 24), background: (doc.getAttribute("backgroundColor") || "#FFFFFF").toUpperCase(),
-    stage, symbols, brushes: brushesOf(text(entries.get("PaintBrushDefinitions.xml")) || undefined), bitmaps, binData, warnings: [...warnings],
+    stage, symbols, brushes: brushesOf(text(entries.get("PaintBrushDefinitions.xml")) || undefined), bitmaps, binData, warnings: [...warnings], libraryOrder, linkage,
   };
 }
+
+/**
+ * A stamp of the code that reads a .fla into a FlaDocument (this file and the zip reader). lib/native/loadDoc keeps read documents in
+ * the browser; one read by other code (an older version of these functions) is never used, it is read again.
+ */
+export const FLA_READER_STAMP = (() => {
+  const source = [kids, child, path_, num, displayName, xflNumber, matrixOf, parseEdges, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
+    fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, readZip].map(String).join("\n") + TOKEN.source;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < source.length; index += 1) hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
+  return `${hash.toString(36)}-${source.length.toString(36)}`;
+})();

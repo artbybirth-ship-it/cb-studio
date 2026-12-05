@@ -9,7 +9,9 @@ import { compileAnimationPlan } from "@/lib/animationCompiler";
 import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe } from "@/lib/keyframes";
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
-import { canShareLayer, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, rowKeyOf, rowMembersOf, timelineRows } from "@/lib/layerRows";
+import { fromScene, toScene } from "@/lib/scene/document";
+import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, insertFrames as insertOnLayer, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
+import { canShareLayer, mixesSound, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, rowKeyOf, rowMembersOf, timelineRows } from "@/lib/layerRows";
 import { groupForPart, isMultiPartKey, joinPartKeys, parentPartKey, partMembers, partTitle, togglePartKey } from "@/lib/partSelection";
 import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
@@ -20,11 +22,14 @@ import { EXTRA_BASE, addSymbolLayer, arrangeSymbolLayers, duplicateLayers, group
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
 import type { AnimationPlan, ArrowHead, BrushTip, OvalOptions, RectOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { showLibrariesHome } from "./AssetPanel";
-import StageCanvas, { type StageViewApi, type TransformPatch } from "./StageCanvas";
+import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
 import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFile } from "@/lib/projectFile";
-import SymbolTimeline, { type FlaSymbol } from "./SymbolTimeline";
+import type { FlaSymbol } from "./poseTimelineParts";
+import PoseTimeline from "./PoseTimeline";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
+import { useTimelineHead } from "./TimelineHead";
+import { multiFrameSkinAt, onionSkinAt } from "@/lib/scene/onion";
 import CharacterEditPanel from "./CharacterEditPanel";
 import NativePoseInPlace from "./NativePoseInPlace";
 import type { NativeColourFrame, NativeDrawTool } from "./NativePoseEditor";
@@ -42,6 +47,7 @@ import { makeDrawing, OVAL_DEFAULTS, ovalPaths, RECT_DEFAULTS, rectPaths, recent
 import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
 import RectanglePanel from "./RectanglePanel";
 import LibraryPanel, { SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
+import { REFERENCE_CHARACTER_TYPE, isProjectPose, useProjectCharacterPoses, useSceneCharacterLibrary } from "./useSceneCharacterLibrary";
 import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
 import type { ShapeBox } from "./PenOverlay";
 import { DEFAULT_ROUNDS, roundOf } from "@/lib/drawStroke";
@@ -196,6 +202,58 @@ const applyWholeGroupEdits = (data: EditorData, entries: Array<{ id: string; pat
   return handled;
 };
 
+// ---- Edit multiple frames (item 27c, Animate): a move of the selection on the current frame goes to every keyframe in the range.
+type FrameRange = { from: number; to: number };
+const inRange = (frame: number, range: FrameRange) => frame >= range.from && frame <= range.to;
+const startFrameOf = (item: EditorObject) => Math.round(Math.max(0, Number(item.startTime || 0)) * TIMELINE_FPS);
+/**
+ * Moves `item` to (x, y) (its own position at `time`) and every keyframe of its layer in `range` by as much: a keyframed character's
+ * keys in the range; else the objects that start the layer's other keyframes in the range (the ones being moved themselves aside).
+ */
+const moveAcrossFrames = (data: EditorData, item: EditorObject, x: number, y: number, time: number, range: FrameRange, moving: Map<string, unknown>) => {
+  const keys = sortKeyframes(item.keyframes || []);
+  if (item.type === "character" && keys.length) {
+    const current = resolveCharacterTransformAtTime(item, time);
+    const dx = x - current.x, dy = y - current.y;
+    const reached = keys.filter((key) => inRange(Math.round(key.time * TIMELINE_FPS), range));
+    if (!reached.length) { moveKeyframedPosition(item, time, x, y); return; }
+    const ids = new Set(reached.map((key) => key.id));
+    item.keyframes = keys.map((key) => (ids.has(key.id) ? { ...key, x: key.x + dx, y: key.y + dy } : key));
+    return;
+  }
+  const dx = x - Number(item.x || 0), dy = y - Number(item.y || 0);
+  item.x = x; item.y = y;
+  const layer = layerKeyOf(item), own = startFrameOf(item);
+  for (const other of data.objects) {
+    if (other === item || moving.has(other.id) || other.locked || layerKeyOf(other) !== layer) continue;
+    const start = startFrameOf(other);
+    if (start === own || !inRange(start, range)) continue;
+    const otherKeys = sortKeyframes(other.keyframes || []);
+    if (other.type === "character" && otherKeys.length) {
+      other.keyframes = otherKeys.map((key) => (inRange(Math.round(key.time * TIMELINE_FPS), range) ? { ...key, x: key.x + dx, y: key.y + dy } : key));
+    } else { other.x = Number(other.x || 0) + dx; other.y = Number(other.y || 0) + dy; }
+  }
+};
+/** Each ⌘G group's motion keyframes as they are (before a move). */
+const snapshotGroupMotions = (objects: EditorObject[]) => {
+  const motions = new Map<string, Array<{ id: string; x: number; y: number }>>();
+  for (const item of objects) if (item.group && item.groupMotion && !motions.has(item.group)) motions.set(item.group, (item.groupMotion.keyframes || []).map((key) => ({ id: key.id, x: key.x, y: key.y })));
+  return motions;
+};
+/** A group whose keyframe the move changed: its other keyframes in the range move as much. */
+const spreadGroupMoves = (objects: EditorObject[], before: Map<string, Array<{ id: string; x: number; y: number }>>, range: FrameRange) => {
+  for (const [group, old] of before) {
+    const motion = groupMotionIn(objects, group);
+    if (!motion?.keyframes?.length) continue;
+    const changed = motion.keyframes.find((key) => { const was = old.find((item) => item.id === key.id); return was && (was.x !== key.x || was.y !== key.y); });
+    if (!changed) continue;
+    const was = old.find((item) => item.id === changed.id)!;
+    const dx = changed.x - was.x, dy = changed.y - was.y;
+    const keyframes = motion.keyframes.map((key) => (key.id !== changed.id && inRange(Math.round(key.time * TIMELINE_FPS), range) ? { ...key, x: key.x + dx, y: key.y + dy } : key));
+    writeGroupMotion(objects, group, { ...motion, keyframes });
+  }
+};
+
 /** A keyframe made by the user. It holds (no tween) unless it splits an existing tween, which
  *  then continues on both sides. The layer's very first keyframe also fixes its first frame,
  *  so the frames before it keep their original position. */
@@ -283,6 +341,7 @@ const readLayerClipboard = (): LayerClipboard | null => {
 };
 
 const CHARACTER_LAYER_NOTICE = "A character's layer holds just its character — drop these frames on an empty layer or between layers.";
+const AUDIO_LAYER_NOTICE = "The Audio layer holds only sound — drawings, objects and characters go on other layers.";
 const GROUP_DROP_NOTICE = "A group's layers stay in the group — drop it between layers, or double-click it to work inside.";
 /** Text, images and shapes (drawn ones too) can share a layer; characters, backgrounds and sound each have their own. */
 const sharesLayers = (item: EditorObject) => item.type === "text" || item.type === "prop" || item.type === "drawing";
@@ -426,6 +485,7 @@ const MAX_CANVAS_ZOOM = 200;
 const clampCanvasZoom = (value: number) => Math.max(MIN_CANVAS_ZOOM, Math.min(MAX_CANVAS_ZOOM, value));
 
 
+const EMPTY_FOLDERS: string[] = [];
 export default function EditorShell({ projectId }: { projectId: string }) {
   const router = useRouter();
   const { project, scene, selectedObjectId, selectedObjectIds, isPlaying, setProject, setScene, selectObject, setSelection, setPlaying, refreshScene } = useEditorStore();
@@ -525,9 +585,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [boxPalette, setBoxPalette] = useState<{ key: string; entries: { color: string; current: string; fills: number; strokes: number }[] } | null>(null);
   const [boxPicking, setBoxPicking] = useState(false);
   const [boxPicker, setBoxPicker] = useState<"fill" | "stroke" | null>(null);
-  const frameAccessRef = useRef<((objectId: string) => HTMLIFrameElement | undefined) | null>(null);
+  const frameAccessRef = useRef<((objectId: string, peek?: boolean) => HTMLIFrameElement | undefined) | null>(null);
+  /** Where the scene engine places a character's pose in its box (the player's placement, also when no player is loaded). */
+  const engineFitRef = useRef<((objectId: string) => import("@/lib/native/character").Fit | null) | null>(null);
   /** What the colour tools read colours from: the player's frame, or for a character drawn natively a stand-in answering the same questions. */
   const colourFrameAccessRef = useRef<((objectId: string) => HTMLIFrameElement | undefined) | null>(null);
+  const partsAccessRef = useRef<((objectId: string) => CharacterPartsAccess | null) | null>(null);
   // Inside a pose open in the native editor (in place), the colour tools ask the editor's own stage.
   const nativeColourRef = useRef<{ objectId: string; frame: NativeColourFrame } | null>(null);
   const colourFrameOf = (objectId: string) => (nativeColourRef.current?.objectId === objectId ? nativeColourRef.current.frame as unknown as HTMLIFrameElement : null)
@@ -759,10 +822,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setPlayhead((current) => Math.min(current, next));
   }, [draft, clipDragEndTick, duration]);
 
-  // Playback stops and holds on the last frame; pressing Play there starts again from frame 0.
+  // The timeline head's switches (loop playback, onion skin, edit multiple frames), kept in the browser.
+  const [timelineHead, changeTimelineHead] = useTimelineHead();
+  // Playback stops and holds on the last frame (pressing Play there starts again from frame 0); with Loop on it goes on from frame 0.
+  const loopPlayback = timelineHead.loop;
   useEffect(() => {
-    if (isPlaying && atLastFrame) setPlaying(false);
-  }, [isPlaying, atLastFrame, setPlaying]);
+    if (!isPlaying || !atLastFrame) return;
+    if (loopPlayback && lastFrameTime > 0) setPlayhead(0); else setPlaying(false);
+  }, [isPlaying, atLastFrame, setPlaying, loopPlayback, lastFrameTime]);
   useEffect(() => {
     // The former scene "Loop playback" toggle no longer exists; drop its stored setting.
     try { window.localStorage.removeItem("cb-loop-playback"); } catch { /* storage unavailable */ }
@@ -1890,6 +1957,30 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Frames selected because something was picked on the canvas (not on the timeline): Delete then
   // removes the object, and F5 / F6 / F7 work at the playhead, as in Animate.
   const frameSelectionFromCanvasRef = useRef(false);
+  // Onion skin (item 27b): the keyframes around the playhead on every unlocked layer ("All Frames") or on the selected layers
+  // ("Selected frames"), as the Keyframe skin settings set them. Edit multiple frames (item 27c, Animate) instead shows every keyframe
+  // of the timeline ("All Frames") or of the frames selected on it ("Selected frames") at full strength, and a move of the selection
+  // goes to all of them (multiEditRef, moveInto). Neither while playing (the stage draws only the frame then).
+  const draftObjects = draft?.objects;
+  // "Selected frames": the frames selected on the timeline itself (a pick on the canvas selects its layer's frames too, which is not a range).
+  const multiFrames = frameSelection && !frameSelectionFromCanvasRef.current ? frameSelection : null;
+  const multiRange = timelineHead.multi && !isPlaying
+    ? (timelineHead.multiFrames === "selected"
+      ? (multiFrames ? { from: Math.min(multiFrames.from, multiFrames.to), to: Math.max(multiFrames.from, multiFrames.to) } : null)
+      : { from: -Infinity, to: Infinity })
+    : null;
+  const multiEditRef = useRef(multiRange);
+  multiEditRef.current = multiRange;
+  const multiFrom = multiRange?.from, multiTo = multiRange?.to;
+  const onionSkin = useMemo(() => {
+    if (isPlaying) return null;
+    if (multiFrom != null && multiTo != null) return multiFrameSkinAt(draftObjects || [], { playhead, from: multiFrom, to: multiTo, enteredGroup: enteredObjectGroup });
+    if (!timelineHead.onion) return null;
+    return onionSkinAt(draftObjects || [], {
+      playhead, range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity, outline: timelineHead.onionOutline,
+      enteredGroup: enteredObjectGroup, selectedIds: timelineHead.onionFrames === "selected" ? selectedObjectIds : null,
+    });
+  }, [timelineHead, isPlaying, draftObjects, playhead, enteredObjectGroup, selectedObjectIds, multiFrom, multiTo]);
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
 
@@ -2954,25 +3045,60 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     library.folders = (library.folders || []).filter((f) => f !== path).map(up);
     for (const def of library.symbols) if (def.folder) { if (def.folder === path) { if (parent) def.folder = parent; else delete def.folder; } else def.folder = up(def.folder); }
   });
-  /** The scene's Library as the panel shows it (components/LibraryPanel LibraryModel). */
-  const sceneLibraryModel = (data: EditorData): LibraryModel => ({
-    kind: "scene",
-    entries: (data.library?.symbols || []).map((def) => ({ id: def.id, name: def.name, folder: def.folder, locked: def.locked })),
-    folders: data.library?.folders || [],
-    usesOf: () => usesOf(draftRef.current || data),
-    preview: (id) => { const def = data.library?.symbols.find((item) => item.id === id); return def?.children.length ? <SymbolPreview children={def.children} size={33} /> : null; },
-    dragType: "application/x-cb-symbol",
-    onNewSymbol: () => startNewSymbol(),
-    onEdit: editSymbol,
-    onRename: renameSymbol,
-    onDuplicate: duplicateSymbols,
-    onDelete: deleteSymbols,
-    onLock: lockSymbols,
-    onNewFolder: newLibraryFolder,
-    onMoveToFolder: moveSymbolsToFolder,
-    onRenameFolder: renameLibraryFolder,
-    onDeleteFolder: deleteLibraryFolder,
-  });
+  /** The scene's Library as the panel shows it (components/LibraryPanel LibraryModel): its own symbols, and (Stage C4c) a folder per
+   *  character on the scene with the poses it uses, as Animate lists symbols placed from another document's library. Those are read-only
+   *  here: they are edited inside the pose (double-click the character). */
+  const sceneLibraryModel = (data: EditorData): LibraryModel => {
+    const poses = projectCharacterPoses;
+    const poseOf = (id: string) => poses.poses.find((pose) => pose.id === id);
+    const own = (ids: string[]) => ids.filter((id) => !isProjectPose(id));
+    const readOnly = () => showNotice("A character's poses are read-only in the Library: double-click the character to open its pose and edit it there.");
+    /** Runs `run` with the project's own items; a character's pose among them only gets the notice. */
+    const ownOnly = (ids: string[], run: (ids: string[]) => void) => { if (ids.some(isProjectPose)) readOnly(); const rest = own(ids); if (rest.length) run(rest); };
+    return {
+      kind: "scene",
+      entries: [
+        ...(data.library?.symbols || []).map((def) => ({ id: def.id, name: def.name, folder: def.folder, locked: def.locked })),
+        ...poses.poses.map((pose) => ({ id: pose.id, name: pose.name, folder: pose.folder, readOnly: true })),
+      ],
+      folders: [...(data.library?.folders || []), ...poses.folders],
+      isReadOnlyFolder: poses.isFolder,
+      usesOf: () => {
+        const uses = usesOf(draftRef.current || data);
+        for (const pose of poses.poses) uses.set(pose.id, pose.objectIds.length);
+        return uses;
+      },
+      preview: (id) => {
+        if (isProjectPose(id)) return poses.preview(id);
+        const def = data.library?.symbols.find((item) => item.id === id);
+        return def?.children.length ? <SymbolPreview children={def.children} size={33} /> : null;
+      },
+      dragType: "application/x-cb-symbol",
+      dragTypeOf: (id) => (isProjectPose(id) ? REFERENCE_CHARACTER_TYPE : "application/x-cb-symbol"),
+      dragData: (id) => { const pose = poseOf(id); return pose ? JSON.stringify({ characterId: pose.characterId, actionId: pose.actionId }) : id; },
+      rowTitle: (id) => { const pose = poseOf(id); return pose ? `${pose.name} · ${pose.objectIds.length} on the scene — drag onto the canvas to place this pose; double-click to open it` : null; },
+      onNewSymbol: () => startNewSymbol(),
+      onEdit: (id) => {
+        const pose = poseOf(id);
+        if (!pose) { editSymbol(id); return; }
+        const objectId = pose.objectIds[0];
+        selectObject(objectId);
+        void enterSymbol(objectId);
+      },
+      onRename: (id, name) => (isProjectPose(id) ? readOnly() : renameSymbol(id, name)),
+      onDuplicate: (ids) => ownOnly(ids, duplicateSymbols),
+      onDelete: (ids) => ownOnly(ids, deleteSymbols),
+      onLock: (ids, locked) => ownOnly(ids, (rest) => lockSymbols(rest, locked)),
+      onNewFolder: (parent, moveIds) => {
+        if (parent && poses.isFolder(parent)) { readOnly(); return; }
+        if (moveIds?.some(isProjectPose)) readOnly();
+        newLibraryFolder(parent, moveIds ? own(moveIds) : undefined);
+      },
+      onMoveToFolder: (ids, folder) => { if (folder && poses.isFolder(folder)) { readOnly(); return; } ownOnly(ids, (rest) => moveSymbolsToFolder(rest, folder)); },
+      onRenameFolder: (path, name) => (poses.isFolder(path) ? readOnly() : renameLibraryFolder(path, name)),
+      onDeleteFolder: (path) => (poses.isFolder(path) ? readOnly() : deleteLibraryFolder(path)),
+    };
+  };
   const libraryActionsRef = useRef({ toggle: () => setLibraryOpen((open) => !open), convert: startConvert });
   libraryActionsRef.current = { toggle: () => setLibraryOpen((open) => !open), convert: startConvert };
   /** Rectangle panel: the corners set the next rectangle and reshape every selected Rectangle-tool rectangle (one undo step). */
@@ -3146,15 +3272,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   /** Moves given where the objects are drawn: a whole ⌘G group's move goes into its motion; any
    *  other object is moved itself (a keyframed character at its keyframe). */
   const moveInto = (data: EditorData, moves: Array<{ id: string; x: number; y: number }>) => {
+    const multi = multiEditRef.current;
+    const motionsBefore = multi ? snapshotGroupMotions(data.objects) : null;
     const handled = applyWholeGroupEdits(data, moves.map(({ id, x, y }) => ({ id, patch: { x, y } })), playhead, enteredObjectGroupRef.current);
     const byId = new Map(moves.map((entry) => [entry.id, entry]));
     for (const item of data.objects) {
       const target = byId.get(item.id);
       if (!target || handled.has(item.id)) continue;
       const own = toOwnPatch(item, { x: target.x, y: target.y }, playhead);
+      if (multi) { moveAcrossFrames(data, item, own.x!, own.y!, playhead, multi, byId); continue; }
       if (item.type === "character" && (item.keyframes || []).length > 0) moveKeyframedPosition(item, playhead, own.x!, own.y!);
       else { item.x = own.x!; item.y = own.y!; }
     }
+    if (multi && motionsBefore) spreadGroupMoves(data.objects, motionsBefore, multi);
   };
   const moveObject = useCallback((id: string, x: number, y: number) => {
     mutate((data) => moveInto(data, [{ id, x, y }]));
@@ -3334,7 +3464,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     // One part: remember its library symbol, so it can replace a part of another character.
     let symbol = "";
     if (keys.length === 1) {
-      try { symbol = (frameAccessRef.current?.(object.id)?.contentWindow as (Window & { cbPartSymbolName?: (key: string) => string }) | null | undefined)?.cbPartSymbolName?.(keys[0]) || ""; } catch { symbol = ""; }
+      try { symbol = partsAccessRef.current?.(object.id)?.cbPartSymbolName?.(keys[0]) || ""; } catch { symbol = ""; }
     }
     writeLayerClipboard({ objects: [layer], centre: { x: point.x, y: point.y }, parts: { keys, assetUrl: object.assetUrl, characterName: object.name, symbol } });
     showNotice(`Copied ${keys.length === 1 ? partTitle(keys[0]) : `${keys.length} parts`} — ⌘V pastes them as a layer, or onto a selected part of a character to replace it.`);
@@ -3458,7 +3588,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const selection = activeCharacterPart && !partReplacementBrowserOpen ? partMembers(activeCharacterPart) : [];
     const all = selection.length === 0;
     type StackPart = { key: string; label: string };
-    const player = frameAccessRef.current?.(object.id)?.contentWindow as (Window & { cbPartsByStack?: (keys?: string[]) => StackPart[] }) | null | undefined;
+    const player = partsAccessRef.current?.(object.id);
     let parts: StackPart[] = [];
     try { parts = player?.cbPartsByStack?.(all ? undefined : selection) || []; } catch { parts = []; }
     if (!parts.length) { showNotice("No body parts were found in this character to distribute."); return; }
@@ -3485,12 +3615,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     changeSelection(layers.map((layer) => layer.id));
     showNotice(`Distributed ${layers.length} part${layers.length === 1 ? "" : "s"} to ${mode === "still" ? "vector picture " : ""}layers.`);
   };
-  /** Distribute as Still: each part as a vector picture layer (SVG from the player, cbPartsToSvg),
+  /** Distribute as Still: each part as a vector picture layer (SVG from the native drawing or the player, cbPartsToSvg),
    *  placed exactly where the part is drawn now — same size, turn, stretch and flip as the character. */
   async function stillPartLayers(object: EditorObject, parts: Array<{ key: string; label: string }>, stamp: number): Promise<EditorObject[]> {
     if (!project) return [];
-    type Svg = { svg: string; x: number; y: number; width: number; height: number; playerWidth: number; playerHeight: number; skipped: Record<string, number> } | { error: string } | null;
-    const player = frameAccessRef.current?.(object.id)?.contentWindow as (Window & { cbPartsToSvg?: (keys: string[]) => Svg }) | null | undefined;
+    const player = partsAccessRef.current?.(object.id);
     if (!player?.cbPartsToSvg) { showNotice("This character's player isn't ready — try again in a moment.", "error"); return []; }
     const t = resolveCharacterTransformAtTime(object, playhead);
     const stretchX = Number(object.stretchX ?? 1);
@@ -3539,6 +3668,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     ]));
     if (keys.some(isGroupRow)) { showNotice("A group can't be merged — double-click it to go inside and merge its layers there."); return; }
     if (keys.length < 2) { showNotice("Select two or more layers to merge (Shift+click them on the canvas, or drag across their frames)."); return; }
+    if (mixesSound(draft.objects.filter((item) => keys.includes(layerKeyOf(item))))) { showNotice(AUDIO_LAYER_NOTICE); return; }
     if (!canShareLayer(draft.objects.filter((item) => keys.includes(layerKeyOf(item))))) {
       showNotice("A character's layer holds just its character — merge layers of text, images and shapes, or body-part layers of one character.");
       return;
@@ -4024,7 +4154,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (!destination.length || target.id === sourceId) return;
       if (destination.some((item) => item.locked)) { showNotice("That layer is locked."); return; }
       if (!(destination.length === 1 && destination[0].type === "empty")) {
-        if (!canShareLayer([source, ...destination])) { showNotice(CHARACTER_LAYER_NOTICE); return; }
+        if (!canShareLayer([source, ...destination])) { showNotice(mixesSound([source, ...destination]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
         joinKey = target.id;
       }
     }
@@ -4096,7 +4226,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const intoEmpty = destination.length === 1 && destination[0].type === "empty";
       // A group moves only as a whole, between layers (its objects keep their own layers).
       if (isGroupRow(key) && !intoEmpty) { showNotice(GROUP_DROP_NOTICE); return; }
-      if (!intoEmpty && !canShareLayer([...destination, ...members])) { showNotice(CHARACTER_LAYER_NOTICE); return; }
+      if (!intoEmpty && !canShareLayer([...destination, ...members])) { showNotice(mixesSound([...destination, ...members]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
     }
     const firstFrame = Math.min(...members.map((item) => Math.round(Math.max(0, Number(item.startTime || 0)) * fps)));
     const moveBy = Math.max(-firstFrame, shift) / fps;
@@ -4207,6 +4337,23 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [nativeDecidedKey, setNativeDecidedKey] = useState<string | null>(null);
   const [nativeStageHost, setNativeStageHost] = useState<HTMLDivElement | null>(null);
   const [nativeTimelineHost, setNativeTimelineHost] = useState<HTMLDivElement | null>(null);
+  // Stage C4d-3: the open pose is painted by the scene engine, in the character's place in the scene's stack (one canvas), through the
+  // painter its editor registers; the editor asks the engine to draw again when the pose changes.
+  const [posePainter, setPosePainter] = useState<PosePainter | null>(null);
+  const engineRedrawRef = useRef<(() => void) | null>(null);
+  type PoseEnginePaint = { register: (paint: PosePainter["paint"] | null) => void; redraw: () => void };
+  const poseEnginePaints = useRef(new Map<string, PoseEnginePaint>());
+  const enginePaintFor = (objectId: string): PoseEnginePaint => {
+    let found = poseEnginePaints.current.get(objectId);
+    if (!found) {
+      found = {
+        register: (paint) => setPosePainter((now) => (paint ? { objectId, paint } : now?.objectId === objectId ? null : now)),
+        redraw: () => engineRedrawRef.current?.(),
+      };
+      poseEnginePaints.current.set(objectId, found);
+    }
+    return found;
+  };
   const nativeKey = symbolView ? `${symbolView.objectId}|${symbolView.base}|${symbolView.levels[0]?.js}` : "";
   useEffect(() => {
     const view = symbolView;
@@ -4232,7 +4379,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [nativeKey]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Every change made in the native editor is kept on the placed character at once (one scene undo step each). */
   const saveNativePose = useCallback((target: NativeInPlace, edits: import("@/lib/native/store").NativeEdits | null) => {
-    const fit = playerFitOf(frameAccessRef.current?.(target.objectId));
+    // A player already loaded answers; else the engine's placement (the same box, lib/native/exportFit). Asking never loads one (C4d-1).
+    const fit = playerFitOf(frameAccessRef.current?.(target.objectId, true)) ?? engineFitRef.current?.(target.objectId) ?? null;
     mutate((data) => {
       const placed = data.objects.find((item) => item.id === target.objectId);
       if (!placed) return;
@@ -4307,24 +4455,31 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       } catch { /* the character's files are not there any more: the scene opens as it is */ }
     })();
   }, [characterLibraryActions, draft, loadSymbol, symbolViewKey]);
-  // Play runs just the open symbol, looping, at its own frame rate.
+  // Play runs just the open symbol at its own frame rate: with the head's Loop on it goes on from frame 1 after the last frame,
+  // otherwise it stops and holds on the last frame (Play there starts again from frame 1), as on the scene.
   const symbolViewRef = useRef(symbolView);
   symbolViewRef.current = symbolView;
   const symbolPlaying = Boolean(symbolView?.playing);
+  const symbolLoopRef = useRef(loopPlayback);
+  symbolLoopRef.current = loopPlayback;
   useEffect(() => {
     if (!symbolPlaying) return;
     const start = performance.now();
     const level = symbolView!.levels[symbolView!.levels.length - 1];
-    const from = level.frame;
+    const frames = Math.max(1, level.data.frames);
+    const from = !symbolLoopRef.current && level.frame >= frames - 1 ? 0 : level.frame;
     let raf = 0;
     const tick = (now: number) => {
-      const frame = (from + Math.floor(((now - start) / 1000) * level.data.fps)) % Math.max(1, level.data.frames);
+      const ahead = from + Math.floor(((now - start) / 1000) * level.data.fps);
+      const end = !symbolLoopRef.current && ahead >= frames - 1;
+      const frame = end ? frames - 1 : ahead % frames;
       setSymbolView((state) => {
         if (!state?.playing) return state;
         const last = state.levels[state.levels.length - 1];
+        if (end) return { ...state, playing: false, levels: [...state.levels.slice(0, -1), { ...last, frame }] };
         return last.frame === frame ? state : { ...state, levels: [...state.levels.slice(0, -1), { ...last, frame }] };
       });
-      raf = requestAnimationFrame(tick);
+      if (!end) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
@@ -4450,7 +4605,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const keysLayers = symbolView ? symbolView.levels[symbolView.levels.length - 1].data.layers : null;
   const keysObjectId = symbolView?.objectId;
   useEffect(() => {
-    if (!keysObjectId || !keysLevelJs || !keysLayers) { setKeysEditable(null); return; }
+    // Asked of the player, for the older pose view only: once the check has found no native pose. A native pose (or one not yet checked)
+    // answers its keys itself and loads no player (C4d-1).
+    if (!keysObjectId || !keysLevelJs || !keysLayers || nativeInPlace || nativeDecidedKey !== nativeKey) { setKeysEditable(null); return; }
     const frame = frameAccessRef.current?.(keysObjectId);
     const post = () => frame?.contentWindow?.postMessage({
       source: "characterbazaarstudio-editor", type: "SYMBOL_KEYS_QUERY", js: keysLevelJs, token: keysLevelJs,
@@ -4466,7 +4623,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     post();
     const retry = window.setTimeout(post, 600);
     return () => { window.removeEventListener("message", onMessage); window.clearTimeout(retry); };
-  }, [keysObjectId, keysLevelJs, keysLayers]);
+  }, [keysObjectId, keysLevelJs, keysLayers, nativeInPlace, nativeDecidedKey, nativeKey]);
   // Values edited on one keyframe inside the character (X, Y, scale, rotation, opacity): saved on this placed character.
   const setSymbolValue = useCallback((layerIndex: number, frame: number, patch: Partial<Record<SymbolValueKey, number>> | null, part?: string) => {
     if (!symbolView) return;
@@ -4933,6 +5090,37 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Left (or not open yet): the next opening waits for the editor to draw again.
   useEffect(() => { if (!nativePoseOpen) setNativeDrawnKey(null); }, [nativePoseOpen]);
   nativePoseOpenRef.current = nativePoseOpen;
+  // ---- Library (⌘L) documents, Animate's document menu: this project's symbols, or the own library of a character on the scene.
+  // It follows the selection (a character picked on the canvas shows its library); a choice in the menu holds until the selection changes.
+  const libraryCharacterId = (object: EditorObject | null | undefined) => (object?.type === "character" && object.characterId?.startsWith("html5:") ? object.characterId.slice(6) : null);
+  const libraryDocuments = useMemo(() => {
+    const seen = new Map<string, { id: string; label: string; objectId: string }>();
+    for (const object of draft?.objects || []) {
+      const id = libraryCharacterId(object);
+      if (!id || seen.has(id)) continue;
+      seen.set(id, { id: `character:${id}`, label: findCharacter(id)?.name || object.name || "Character", objectId: object.id });
+    }
+    return [{ id: "project", label: "This project", objectId: "" }, ...seen.values()];
+  }, [draft?.objects, findCharacter]); // eslint-disable-line react-hooks/exhaustive-deps
+  const autoLibraryDoc = libraryCharacterId(selected) ? `character:${libraryCharacterId(selected)}` : "project";
+  const [libraryDocChoice, setLibraryDocChoice] = useState<{ doc: string; selection: string | null } | null>(null);
+  const libraryDocId = (() => {
+    const chosen = libraryDocChoice && libraryDocChoice.selection === (selectedObjectId ?? null) ? libraryDocChoice.doc : autoLibraryDoc;
+    return libraryDocuments.some((doc) => doc.id === chosen) ? chosen : "project";
+  })();
+  const libraryCharacterObject = (() => {
+    if (!libraryDocId.startsWith("character:")) return null;
+    const id = libraryDocId.slice("character:".length);
+    if (libraryCharacterId(selected) === id) return selected;
+    const first = libraryDocuments.find((doc) => doc.id === libraryDocId)?.objectId;
+    return draft?.objects.find((object) => object.id === first) || null;
+  })();
+  // Stage C4c: "This project" lists each character on the scene as a folder of the poses the scene uses.
+  const projectCharacterPoses = useProjectCharacterPoses(libraryOpen && !nativePoseOpen && libraryDocId === "project" ? draft?.objects || null : null,
+    findCharacter, draft?.library?.folders || EMPTY_FOLDERS);
+  const sceneCharacterLibrary = useSceneCharacterLibrary(libraryOpen && !nativePoseOpen ? libraryCharacterObject : null,
+    libraryCharacterObject ? findCharacter(libraryDocId.slice("character:".length)) || null : null,
+    { onOpen: (objectId) => { selectObject(objectId); void enterSymbol(objectId); }, onNotice: (text) => showNotice(text) });
   /** A drawing tool (or Open Select) with a character open in place: it works inside the character (NativePoseEditor). */
   const nativeDrawTool: NativeDrawTool | null = nativePoseOpen && (activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "circle" || activeTool === "rect" || activeTool === "direct") ? {
     mode: activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : activeTool === "circle" ? "circle" : activeTool === "rect" ? "rect" : "direct",
@@ -6776,7 +6964,76 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (motionAction) list.filter(isGroupRow).forEach((key) => groupFrameAction(groupOfRow(key), action, from, to));
     const rest = motionAction ? list.filter((key) => !isGroupRow(key)) : list;
     if (!rest.length) return;
-    const ids = rest.flatMap((key) => { const members = rowMembers(key).map((item) => item.id); return members.length ? members : [key]; });
+    // Stage C3c / C4a: frames are inserted and removed on whole layers, and keyframes / blank keyframes / clearing them, as Animate does
+    // (lib/scene/edit; on a character's frames its keyframes are its motion keys). Tweens stay the code below (frameAction).
+    const objectsNow = draft?.objects || [];
+    const membersOf = (key: string) => { const members = rowMembers(key); if (members.length) return members; const one = objectsNow.find((item) => item.id === key); return one ? [one] : []; };
+    const onLayers = action === "insert-frame" || action === "remove-frames" || action === "keyframe" || action === "blank" || action === "clear-keyframe";
+    const layerKeys = new Set<string>(), leftover: string[] = [];
+    if (onLayers && draft) {
+      const scene = toScene(draft, duration);
+      for (const key of rest) {
+        const members = membersOf(key);
+        const keys = [...new Set(members.map(layerKeyOf))];
+        const layers = keys.map((layerKey) => layerOf(scene, layerKey));
+        if (members.length && layers.every(Boolean)) keys.forEach((layerKey) => layerKeys.add(layerKey));
+        else leftover.push(key);
+      }
+    } else leftover.push(...rest);
+    if (layerKeys.size) {
+      const fps = TIMELINE_FPS;
+      const stamp = Date.now().toString(36);
+      const copies = new Map<string, string>();
+      // The dry run makes the ids; the edit itself (and React's second run of it) uses the same ones, so the copies can be selected.
+      const ids: string[] = [];
+      const apply = (data: EditorData, dry: boolean) => {
+        const scene = toScene(data, duration);
+        let made = 0;
+        const newId = (copied?: { id: string }) => {
+          const index = made++;
+          if (dry) ids.push(`${copied ? copied.id.split("-")[0] || "layer" : "blank"}-${stamp}${index.toString(36)}${Math.random().toString(36).slice(2, 5)}`);
+          const id = ids[index] ?? `blank-${stamp}${index.toString(36)}x`;
+          if (copied) copies.set(copied.id, id);
+          return id;
+        };
+        const results: FrameEdit[] = [];
+        for (const layerKey of layerKeys) {
+          const layer = layerOf(scene, layerKey);
+          if (!layer) continue;
+          results.push(action === "insert-frame" ? insertOnLayer(layer, from, to - from + 1)
+            : action === "remove-frames" ? removeOnLayer(layer, from, to)
+              : action === "keyframe" ? keyframeOn(layer, from, newId)
+                : action === "blank" ? blankOnLayer(layer, from, newId)
+                  : clearOnLayer(layer, from, to));
+        }
+        return { scene, results };
+      };
+      // A dry run first: nothing that cannot be done makes an undo step.
+      const trial = apply(clone(draft!), true);
+      if (trial.results.some((result) => result.done)) {
+        mutate((data) => { const { scene } = apply(data, false); data.objects = fromScene(scene).objects; });
+        // The new keyframe's copies take the place of what was selected (Animate: the content on the new keyframe); a character's copy
+        // that became one with it again (lib/scene/edit joinPieces) leaves it selected.
+        const after = new Set(fromScene(trial.scene).objects.map((item) => item.id));
+        const picked = selectedIdsRef.current.map((id) => (copies.has(id) && after.has(copies.get(id)!) ? copies.get(id)! : id));
+        if (action === "keyframe" && picked.some((id, index) => id !== selectedIdsRef.current[index])) window.setTimeout(() => changeSelection(picked), 0);
+        // A cleared keyframe's content is gone: what those layers now show there is selected instead.
+        if (action === "clear-keyframe") {
+          const shown = [...layerKeys].flatMap((layerKey) => {
+            const layer = layerOf(trial.scene, layerKey);
+            const span = layer ? [...layer.spans].reverse().find((item) => item.i <= from && from < item.i + item.d) : undefined;
+            return span ? span.elements.filter((element) => element.k !== "empty").map((element) => element.id) : [];
+          });
+          if (shown.length) window.setTimeout(() => changeSelection(shown), 0);
+        }
+        if (action === "keyframe" || action === "insert-frame") { setPlaying(false); setPlayhead(from / fps); }
+      } else if (!leftover.length) {
+        const why = trial.results.find((result): result is { done: false; why: string } => !result.done)?.why;
+        if (why) showNotice(why);
+      }
+    }
+    if (!leftover.length) return;
+    const ids = leftover.flatMap((key) => { const members = rowMembers(key).map((item) => item.id); return members.length ? members : [key]; });
     frameAction(action, ids, from, to);
   };
   // Keys (K, F5–F7) and Delete name timeline rows too: a merged layer's row is all its objects.
@@ -6943,7 +7200,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         )}
         {libraryOpen && draft && (
           <LibraryPanel left={libraryPosition.left} top={libraryPosition.top} onClose={() => setLibraryOpen(false)}
-            model={nativePoseOpen ? (nativeLibrary || openingLibraryModel) : sceneLibraryModel(draft)} />
+            model={nativePoseOpen ? (nativeLibrary || openingLibraryModel) : sceneCharacterLibrary || sceneLibraryModel(draft)}
+            documents={nativePoseOpen ? undefined : libraryDocuments} documentId={libraryDocId}
+            onDocument={(doc) => setLibraryDocChoice({ doc, selection: selectedObjectId ?? null })} />
         )}
         {convertNaming != null && (
           <SymbolPropertiesDialog title={convertNaming.empty ? "New Symbol" : "Convert to Symbol"} initial={convertNaming.name}
@@ -7213,6 +7472,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               height={project.height}
               selectedObjectId={selectedObjectId}
               selectedObjectIds={selectedObjectIds}
+              // Inside a pose the onion skin is the pose's own (its keyframes, drawn by the pose editor), as Animate skins the timeline being edited.
+              onionSkin={symbolView ? null : onionSkin}
+              posePainter={posePainter && symbolView?.objectId === posePainter.objectId ? posePainter : null}
+              engineRedrawRef={engineRedrawRef}
               onSelectionChange={changeSelectionFromCanvas}
               directSelect={activeTool === "direct"}
               toolMode={activeTool === "scale" ? "scale" : activeTool === "zoom" ? "zoom" : activeTool === "text" ? "text" : "transform"}
@@ -7252,7 +7515,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               onCharacterPartDoubleClick={handleCharacterPartDoubleClick}
               characterPartEntered={selected?.type === "character" && Boolean(activeCharacterPart) && partReplacementBrowserOpen}
               frameAccessRef={frameAccessRef}
+              engineFitRef={engineFitRef}
               colourFrameAccessRef={colourFrameAccessRef}
+              partsAccessRef={partsAccessRef}
               viewCenterRef={viewCenterRef}
               layerGeometryRef={layerGeometryRef}
               blockDoubleClick={stageColourTool || boxPicking || Boolean(frPicking)}
@@ -7315,6 +7580,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     initial={object.nativePose?.[target.js]} colours={object.colorReplacements}
                     history={{ turn: historyTurn, undo, redo }}
                     onDrawn={() => setNativeDrawnKey(`${target.objectId}|${target.js}`)}
+                    enginePaint={enginePaintFor(target.objectId)}
                     legacy={object.symbolKeys || object.symbolEases || object.symbolValues || object.symbolLayers ? { keys: object.symbolKeys, eases: object.symbolEases, values: object.symbolValues, layers: object.symbolLayers } : undefined}
                     uploadPicture={project ? async (file) => (await api.uploadAsset(project.id, "background", file)).url : undefined}
                     hosts={{ stage: nativeStageHost, timeline: nativeTimelineHost }}
@@ -7331,9 +7597,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onNotice={showNotice}
                     placement={() => {
                       const box = document.querySelector<HTMLElement>(`.cb-stage-character[data-editor-object-id="${CSS.escape(target.objectId)}"]`);
-                      return box ? { box, fit: playerFitOf(frameAccessRef.current?.(target.objectId)) ?? draftRef.current?.objects.find((item) => item.id === target.objectId)?.nativePoseFit ?? null } : null;
+                      return box ? { box, fit: playerFitOf(frameAccessRef.current?.(target.objectId, true)) ?? draftRef.current?.objects.find((item) => item.id === target.objectId)?.nativePoseFit ?? engineFitRef.current?.(target.objectId) ?? null } : null;
                     }}
                     onViewZoom={(factor, x, y) => stageViewRef.current?.zoomAt(factor, x, y)}
+                    onViewZoomRect={(x0, y0, x1, y1) => stageViewRef.current?.zoomRect?.(x0, y0, x1, y1)}
+                    onViewZoomStep={(out, x, y) => stageViewRef.current?.zoomStep?.(out, x, y)}
                     onViewPan={(dx, dy) => stageViewRef.current?.panBy(dx, dy)}
                     zoomTool={activeTool === "zoom"}
                     playToggle={nativePlayToggle}
@@ -7348,7 +7616,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               ...symbolView.levels.slice(1).map((level) => level.data.name.split("/").pop() || level.data.name)];
             return (
               <>
-              <SymbolTimeline
+              <PoseTimeline
                 key={symbolView.levels.length}
                 crumbs={crumbs}
                 symbol={current.data}
@@ -7438,6 +7706,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onSplitLayers={splitLayers}
             layerMemberCounts={rowMemberCounts}
             sourceDurations={rowSourceDurations}
+            head={timelineHead}
+            onHeadChange={changeTimelineHead}
           />
           )}
         </section>

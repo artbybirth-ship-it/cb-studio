@@ -16,6 +16,8 @@ const EPS = 0.02;
 const near = (p: Pt, q: Pt) => Math.abs(p[0] - q[0]) <= EPS && Math.abs(p[1] - q[1]) <= EPS;
 const ends = (cmd: Cmd): Pt => (cmd[0] === "Q" ? [cmd[3], cmd[4]] : [cmd[1], cmd[2]]);
 const every = (el: ShapeElement): Path[] => [...el.fills.flatMap((f) => f.paths), ...el.strokes.flatMap((s) => s.paths)];
+/** The shape's outlines (its fills' and strokes' paths), in its own space: what Direct selection draws in blue over a picked shape. */
+export const shapeOutlines = (el: ShapeElement): Path[] => every(el);
 
 /** The shape's distinct anchors, and its curve control points (each with the two anchors of its curve), in the shape's own space. */
 export function shapePoints(el: ShapeElement): { anchors: Pt[]; controls: Array<Extract<PointRef, { kind: "control" }>> } {

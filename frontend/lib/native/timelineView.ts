@@ -1,10 +1,10 @@
 /**
- * The native timeline shown in the scene editor's own timeline panel (components/SymbolTimeline.tsx): one timeline UI for every pose,
+ * The native timeline shown in the scene editor's own timeline panel (components/PoseTimeline.tsx): one timeline UI for every pose,
  * native or not. The panel draws a symbol from the data the older pose view gave it (FlaSymbol) with the edits laid over it; here the native
  * timeline, edits and all, is that data, so nothing is laid over it. Its layer arrangement (order, folders, names, eye, padlock, delete,
  * new layers) comes back as the older pose view's SymbolLayerEdit and is turned into native layers here.
  */
-import type { FlaFrame, FlaLayer, FlaSymbol } from "../../components/SymbolTimeline";
+import type { FlaFrame, FlaLayer, FlaSymbol } from "../../components/poseTimelineParts";
 import type { SymbolLayerEdit } from "../../types";
 import { EXTRA_BASE, orderOf, parentOf } from "../symbolLayers";
 import type { Keyframe, Layer, Timeline } from "../fla/xfl";

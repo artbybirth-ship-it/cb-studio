@@ -40,7 +40,7 @@ try:
         for kind in ("mousePressed", "mouseReleased"): cmd("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
         time.sleep(0.5)
     def click(selector):
-        r = rect(selector); click_at(r[0] + r[2] / 2, r[1] + r[3] / 2)
+        js("document.querySelector(%s)?.scrollIntoView({block:'nearest'})" % json.dumps(selector)); r = rect(selector); click_at(r[0] + r[2] / 2, r[1] + r[3] / 2)
     def wait(selector, seconds=60):
         for _ in range(seconds * 2):
             if rect(selector): return True
@@ -50,12 +50,12 @@ try:
         for kind in ("keyDown", "keyUp"): cmd("Input.dispatchKeyEvent", type=kind, key=k, code=k, windowsVirtualKeyCode={"Delete": 46}[k])
         time.sleep(0.5)
     def shot(name): open(f"{OUT}/{name}.png", "wb").write(base64.b64decode(cmd("Page.captureScreenshot", format="png")["data"]))
-    stage = lambda: js("document.querySelector('[data-testid=stage]').toDataURL()")
+    stage = lambda: js("(()=>{const s=document.querySelector('[data-testid=stage]');return s&&s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s})().toDataURL()")  # the picture as painted (in place the scene engine paints the pose)
     # The pose's layers as the timeline panel lists them; messages and the picked part from the stage's markers.
-    layer_count = lambda: js("document.querySelectorAll('.cb-symbol-timeline [data-symbol-row]').length")
-    layer_names = lambda: js("[...document.querySelectorAll('.cb-symbol-timeline [data-symbol-row] .cb-symbol-layer-name')].map(e=>e.textContent)")
+    layer_count = lambda: js("document.querySelectorAll('.cb-pose-row').length")
+    layer_names = lambda: js("[...document.querySelectorAll('.cb-pose-row .cb-layer-title')].map(e=>e.textContent)")
     note = lambda: js("document.querySelector('[data-testid=native-editor]').dataset.note")
-    eye = lambda i: f"[data-symbol-row='{i}'] .cb-symbol-eye"
+    eye = lambda i: f"[data-pose-row='L{i}'] .cb-layer-eye"
     def press_keys(k, code, vk, mods):
         js("document.activeElement && document.activeElement.blur()")
         cmd("Input.dispatchKeyEvent", type="keyDown", key=k, code=code, windowsVirtualKeyCode=vk, modifiers=mods); cmd("Input.dispatchKeyEvent", type="keyUp", key=k, code=code, windowsVirtualKeyCode=vk, modifiers=mods); time.sleep(0.8)
@@ -77,7 +77,7 @@ try:
     patch(sc, ed)
     check("the pose opens in the native editor", open_pose())
     total = layer_count(); names = layer_names()
-    check("the timeline lists layers with an eye each", total > 3 and js("document.querySelectorAll('.cb-symbol-timeline .cb-symbol-eye').length") == total, f"{total} layers")
+    check("the timeline lists layers with an eye each", total > 3 and js("document.querySelectorAll('.cb-pose-row .cb-layer-eye').length") == total, f"{total} layers")
     before = stage(); shot("1-open")
 
     # ---- the eye: find a layer whose eye changes the picture (some layers are empty at frame 1)
@@ -88,7 +88,7 @@ try:
         click(eye(i))
     check("hiding a layer with its eye changes the stage", hid is not None, f"layer {hid} {names[hid] if hid is not None else ''}")
     hidden_stage = stage(); shot("2-hidden")
-    check("the eye shows it is off", js("document.querySelector(\"%s\").getAttribute('aria-pressed')" % eye(hid)) == "true")
+    check("the eye shows it is off", js("document.querySelector(\"%s\").getAttribute('aria-pressed')" % eye(hid)) == "false")  # the timeline's eye is pressed while the layer shows
     click(eye(hid))
     check("showing it again brings the picture back exactly", stage() == before)
     click(eye(hid))
@@ -110,19 +110,21 @@ try:
     check("clicking a part selects its layer", bool(picked), str(picked))
     names0 = layer_names(); count0 = layer_count()
     key("Delete")
-    check("Delete removes that layer", layer_count() == count0 - 1 and picked not in layer_names(), f"{count0} -> {layer_count()}; {note()}")
+    # Illustrator: Delete takes the picked part away; its layer goes too only when nothing is left on it on any frame
+    count1 = layer_count()
+    check("Delete removes the picked part", (note() or "").startswith("Deleted the part") and count1 in (count0, count0 - 1), f"{count0} -> {count1}; {note()}")
     shot("3-deleted")
     check("the picture changed", stage() != before)
     deleted_stage = stage()
     undo_key()
     check("Undo brings the layer back where it was", layer_names() == names0 and stage() == before, f"{layer_count()} layers")
     redo_key()
-    check("Redo deletes it again", layer_count() == count0 - 1 and stage() == deleted_stage)
+    check("Redo deletes it again", layer_count() == count1 and stage() == deleted_stage)
     # the delete button does the same for the selected layer (nothing selected: the layer picked in the timeline)
     # the panel's Delete layer removes the layer picked in it
-    click(".cb-symbol-timeline [data-symbol-row] .cb-symbol-layer-name")
-    click(".cb-symbol-layer-tools [aria-label='Delete layer']")
-    check("the Delete layer button removes another layer", layer_count() == count0 - 2, f"{layer_count()}; {note()}")
+    click(".cb-pose-row .cb-layer-title"); gone_name = layer_names()[0]
+    click(".cb-frame-timeline .cb-layer-tools [aria-label='Delete layer']")
+    check("the Delete layer button removes the layer picked in the timeline", layer_count() == count1 - 1, f"{layer_count()}; {note()}")
     final_names = layer_names(); final_stage = stage()
     # hide one more so the saved file carries both kinds of change
     click(".cb-symbol-crumbs button"); time.sleep(2)
@@ -130,8 +132,8 @@ try:
     saved = scene()["editor_data"]["objects"][0].get("nativePose") or {}
     tl = next(iter(saved.values()), {}).get("symbols", {}) if saved else {}
     pose_layers = max((len(t["layers"]) for t in tl.values()), default=0)
-    check("the edits were saved with the scene", bool(saved) and pose_layers == count0 - 2, f"{pose_layers} layers saved")
-    check("the saved pose has the deleted layers gone", not any(picked == l["name"] for t in tl.values() for l in t["layers"] if len(t["layers"]) == pose_layers) or names0.count(picked) > 1)
+    check("the edits were saved with the scene", bool(saved) and pose_layers == count1 - 1, f"{pose_layers} layers saved")
+    check("the saved pose has the deleted layer gone", not any(gone_name == l["name"] for t in tl.values() for l in t["layers"] if len(t["layers"]) == pose_layers) or names0.count(gone_name) > 1)
 
     # ---- reload: still deleted
     check("after a reload the pose reopens", open_pose())

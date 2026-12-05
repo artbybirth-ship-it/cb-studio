@@ -44,8 +44,15 @@ export const rowMembersOf = (objects: EditorObject[], key: string) =>
  * Who may share a layer: anything except characters; a character's layer holds just that
  * character — except body-part layers (Distribute to Layers) of one character, which may share.
  */
+/** Sound with anything else on one layer: an audio layer holds only sound (no drawing, object, character or body part). */
+export function mixesSound(objects: EditorObject[]) {
+  const things = objects.filter((item) => item.type !== "empty");
+  return things.some((item) => item.type === "audio") && things.some((item) => item.type !== "audio");
+}
+
 export function canShareLayer(objects: EditorObject[]) {
   const things = objects.filter((item) => item.type !== "empty");
+  if (mixesSound(things)) return false;
   const characters = things.filter((item) => item.type === "character");
   if (!characters.length) return true;
   return characters.length === things.length && characters.every((item) => item.onlyParts?.length && item.assetUrl === characters[0].assetUrl);
@@ -67,6 +74,9 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
     const members = objects.filter((item) => keyOf(item) === key);
     if (members.length === 1 && members[0].id === key) return members[0];
     const top = members[members.length - 1];
+    // What the row is named and drawn as: its content, not its blank keyframes (they hold nothing).
+    const filled = members.filter((item) => item.type !== "empty");
+    const lead = filled[filled.length - 1] ?? top;
     const groupName = isGroupRow(key) ? top.groupName || "Group" : null;
     const starts = members.map((item) => Math.max(0, Number(item.startTime || 0)));
     const start = Math.min(...starts);
@@ -78,13 +88,20 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
     const keyframes: CharacterKeyframe[] = isGroupRow(key)
       ? (top.groupMotion?.keyframes || []).map((frame) => ({ id: frame.id, time: frame.time, x: frame.x, y: frame.y, rotation: frame.rotation, scale: frame.scale, tween: frame.tween }))
       : characters.flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false as const : frame.tween })));
-    const sameType = members.every((item) => item.type === top.type);
+    const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
+    // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
+    const rowKeys = isGroupRow(key) ? undefined : Array.from(members.reduce((map, item) => {
+      const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * 30);
+      map.set(frame, (map.get(frame) ?? true) && item.type === "empty");
+      return map;
+    }, new Map<number, boolean>())).map(([frame, blank]) => ({ frame, blank }));
     return {
-      ...top,
+      ...lead,
       id: key,
-      type: sameType ? top.type : characters.length ? "character" : "prop",
+      type: sameType ? lead.type : characters.length ? "character" : "prop",
+      rowKeys,
       // The row shows the group's name, the layer's own name (layerName, kept on every object), else its objects' names, top first.
-      name: groupName || top.layerName || [...members].reverse().map((item) => item.name).join(", "),
+      name: groupName || top.layerName || [...(filled.length ? filled : members)].reverse().map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).join(", "),
       layerName: groupName || top.layerName,
       startTime: start,
       actionDurationMs: openEnded ? undefined : (end - start) * 1000,

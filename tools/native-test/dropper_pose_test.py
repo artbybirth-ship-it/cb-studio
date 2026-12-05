@@ -79,12 +79,29 @@ try:
         for i in range(1, n + 1):
             for kind in ("mousePressed", "mouseReleased"): cmd("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=i)
         time.sleep(1.5 if n == 2 else 1.0)
+    CHAR = []
+    def char_box():
+        """The character's box on the stage, read once in the scene view (inside a pose the box grows by the pose's margin)."""
+        if not CHAR: CHAR.append(rect('[title*="step inside it"]'))  # the character's own hit box, not its wider pose box
+        return CHAR[0]
+    def old(x, y):
+        """A stage point as these checks were first written (the character's box then at 774, 205 on screen), moved to where the character is now."""
+        r = char_box(); return (x - 774 + r[0], y - 205 + r[1])
+    def at(fx, fy):
+        """A point on the character, as fractions of its box on the stage."""
+        r = char_box(); return (r[0] + r[2] * fx, r[1] + r[3] * fy)
+    def into_head():
+        """Double-click the head until the pasted head is open (one level per double-click: the pose's symbol, then the head)."""
+        time.sleep(1.5)
+        for _ in range(4):
+            if "Head copy" in level(): return
+            clk(*old(840, 235), 2); time.sleep(1.5)
     def key(k, code, vk):
         for kind in ("rawKeyDown", "keyUp"): cmd("Input.dispatchKeyEvent", type=kind, key=k, code=code, windowsVirtualKeyCode=vk)
         time.sleep(1.5)
-    level = lambda: js("(document.body.innerText.match(/\\d+ layers · [^\\n]*/)||[])[0]") or ""
-    rows = lambda: js("[...document.querySelectorAll('.cb-symbol-row')].map(e=>(e.textContent||'').trim().slice(0,18))") or []
-    selected = lambda: js("[...document.querySelectorAll('.cb-symbol-row.is-selected')].map(e=>(e.textContent||'').trim().slice(0,18))") or []
+    level = lambda: js("(()=>{const b=document.querySelector('.cb-symbol-crumbs b');return b?document.querySelectorAll('.cb-pose-row').length+' layers · '+(b.title||b.textContent):''})()") or ""
+    rows = lambda: js("[...document.querySelectorAll('.cb-pose-row')].map(e=>(e.querySelector('.cb-layer-title')?.textContent||'').trim().slice(0,18))") or []
+    selected = lambda: js("[...document.querySelectorAll('.cb-pose-row.selected')].map(e=>(e.querySelector('.cb-layer-title')?.textContent||'').trim().slice(0,18))") or []
     def canvas():
         u = js("document.querySelector('iframe.cb-character-source-frame').contentDocument.querySelector('canvas').toDataURL('image/png')")
         return Image.open(io.BytesIO(b64.b64decode(u.split(",")[1]))).convert("RGB")
@@ -107,22 +124,23 @@ try:
     r0 = rect("[data-editor-object-id]"); clk(r0[0] + r0[2] * 0.5, r0[1] + r0[3] * 0.6); time.sleep(1)
     got = drop(r0[0] + r0[2] * 0.5, r0[1] + r0[3] * 0.45)
     check("scene view: the dropper reads the jacket", got.lower() == "65755c", got)
-    js("""(()=>{const e=document.querySelector('[title*="step inside it"]');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*0.2,view:window}))})()"""); time.sleep(3)
+    clk(*at(0.5, 0.2), 2); time.sleep(3)  # a real double-click (the stage steps inside on a real one only)
     check("stepped into the pose", "layers" in level(), level())
-    got = drop(850, 420); check("pose: the dropper reads the jacket", got.lower() == "65755c", got)
-    got = drop(840, 235); check("pose: the dropper reads the face", got.lower() == "fbb057", got)
+    got = drop(*old(850, 420)); check("pose: the dropper reads the jacket", got.lower() == "65755c", got)
+    got = drop(*old(840, 235)); check("pose: the dropper reads the face", got.lower() == "fbb057", got)
     check("the dropper clicks picked nothing", not selected(), str(selected()))
     # step into the head (double-click with the dropper off), then read from the face and the hair
-    clk(840, 235, 2); clk(840, 235, 2)
+    into_head()
     check("stepped into the pasted head", "Head copy" in level(), level())
-    got = drop(840, 250); check("head: the dropper reads the face", got.lower() == "fbb057", got)
+    got = drop(*old(840, 250)); check("head: the dropper reads the face", got.lower() == "fbb057", got)
     check("a dropper click does not step into a symbol", "Head copy" in level(), level())
     # a dark spot of the hair, found in the drawing itself
     # (read from a screenshot: inside a pose the drawing may be the native one, not the player's canvas)
     screen = Image.open(io.BytesIO(b64.b64decode(cmd("Page.captureScreenshot", format="png")["data"]))).convert("RGB")
-    dark = next(((x, y) for y in range(188, 215, 3) for x in range(822, 870, 3) if lum(screen.getpixel((x, y))) < 50), None)
+    ox, oy = old(0, 0); ox, oy = round(ox), round(oy)
+    dark = next(((x, y) for y in range(188 + oy, 215 + oy, 3) for x in range(822 + ox, 870 + ox, 3) if lum(screen.getpixel((x, y))) < 50), None)
     check("a hair pixel was found", bool(dark), str(dark))
-    clk(826, 250); picked = selected()
+    clk(*old(826, 250)); picked = selected()
     check("a piece is picked in the head", len(picked) == 1, str(picked))
     got = drop(*dark); rgb = hexrgb(got)
     check("with a piece picked, the dropper still reads what is under the pointer (the hair, not the picked piece)", bool(rgb) and lum(rgb) < 90 and got.lower() != "fbb057", got)

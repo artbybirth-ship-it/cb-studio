@@ -33,7 +33,8 @@ export function SymbolPreview({ children, size = 40 }: { children: EditorObject[
 
 /** Inside a character: its own symbols (the Animate file's library), drawn by the character's renderer. */
 /** One library item as the panel shows it: `name` is the item's own name, `folder` the folder path it is in ("A/B" = B inside A). */
-export type LibraryEntry = { id: string; name: string; folder?: string; locked?: boolean };
+/** `readOnly`: browsed only (a character's pose in This project): double-clicking its name opens it instead of renaming it. */
+export type LibraryEntry = { id: string; name: string; folder?: string; locked?: boolean; readOnly?: boolean };
 /**
  * What the Library panel shows and does: the scene's symbols (EditorShell) or, inside a character, the character's own library
  * (NativePoseEditor, lib/native/libraryOps). The same panel, menu, shortcuts and dialogs for both.
@@ -72,7 +73,25 @@ export type LibraryModel = {
   onDeleteFolder: (path: string) => void;
   /** Shown when there are no items. */
   emptyNote?: string;
+  /** Browse only (a character's library seen from the scene): nothing is renamed, moved, made or deleted here. */
+  readOnly?: boolean;
+  /** Folders listed before the others (a character's Poses). */
+  firstFolders?: string[];
+  /** Folders open at the start even when folders start closed. */
+  openFolders?: string[];
+  /** What a dragged row carries as dragType (default: its id); null: the row is not dragged out. */
+  dragData?: (id: string) => string | null;
+  /** A row's own drag type, when the library mixes kinds (This project's symbols and the characters' poses; default: dragType). */
+  dragTypeOf?: (id: string) => string;
+  /** A row's tooltip (default, or when it gives null: its uses and what dragging / double-clicking does). */
+  rowTitle?: (id: string) => string | null;
+  /** A line above the list (e.g. while the library is still loading). */
+  note?: string;
+  /** Folders that are browsed only (a character's folder in This project): not renamed by double-clicking. */
+  isReadOnlyFolder?: (path: string) => boolean;
 };
+/** One library the Library panel can show (Animate's document menu): the project's, or a character's. */
+export type LibraryDocument = { id: string; label: string };
 export type NativeLibrary = LibraryModel;
 
 // Previews of a character's own symbols (often hundreds) are drawn only when their row is in view, a few per frame,
@@ -176,10 +195,14 @@ export function SymbolPropertiesDialog({ title, initial, readOnly, onOk, onCance
 const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : undefined);
 const leafOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-type Props = { left: number; top: number; onClose: () => void; model: LibraryModel };
+type Props = {
+  left: number; top: number; onClose: () => void; model: LibraryModel;
+  /** Animate's document menu above the list: the libraries there are to choose from, the one shown, and a change of it. */
+  documents?: LibraryDocument[]; documentId?: string; onDocument?: (id: string) => void;
+};
 
 /** Library (⌘L, Animate's Library panel, from the design SVG): the scene's symbols, or a character's own library inside it. */
-export default function LibraryPanel({ left, top, onClose, model }: Props) {
+export default function LibraryPanel({ left, top, onClose, model, documents, documentId, onDocument }: Props) {
   const [selected, setSelected] = useState<string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
@@ -203,21 +226,25 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
     const add = (path: string | undefined) => { let p = path; while (p) { out.add(p); p = folderOf(p); } };
     model.folders.forEach(add);
     entries.forEach((e) => add(e.folder));
-    return [...out].sort((a, b) => a.localeCompare(b));
-  }, [model.folders, entries]);
-  const isOpen = (path: string) => (model.foldersStartClosed ? toggled.has(path) : !toggled.has(path));
+    const first = model.firstFolders || [];
+    const rank = (f: string) => { const i = first.indexOf(f); return i < 0 ? first.length : i; };
+    return [...out].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  }, [model.folders, entries, model.firstFolders]);
+  /** A folder's state before any click: open, unless folders start closed and it is not one of the folders open at the start. */
+  const openAtStart = (path: string) => !model.foldersStartClosed || Boolean(model.openFolders?.includes(path));
+  const isOpen = (path: string) => (openAtStart(path) ? !toggled.has(path) : toggled.has(path));
   const subfolders = (parent: string | undefined) => folders.filter((f) => folderOf(f) === parent);
   const entriesIn = (folder: string | undefined) => entries.filter((e) => (e.folder || undefined) === folder);
   /** The rows in the order they are shown (for ⇧-click ranges). */
   const order = useMemo(() => {
     const out: string[] = [];
     const walk = (folder: string | undefined) => {
-      for (const sub of folders.filter((f) => folderOf(f) === folder)) if (model.foldersStartClosed ? toggled.has(sub) : !toggled.has(sub)) walk(sub);
+      for (const sub of folders.filter((f) => folderOf(f) === folder)) if (openAtStart(sub) ? !toggled.has(sub) : toggled.has(sub)) walk(sub);
       for (const e of entries) if ((e.folder || undefined) === folder) out.push(e.id);
     };
     walk(undefined);
     return out;
-  }, [folders, entries, toggled, model.foldersStartClosed]);
+  }, [folders, entries, toggled, model.foldersStartClosed, model.openFolders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ticks only on items that still exist (a deleted or undone item drops out).
   useEffect(() => { setSelected((list) => { const next = list.filter((id) => byId.has(id)); return next.length === list.length ? list : next; }); }, [byId]);
@@ -241,13 +268,14 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
   };
   const setOpen = (path: string, open: boolean) => setToggled((set) => {
     const next = new Set(set);
-    if (open === Boolean(model.foldersStartClosed)) next.add(path); else next.delete(path);
+    if (open !== openAtStart(path)) next.add(path); else next.delete(path);
     return next;
   });
 
   // ---- the ☰ menu's actions (also its shortcuts and the bottom bar)
   const newSymbol = () => { if (model.newSymbolName) setNaming(model.newSymbolName()); else model.onNewSymbol(); };
-  const canDelete = (ticked.length > 0 && !anyLocked) || (!ticked.length && Boolean(pickedFolder));
+  const ro = Boolean(model.readOnly);
+  const canDelete = !ro && ((ticked.length > 0 && !anyLocked) || (!ticked.length && Boolean(pickedFolder)));
   const run = {
     selectUnused: () => { const uses = model.usesOf(); setPickedFolder(null); setSelected(entries.filter((e) => !(uses.get(e.id) || 0)).map((e) => e.id)); },
     duplicate: () => { if (ticked.length) model.onDuplicate(ticked.map((e) => e.id)); },
@@ -258,30 +286,33 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
     },
     edit: () => { if (ticked.length === 1 && !ticked[0].locked) model.onEdit(ticked[0].id); },
     properties: () => { if (ticked.length === 1) setPropsFor(ticked[0].id); },
-    toggleAll: () => { const open = !folders.every(isOpen); setToggled(open === Boolean(model.foldersStartClosed) ? new Set(folders) : new Set()); },
+    toggleAll: () => { const open = !folders.every(isOpen); setToggled(new Set(folders.filter((f) => open !== openAtStart(f)))); },
     toggleFolder: () => { if (folderTarget) setOpen(folderTarget, !isOpen(folderTarget)); },
     lock: () => { if (ticked.length) model.onLock(ticked.map((e) => e.id), !allLocked); },
   };
   const allOpen = folders.length > 0 && folders.every(isOpen);
   const items: MenuItem[] = [
-    { label: "Select all unused", shortcut: "cmd + alt + A", enabled: entries.length > 0, run: run.selectUnused },
-    { label: "Duplicate", shortcut: "alt + shift + D", enabled: ticked.length > 0, run: run.duplicate },
-    { label: "New Symbol...", shortcut: "alt + N", enabled: true, run: run.newSymbol },
+    { label: "Select all unused", shortcut: "cmd + alt + A", enabled: !ro && entries.length > 0, run: run.selectUnused },
+    { label: "Duplicate", shortcut: "alt + shift + D", enabled: !ro && ticked.length > 0, run: run.duplicate },
+    { label: "New Symbol...", shortcut: "alt + N", enabled: !ro, run: run.newSymbol },
     { label: "Delete", shortcut: "alt + Delete", enabled: canDelete, run: run.remove },
-    { label: "Move to", enabled: ticked.length > 0 && !anyLocked, submenu: true },
+    { label: "Move to", enabled: !ro && ticked.length > 0 && !anyLocked, submenu: true },
     { label: "Edit", shortcut: "alt + D", enabled: ticked.length === 1 && !anyLocked, run: run.edit },
     { label: "Properties", shortcut: "alt + P", enabled: ticked.length === 1, run: run.properties },
     { label: allOpen ? "Collapse all folders" : "Expand all folders", enabled: folders.length > 0, run: run.toggleAll },
     { label: folderTarget && isOpen(folderTarget) ? "Collapse folder" : "Expand folder", enabled: Boolean(folderTarget), run: run.toggleFolder },
-    { label: allLocked ? "Unlock" : "Lock", shortcut: "cmd + alt + 2", enabled: ticked.length > 0, run: run.lock },
+    { label: allLocked ? "Unlock" : "Lock", shortcut: "cmd + alt + 2", enabled: !ro && ticked.length > 0, run: run.lock },
   ];
 
   // Shortcuts while the Library is open (not while typing in a box or a dialog is up).
   const runRef = useRef(run);
   runRef.current = run;
+  const readOnlyRef = useRef(ro);
+  readOnlyRef.current = ro;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (isTyping(event.target) || document.querySelector(".cb-sym-props") || !event.altKey) return;
+      if (readOnlyRef.current && !(event.code === "KeyD" && !event.shiftKey) && event.code !== "KeyP") return;
       const cmd = event.metaKey || event.ctrlKey;
       const r = runRef.current;
       let action: (() => void) | null = null;
@@ -373,7 +404,7 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
 
   const dragIds = (id: string) => (selected.includes(id) ? selected : [id]);
   const folderDrop = (folder: string | undefined) => ({
-    onDragOver: (event: React.DragEvent) => { if (event.dataTransfer.types.includes("application/x-cb-library-items")) { event.preventDefault(); event.stopPropagation(); setOverFolder(folder ?? ""); } },
+    onDragOver: (event: React.DragEvent) => { if (!ro && event.dataTransfer.types.includes("application/x-cb-library-items")) { event.preventDefault(); event.stopPropagation(); setOverFolder(folder ?? ""); } },
     onDragLeave: () => setOverFolder(null),
     onDrop: (event: React.DragEvent) => {
       setOverFolder(null);
@@ -386,12 +417,13 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
   const indent = (depth: number) => ({ paddingLeft: 11 + depth * 16 });
   const row = (entry: LibraryEntry, depth: number) => {
     const on = selected.includes(entry.id);
+    const carried = model.dragData ? model.dragData(entry.id) : entry.id;
     return (
-      <div key={entry.id} className={`cb-lib-row ${on ? "on" : ""}`} style={indent(depth)} draggable={renaming !== entry.id}
+      <div key={entry.id} className={`cb-lib-row ${on ? "on" : ""}`} style={indent(depth)} draggable={renaming !== entry.id && carried != null}
         onClick={(event) => { event.stopPropagation(); pick(entry.id, event); }}
         onDoubleClick={(event) => { event.stopPropagation(); if (!entry.locked) model.onEdit(entry.id); }}
-        onDragStart={(event) => { event.dataTransfer.setData(model.dragType, entry.id); event.dataTransfer.setData("application/x-cb-library-items", JSON.stringify(dragIds(entry.id))); event.dataTransfer.effectAllowed = "copyMove"; }}
-        onMouseEnter={(event) => { const uses = model.usesOf().get(entry.id) || 0; event.currentTarget.title = `${entry.name} · ${uses} instance${uses === 1 ? "" : "s"}${entry.locked ? " · locked" : ""} — ${model.kind === "character" ? "drag onto the pose to add it as a layer" : "drag onto the canvas to place it"}; double-click to edit it`; }}>
+        onDragStart={(event) => { if (carried == null) { event.preventDefault(); return; } event.dataTransfer.setData(model.dragTypeOf?.(entry.id) ?? model.dragType, carried); if (!ro) event.dataTransfer.setData("application/x-cb-library-items", JSON.stringify(dragIds(entry.id))); event.dataTransfer.effectAllowed = ro ? "copy" : "copyMove"; }}
+        onMouseEnter={(event) => { const own = model.rowTitle?.(entry.id); if (own) { event.currentTarget.title = own; return; } const uses = model.usesOf().get(entry.id) || 0; event.currentTarget.title = `${entry.name} · ${uses} instance${uses === 1 ? "" : "s"}${entry.locked ? " · locked" : ""} — ${model.kind === "character" ? "drag onto the pose to add it as a layer" : "drag onto the canvas to place it"}; double-click to edit it`; }}>
         <span className="cb-lib-check">{on && <Tick />}</span>
         <span className="cb-lib-thumb">{model.preview(entry.id)}</span>
         {renaming === entry.id
@@ -399,7 +431,7 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
               onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Enter") { const v = event.currentTarget.value.trim(); setRenaming(null); if (v && v !== entry.name) model.onRename(entry.id, v); } else if (event.key === "Escape") setRenaming(null); }}
               onBlur={(event) => { const v = event.currentTarget.value.trim(); setRenaming(null); if (v && v !== entry.name) model.onRename(entry.id, v); }} />
-          : <span className="cb-lib-name" onDoubleClick={(event) => { event.stopPropagation(); if (!entry.locked) setRenaming(entry.id); }}>{entry.name}</span>}
+          : <span className="cb-lib-name" onDoubleClick={(event) => { if (ro || entry.readOnly) return; event.stopPropagation(); if (!entry.locked) setRenaming(entry.id); }}>{entry.name}</span>}
         {entry.locked ? <LockGlyph /> : <span />}
       </div>
     );
@@ -410,7 +442,7 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
       <div key={`folder:${path}`} className={`cb-lib-folder ${overFolder === path ? "drop" : ""}`} {...folderDrop(path)}>
         <div className={`cb-lib-folder-head ${pickedFolder === path ? "on" : ""}`} style={indent(depth)}
           onClick={(event) => { event.stopPropagation(); setSelected([]); setPickedFolder(path); }}
-          onDoubleClick={(event) => { event.stopPropagation(); setRenamingFolder(path); }}>
+          onDoubleClick={(event) => { event.stopPropagation(); if (!ro && !model.isReadOnlyFolder?.(path)) setRenamingFolder(path); }}>
           <button type="button" className="cb-lib-disclose" aria-label={open ? "Collapse folder" : "Expand folder"}
             onClick={(event) => { event.stopPropagation(); setOpen(path, !open); }}>
             <svg viewBox="0 0 8 8" aria-hidden="true"><path d={open ? "M1 2.2h6L4 6.2Z" : "M2.4 1l4 3-4 3Z"} fill="currentColor" /></svg>
@@ -421,7 +453,7 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
                 onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Enter") { const v = event.currentTarget.value.trim(); setRenamingFolder(null); if (v && v !== leafOf(path)) model.onRenameFolder(path, v); } else if (event.key === "Escape") setRenamingFolder(null); }}
                 onBlur={(event) => { const v = event.currentTarget.value.trim(); setRenamingFolder(null); if (v && v !== leafOf(path)) model.onRenameFolder(path, v); }} />
-            : <span className="cb-lib-name" title="Double-click to rename">{leafOf(path)}</span>}
+            : <span className="cb-lib-name" title={ro || model.isReadOnlyFolder?.(path) ? leafOf(path) : "Double-click to rename"}>{leafOf(path)}</span>}
         </div>
         {open && renderLevel(path, depth + 1)}
       </div>
@@ -447,13 +479,22 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
             <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3.7h7.8M3 6.8h7.8M3 9.9h7.8" stroke="#fff" strokeWidth=".86" /></svg>
           </button>
         </header>
+        {documents && documents.length > 1 && (
+          <label className="cb-lib-doc" title="Which library to show: this project's symbols, or a character's own library (Animate's document menu)">
+            <select value={documentId} onChange={(event) => onDocument?.(event.target.value)} aria-label="Library of">
+              {documents.map((doc) => <option key={doc.id} value={doc.id}>{doc.label}</option>)}
+            </select>
+            <svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </label>
+        )}
+        {model.note && <p className="cb-lib-note">{model.note}</p>}
         <div className={`cb-lib-list ${overFolder === "" ? "drop" : ""}`} {...folderDrop(undefined)} onClick={() => { setSelected([]); setPickedFolder(null); }}>
           {renderLevel(undefined, 0)}
           {!entries.length && !folders.length && <p className="cb-lib-empty">{model.emptyNote || "Select drawings and press F8 (or +) to make a symbol."}</p>}
         </div>
         <footer className="cb-lib-bar">
-          <button type="button" onClick={() => model.onNewFolder(pickedFolder || undefined, ticked.length ? ticked.map((e) => e.id) : undefined)} title="New Folder (the ticked items move into it)" aria-label="New Folder"><FolderGlyph /></button>
-          <button type="button" onClick={newSymbol} title="New Symbol… (⌥N)" aria-label="New Symbol"><PlusGlyph /></button>
+          <button type="button" disabled={ro} onClick={() => model.onNewFolder(pickedFolder || undefined, ticked.length ? ticked.map((e) => e.id) : undefined)} title="New Folder (the ticked items move into it)" aria-label="New Folder"><FolderGlyph /></button>
+          <button type="button" disabled={ro} onClick={newSymbol} title="New Symbol… (⌥N)" aria-label="New Symbol"><PlusGlyph /></button>
           <button type="button" disabled={!canDelete} onClick={run.remove} title="Delete (⌥Delete)" aria-label="Delete"><TrashGlyph /></button>
         </footer>
       </div>
@@ -478,7 +519,7 @@ export default function LibraryPanel({ left, top, onClose, model }: Props) {
         </div>
       )}
       {props && (
-        <SymbolPropertiesDialog title="Properties" initial={props.name} readOnly={props.locked}
+        <SymbolPropertiesDialog title="Properties" initial={props.name} readOnly={props.locked || ro}
           onCancel={() => setPropsFor(null)}
           onOk={(name) => { setPropsFor(null); if (!props.locked && name !== props.name) model.onRename(props.id, name); }}
           onEdit={(name) => { setPropsFor(null); if (props.locked) return; if (name !== props.name) model.onRename(props.id, name); model.onEdit(props.id); }} />

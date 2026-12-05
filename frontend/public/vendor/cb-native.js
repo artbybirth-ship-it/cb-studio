@@ -24,6 +24,7 @@ const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
 const colour_1 = require("lib/native/colour");
 const resolve_1 = require("lib/native/resolve");
+const pieces_1 = require("lib/native/pieces");
 exports.BOX_W = 720, exports.BOX_H = 960;
 /** A part of the character's box, as 0..1 of it. */
 /** The most pixels one character canvas may have (about 32 million: a 5K screen's worth with a margin). */
@@ -72,6 +73,28 @@ function fitOf(key, loaded, item) {
     const fit = { s, tx: (exports.BOX_W - bw * s) / 2 - bx * s, ty: (exports.BOX_H - bh * s) / 2 - by * s };
     fitCache.set(key, fit);
     return fit;
+}
+/** How each .fla's export names its drawn shapes (read once from the export's script beside it; null when it is not there or does not say). */
+const numberings = new Map();
+function shapeNumbering(flaUrl) {
+    let found = numberings.get(flaUrl);
+    if (!found) {
+        found = (async () => {
+            try {
+                const response = await fetch(flaUrl.replace(/\.fla(\?.*)?$/i, ".js"));
+                if (!response.ok)
+                    return null;
+                const js = await response.text();
+                const table = (0, pieces_1.exportShapes)(js);
+                return table.size ? table : null;
+            }
+            catch {
+                return null;
+            }
+        })();
+        numberings.set(flaUrl, found);
+    }
+    return found;
 }
 const holdsSomething = (value) => {
     if (!value || typeof value !== "object")
@@ -123,10 +146,46 @@ function createNativeCharacter(object) {
     let last = null;
     /** extent() by frame and placement, until the part edits change. */
     const extents = new Map();
+    /** partBounds() by frame, placement and part, until the part edits change. */
+    const partBoxes = new Map();
+    /** The frame and placement the part questions look at: those of the last draw (else the first frame, as placed by its artwork). */
+    const placed = () => {
+        if (!state)
+            return null;
+        const { source, renderer, loaded } = state;
+        return { source, renderer, frame: last ? last.frame : 0, fit: last ? last.fit : fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item) };
+    };
+    const rig = () => { const at = placed(); return at && at.renderer.rigParts(at.source.item).length ? at : null; };
+    /** The part at box pixel (px, py): a one-pixel drawing with the point in its middle (as the colour finder). */
+    const partNear = (px, py, only) => {
+        const at = rig();
+        if (!at)
+            return null;
+        const { s, tx, ty } = at.fit;
+        const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+        ctx.setTransform(s, 0, 0, s, tx - px + 0.5, ty - py + 0.5);
+        at.renderer.setPartBase(new DOMMatrix().translate(-px + 0.5, -py + 0.5));
+        return at.renderer.partAt(ctx, at.source.item, at.frame, 0.5, 0.5, only);
+    };
+    const hiddenNow = (key) => partEditsNow?.[key]?.visible === false;
+    const boundsOf = (key) => {
+        const at = rig();
+        if (!at)
+            return null;
+        const { s, tx, ty } = at.fit, id = `${at.frame}|${s}|${tx}|${ty}|${key}`;
+        if (partBoxes.has(id))
+            return partBoxes.get(id);
+        // Half the box's size, with a quarter box of room on every side.
+        const Q = 0.5, M = 0.25, toScratch = new DOMMatrix().scale(Q).translate(M * exports.BOX_W, M * exports.BOX_H);
+        const b = at.renderer.partBox(at.source.item, at.frame, key, toScratch.multiply(new DOMMatrix([s, 0, 0, s, tx, ty])), toScratch, Math.round(exports.BOX_W * (1 + 2 * M) * Q), Math.round(exports.BOX_H * (1 + 2 * M) * Q), Q);
+        const found = b ? { x: (b.x0 - M * exports.BOX_W) / exports.BOX_W, y: (b.y0 - M * exports.BOX_H) / exports.BOX_H, width: (b.x1 - b.x0) / exports.BOX_W, height: (b.y1 - b.y0) / exports.BOX_H } : null;
+        partBoxes.set(id, found);
+        return found;
+    };
     return {
         get ready() { return Boolean(state); },
         setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
-        setPartEdits(edits) { partEditsNow = edits; extents.clear(); state?.renderer.setPartEdits(edits); },
+        setPartEdits(edits) { partEditsNow = edits; extents.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
         setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || []))
             return; onlyNow = keys; extents.clear(); state?.renderer.setOnlyParts(keys); },
         covers(target) {
@@ -136,8 +195,8 @@ function createNativeCharacter(object) {
                 return true;
             if (!drawsNatively(target))
                 return false;
-            const known = state.renderer.partKeys(state.source.item);
-            return partKeysUsed(target).every((key) => known.has(key));
+            const { renderer, source } = state;
+            return partKeysUsed(target).every((key) => renderer.target(source.item, key));
         },
         async load() {
             const source = object.assetUrl ? await (0, resolve_1.resolvePoseSource)(object.assetUrl) : null;
@@ -168,7 +227,35 @@ function createNativeCharacter(object) {
                         renderer.overrides.set(name, timeline);
             fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
             state = { source, renderer, loaded };
+            // Edits on pieces inside parts are found by the export's shape names: read them before the first draw.
+            if (partKeysUsed(object).some((key) => key.includes("/")))
+                renderer.setShapeNumbering(await shapeNumbering(source.flaUrl));
             return true;
+        },
+        frameAt(seekMs) {
+            if (!state)
+                return -1;
+            const timeline = state.renderer.timelineOf(state.source.item);
+            if (!timeline)
+                return -1;
+            const frames = Math.max(1, timeline.length);
+            const raw = Math.floor((seekMs / 1000) * state.source.fps + 1e-6);
+            return object.loopMode === "loop" ? raw % frames : Math.min(frames - 1, raw);
+        },
+        drawInto(ctx, boxToCanvas, seekMs, fitOverride) {
+            if (!state)
+                return;
+            const { source, renderer, loaded } = state;
+            const frame = this.frameAt(seekMs);
+            if (frame < 0)
+                return;
+            const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+            ctx.save();
+            ctx.setTransform(boxToCanvas.multiply(new DOMMatrix([fit.s, 0, 0, fit.s, fit.tx, fit.ty])));
+            renderer.setPartBase(boxToCanvas);
+            renderer.drawSymbol(ctx, source.item, frame);
+            ctx.restore();
+            last = { frame, fit };
         },
         draw(canvas, seekMs, resolution = 1, fitOverride, view) {
             if (!state)
@@ -248,6 +335,111 @@ function createNativeCharacter(object) {
         },
         palette(scope) { return state ? paletteOf(state.renderer, state.source.item, scope) : []; },
         relatives(hexIn, scope) { return state ? relativesOf(state.renderer, state.source.item, hexIn, scope) : { strokes: [], shadows: [], lights: [] }; },
+        stageSize() { return state ? { ...state.renderer.stage } : null; },
+        parts() { const at = rig(); return at ? at.renderer.rigParts(at.source.item).map(({ key, label }) => ({ key, label })) : null; },
+        partAt(x, y, tol = 0) {
+            if (!rig())
+                return null;
+            for (const [dx, dy] of [[0, 0], [tol, 0], [-tol, 0], [0, tol], [0, -tol]]) {
+                const key = partNear((x + dx) * exports.BOX_W, (y + dy) * exports.BOX_H);
+                if (key)
+                    return key;
+                if (!tol)
+                    break;
+            }
+            return "";
+        },
+        partHitTest(key, x, y) {
+            if (!rig())
+                return null;
+            return Boolean(partNear(x * exports.BOX_W, y * exports.BOX_H, key));
+        },
+        partBounds: (key) => boundsOf(key),
+        partsByStack(keys) {
+            const at = rig();
+            if (!at)
+                return null;
+            const list = at.renderer.rigParts(at.source.item);
+            if (keys?.length && keys.some((key) => !list.some((part) => part.key === key)))
+                return null;
+            return list.filter((part) => (keys?.length ? keys.includes(part.key) : !hiddenNow(part.key)) && boundsOf(part.key)).map(({ key, label }) => ({ key, label }));
+        },
+        partsInRect(x0, y0, x1, y1, container) {
+            const at = rig();
+            if (!at)
+                return null;
+            const touches = (key) => { const b = boundsOf(key); return Boolean(b && b.x <= x1 && b.x + b.width >= x0 && b.y <= y1 && b.y + b.height >= y0); };
+            if (container) {
+                const parent = at.renderer.target(at.source.item, container);
+                if (!parent?.item || parent.path == null)
+                    return null;
+                const pieces = at.renderer.childPieces(parent.item, parent.path).map((piece) => `${container}/${piece.id}`);
+                const keys = pieces.length ? pieces : at.renderer.shapesUnder(at.source.item, at.frame, container);
+                return keys.filter((key) => !hiddenNow(key) && touches(key));
+            }
+            return at.renderer.rigParts(at.source.item).filter((part) => !hiddenNow(part.key) && touches(part.key)).map((part) => part.key);
+        },
+        canNest() { return Boolean(rig() && state?.renderer.namesShapes); },
+        async prepareNesting() {
+            if (!state)
+                return false;
+            if (state.renderer.namesShapes)
+                return true;
+            const { renderer, source } = state;
+            const numbering = await shapeNumbering(source.flaUrl);
+            if (numbering && !renderer.namesShapes) {
+                renderer.setShapeNumbering(numbering);
+                extents.clear();
+                partBoxes.clear();
+            }
+            return Boolean(numbering);
+        },
+        subPartAt(parentKey, x, y, current, add) {
+            const at = rig();
+            if (!at || !at.renderer.namesShapes)
+                return null;
+            const px = x * exports.BOX_W, py = y * exports.BOX_H, { s, tx, ty } = at.fit;
+            const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+            ctx.setTransform(s, 0, 0, s, tx - px + 0.5, ty - py + 0.5);
+            at.renderer.setPartBase(new DOMMatrix().translate(-px + 0.5, -py + 0.5));
+            const found = at.renderer.subPartAt(ctx, at.source.item, at.frame, 0.5, 0.5, parentKey, current || "", add);
+            if (!found?.key)
+                return found;
+            return { ...found, bounds: boundsOf(found.key) ?? undefined };
+        },
+        partLabel(key) { const at = rig(); return at ? at.renderer.target(at.source.item, key)?.label ?? null : null; },
+        drawOnlyInto(ctx, boxToCanvas, seekMs, fitOverride, keys) {
+            if (!state)
+                return;
+            const { source, renderer, loaded } = state;
+            const frame = this.frameAt(seekMs);
+            if (frame < 0)
+                return;
+            const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+            ctx.save();
+            ctx.setTransform(boxToCanvas.multiply(new DOMMatrix([fit.s, 0, 0, fit.s, fit.tx, fit.ty])));
+            renderer.setPartBase(boxToCanvas);
+            renderer.drawOnly(ctx, source.item, frame, keys);
+            ctx.restore();
+        },
+        partSymbolName(key) {
+            const at = rig();
+            if (!at)
+                return null;
+            const part = at.renderer.rigParts(at.source.item).find((entry) => entry.key === key);
+            return part ? at.renderer.classOfItem(part.item) : null;
+        },
+        partsToSvg(keys) {
+            const at = rig();
+            if (!at)
+                return null;
+            if (!keys.length || keys.some((key) => !at.renderer.rigParts(at.source.item).some((part) => part.key === key)))
+                return null;
+            const { s, tx, ty } = at.fit, W = at.renderer.stage.width, H = at.renderer.stage.height;
+            const toStage = new DOMMatrix().scale(W / exports.BOX_W, H / exports.BOX_H);
+            const found = at.renderer.partsSvg(at.source.item, at.frame, keys, toStage.multiply(new DOMMatrix([s, 0, 0, s, tx, ty])), toStage);
+            return found ? { ...found, playerWidth: W, playerHeight: H } : null;
+        },
     };
 }
 // ---------- the colour tools' questions, for any drawing (the scene's character, or the level open in the native pose editor)
@@ -351,7 +543,10 @@ const bitmaps_1 = require("lib/fla/bitmaps");
 const render_1 = require("lib/native/render");
 const cache = new Map();
 async function loadNativeFromBlob(blob, name, onProgress) {
-    const doc = await (0, xfl_1.readFla)(blob, name, onProgress);
+    return loadedFrom(await (0, xfl_1.readFla)(blob, name, onProgress));
+}
+/** A read document's renderer: its pictures decoded, its art brushes loaded. */
+async function loadedFrom(doc) {
     const images = new Map();
     for (const [bitmapName, item] of doc.bitmaps) {
         const decoded = await (0, bitmaps_1.decodeBitmap)(item.data);
@@ -362,10 +557,79 @@ async function loadNativeFromBlob(blob, name, onProgress) {
     await renderer.loadBrushes();
     return { doc, renderer };
 }
+// ---- Read documents kept in the browser (IndexedDB), so a page opened again does not read the .fla again (reading Sardar.fla, 5.5 MB,
+// takes about half a second). A kept document is used only for the same file (its size and date) read by the same code
+// (FLA_READER_STAMP); otherwise the file is read and kept again. Nothing is sent anywhere: this is the browser's own storage.
+const STORE = "docs";
+let dbPromise = null;
+function keptDocs() {
+    if (!dbPromise)
+        dbPromise = new Promise((resolve) => {
+            try {
+                const open = indexedDB.open("cb-native-fla", 1);
+                open.onupgradeneeded = () => { open.result.createObjectStore(STORE); };
+                open.onsuccess = () => resolve(open.result);
+                open.onerror = () => resolve(null);
+                open.onblocked = () => resolve(null);
+            }
+            catch {
+                resolve(null);
+            }
+        });
+    return dbPromise;
+}
+async function keptDoc(url, key) {
+    const db = await keptDocs();
+    if (!db)
+        return null;
+    return new Promise((resolve) => {
+        try {
+            const request = db.transaction(STORE, "readonly").objectStore(STORE).get(url);
+            request.onsuccess = () => { const kept = request.result; resolve(kept && kept.key === key ? kept.doc : null); };
+            request.onerror = () => resolve(null);
+        }
+        catch {
+            resolve(null);
+        }
+    });
+}
+function keepDoc(url, key, doc) {
+    // After the character is on screen, when the page is idle: the symbols not read yet are read a few at a time (readFla reads a
+    // symbol when it is first used), then the whole document is stored (as a plain Map: the browser stores a Map's entries as they are).
+    const idle = (then) => {
+        if (typeof requestIdleCallback === "function")
+            requestIdleCallback((deadline) => then(() => deadline.timeRemaining()), { timeout: 4000 });
+        else
+            setTimeout(() => { const until = performance.now() + 8; then(() => until - performance.now()); }, 200);
+    };
+    const store = () => void keptDocs().then((db) => {
+        try {
+            db?.transaction(STORE, "readwrite").objectStore(STORE).put({ key, doc: { ...doc, symbols: new Map(doc.symbols) } }, url);
+        }
+        catch { /* full or closed: read again next time */ }
+    });
+    const symbols = doc.symbols;
+    const step = () => idle((left) => {
+        let first = true; // at least one each time, so a page that is never idle still gets there
+        if (!symbols.readMore || symbols.readMore(() => { const go = first || left() > 3; first = false; return go; }))
+            store();
+        else
+            step();
+    });
+    step();
+}
+/** For checks (tools/stage-c): how each .fla was loaded this page, and how long it took. */
+const noteLoad = (url, kept, ms, doc) => {
+    const w = globalThis;
+    (w.__CBS_FLA_LOADS__ || (w.__CBS_FLA_LOADS__ = [])).push({ url, kept, ms: Math.round(ms) });
+    // How many library symbols are still not read (readFla reads them when first used; keepDoc reads the rest when idle).
+    (w.__CBS_FLA_UNREAD__ || (w.__CBS_FLA_UNREAD__ = {}))[url] = () => Number(doc.symbols.unreadCount ?? 0);
+};
 function loadNativeDoc(url, onProgress) {
     let found = cache.get(url);
     if (!found) {
         found = (async () => {
+            const started = performance.now();
             const response = await fetch(url);
             if (!response.ok)
                 throw new Error(`The character's Animate file could not be loaded (${response.status}).`);
@@ -375,7 +639,22 @@ function loadNativeDoc(url, onProgress) {
                 name = decodeURIComponent(file);
             }
             catch { /* keep the raw name */ }
-            return loadNativeFromBlob(await response.blob(), name, onProgress);
+            // The same file (size and date) read by the same code: the kept document.
+            const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
+            const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}` : "";
+            const kept = key ? await keptDoc(url, key) : null;
+            if (kept) {
+                response.body?.cancel().catch(() => undefined);
+                const loaded = await loadedFrom(kept);
+                noteLoad(url, true, performance.now() - started, kept);
+                return loaded;
+            }
+            const doc = await (0, xfl_1.readFla)(await response.blob(), name, onProgress);
+            if (key)
+                keepDoc(url, key, doc);
+            const loaded = await loadedFrom(doc);
+            noteLoad(url, false, performance.now() - started, doc);
+            return loaded;
         })();
         found.catch(() => cache.delete(url)); // a failed load can be tried again
         cache.set(url, found);
@@ -401,7 +680,7 @@ async function findFlaUrl(timelineBase, documentName, sourceFolder) {
 defs["lib/fla/xfl"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.displayName = void 0;
+exports.FLA_READER_STAMP = exports.LibrarySymbols = exports.displayName = void 0;
 exports.xflNumber = xflNumber;
 exports.readFla = readFla;
 /**
@@ -715,7 +994,68 @@ function brushesOf(xml) {
     return out;
 }
 const text = (bytes) => (bytes ? new TextDecoder().decode(bytes) : "");
-/** Reads an .fla file. onProgress(0…1) is called as the library is read. */
+/**
+ * A document's library symbols, each read from its XML the first time it is asked for: a character's pose draws a few dozen of a
+ * library's hundreds, and reading them all took most of a .fla's load (Sardar.fla: ~540 of ~600 ms). Names, kinds and order are
+ * known at once (has, keys, size); get reads the one symbol; whatever walks the symbols themselves (values, entries, for…of, a copy)
+ * reads the rest first, so every use sees the same symbols as a library read whole.
+ */
+class LibrarySymbols extends Map {
+    constructor() {
+        super(...arguments);
+        this.unread = new Map();
+    }
+    /** A symbol to be read by `read` when it is first asked for. */
+    later(name, read) { super.set(name, undefined); this.unread.set(name, read); }
+    get(name) {
+        const read = this.unread.get(name);
+        if (read) {
+            this.unread.delete(name);
+            super.set(name, read());
+        }
+        return super.get(name);
+    }
+    set(name, symbol) { this.unread?.delete(name); return super.set(name, symbol); }
+    delete(name) { this.unread.delete(name); return super.delete(name); }
+    clear() { this.unread.clear(); super.clear(); }
+    /** How many symbols are not read yet. */
+    get unreadCount() { return this.unread.size; }
+    /** Reads symbols not read yet while `more()` says so (all of them when no `more`); true when none is left. */
+    readMore(more = () => true) {
+        for (const name of this.unread.keys()) {
+            if (!more())
+                break;
+            this.get(name);
+        }
+        return this.unread.size === 0;
+    }
+    values() { this.readMore(); return super.values(); }
+    entries() { this.readMore(); return super.entries(); }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(each, self) { this.readMore(); super.forEach(each, self); }
+}
+exports.LibrarySymbols = LibrarySymbols;
+const XML_ENTITY = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+/** An attribute of a tag's text as the XML parser gives it (white space as spaces, entities replaced). */
+function attributeOf(tag, name) {
+    const found = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`));
+    if (!found)
+        return null;
+    return (found[1] ?? found[2]).replace(/[\t\n\r]/g, " ").replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g, (whole, code) => code[0] === "#" ? String.fromCodePoint(parseInt(code[1] === "x" ? code.slice(2) : code.slice(1), code[1] === "x" ? 16 : 10)) : XML_ENTITY[code] ?? whole);
+}
+/** A library file's first tag (its root element): its name and text, from the start of the file only; null when it can't be found. */
+function rootTagOf(bytes) {
+    for (const length of [4096, bytes.length]) {
+        const head = new TextDecoder().decode(bytes.subarray(0, length)).replace(/<!--[\s\S]*?-->/g, "");
+        const found = head.match(/<([A-Za-z_][\w.:-]*)(?=[\s/>])[^>]*>/);
+        if (found)
+            return { name: found[1].split(":").pop(), tag: found[0] };
+        if (length >= bytes.length)
+            break;
+    }
+    return null;
+}
+/** Reads an .fla file. onProgress(0…1) is called as it is read. Library symbols are read when first used (LibrarySymbols). */
 async function readFla(file, name, onProgress) {
     const entries = await (0, zip_1.readZip)(new Uint8Array(await file.arrayBuffer()));
     const documentXml = text(entries.get("DOMDocument.xml"));
@@ -725,21 +1065,43 @@ async function readFla(file, name, onProgress) {
     const doc = parser.parseFromString(documentXml, "application/xml").documentElement;
     if (!doc || doc.localName !== "DOMDocument")
         throw new Error("The Animate document could not be read.");
-    const symbols = new Map();
+    const symbols = new LibrarySymbols();
     const libraryFiles = [...entries.keys()].filter((key) => key.startsWith("LIBRARY/") && key.endsWith(".xml"));
-    for (let index = 0; index < libraryFiles.length; index += 1) {
-        const root = parser.parseFromString(text(entries.get(libraryFiles[index])), "application/xml").documentElement;
-        if (root?.localName === "DOMSymbolItem") {
-            const symbolName = root.getAttribute("name") || libraryFiles[index].slice(8, -4);
+    const nameOfFile = new Map(), linkage = {};
+    for (const file of libraryFiles) {
+        const bytes = entries.get(file);
+        const readRoot = () => parser.parseFromString(text(bytes), "application/xml").documentElement;
+        const symbolOf = (root, symbolName) => {
             const warnings = new Set();
             const timeline = timelineOf(path_(root, "timeline", "DOMTimeline"), warnings);
-            symbols.set(symbolName, { name: symbolName, type: root.getAttribute("symbolType") || "movie clip", timeline, warnings: [...warnings] });
+            return { name: symbolName, type: root.getAttribute("symbolType") || "movie clip", timeline, warnings: [...warnings] };
+        };
+        const head = rootTagOf(bytes);
+        const named = head && attributeOf(head.tag, "name");
+        if (head && head.name !== "DOMSymbolItem")
+            continue;
+        if (head && named !== "") {
+            // The name and kind from the first tag; the timeline when the symbol is first used.
+            const symbolName = named || file.slice(8, -4);
+            symbols.later(symbolName, () => symbolOf(readRoot(), symbolName));
+            nameOfFile.set(file.slice(8, -4), symbolName);
+            const linked = attributeOf(head.tag, "linkageClassName");
+            if (linked)
+                linkage[symbolName] = linked;
+            continue;
         }
-        if (index % 20 === 19) {
-            onProgress?.((index + 1) / libraryFiles.length);
-            await new Promise((resolve) => setTimeout(resolve, 0));
+        // A first tag this can't read: the whole file, now (as before).
+        const root = readRoot();
+        if (root?.localName === "DOMSymbolItem") {
+            const symbolName = root.getAttribute("name") || file.slice(8, -4);
+            symbols.set(symbolName, symbolOf(root, symbolName));
+            nameOfFile.set(file.slice(8, -4), symbolName);
+            const linked = root.getAttribute("linkageClassName");
+            if (linked)
+                linkage[symbolName] = linked;
         }
     }
+    const libraryOrder = kids(child(doc, "symbols"), "Include").map((include) => (include.getAttribute("href") || "").replace(/\.xml$/i, "")).map((href) => nameOfFile.get(href) ?? href);
     const bitmaps = new Map();
     for (const item of kids(child(doc, "media"), "DOMBitmapItem")) {
         const itemName = item.getAttribute("name") || "";
@@ -761,9 +1123,21 @@ async function readFla(file, name, onProgress) {
     return {
         name: name.replace(/\.fla$/i, ""), width: num(doc.getAttribute("width"), 550), height: num(doc.getAttribute("height"), 400),
         fps: num(doc.getAttribute("frameRate"), 24), background: (doc.getAttribute("backgroundColor") || "#FFFFFF").toUpperCase(),
-        stage, symbols, brushes: brushesOf(text(entries.get("PaintBrushDefinitions.xml")) || undefined), bitmaps, binData, warnings: [...warnings],
+        stage, symbols, brushes: brushesOf(text(entries.get("PaintBrushDefinitions.xml")) || undefined), bitmaps, binData, warnings: [...warnings], libraryOrder, linkage,
     };
 }
+/**
+ * A stamp of the code that reads a .fla into a FlaDocument (this file and the zip reader). lib/native/loadDoc keeps read documents in
+ * the browser; one read by other code (an older version of these functions) is never used, it is read again.
+ */
+exports.FLA_READER_STAMP = (() => {
+    const source = [kids, child, path_, num, exports.displayName, xflNumber, matrixOf, parseEdges, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
+        fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < source.length; index += 1)
+        hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
+    return `${hash.toString(36)}-${source.length.toString(36)}`;
+})();
 
 };
 defs["lib/fla/zip"] = function (exports, require) {
@@ -1008,11 +1382,13 @@ const colour_1 = require("lib/native/colour");
 const names_1 = require("lib/native/names");
 const colour_2 = require("lib/native/colour");
 const evaluate_1 = require("lib/native/evaluate");
+const pieces_1 = require("lib/native/pieces");
 /** The box the player is shown in (lib/native/character.ts BOX_W / BOX_H). */
 const BOX_W = 720, BOX_H = 960;
 const stretchOf = (v) => Math.max(0.02, Number(v ?? 1) || 1);
 const isIdentity = (o) => !o.offsetX && !o.offsetY && !o.rotation && (o.scale == null || Number(o.scale) === 1) && !o.flipX && !o.skewX && !o.skewY && stretchOf(o.stretchX) === 1 && stretchOf(o.stretchY) === 1;
 exports.isIdentity = isIdentity;
+const labelOfName = (name) => { const label = name.replace(/([a-z])([A-Z])/g, "$1 $2"); return label.charAt(0).toUpperCase() + label.slice(1); };
 /** The colour a fill stands for when picking it: the colour of a solid, the first stop of a gradient; nothing when it is see-through. */
 const styleColour = (style) => (style.t === "solid" ? (style.alpha >= 0.05 ? style.color : null) : (style.stops.find((s) => s[2] >= 0.05)?.[1] ?? null));
 exports.styleColour = styleColour;
@@ -1041,6 +1417,10 @@ function pathOf(cmds) {
     }
     return p;
 }
+const svgNum = (v) => String(Math.round(v * 100) / 100);
+const svgMatrix = (m) => `matrix(${[m.a, m.b, m.c, m.d, m.e, m.f].map((v) => Math.round(v * 10000) / 10000).join(" ")})`;
+const svgD = (cmds) => cmds.map((c) => (c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNum(c[2])} ${svgNum(c[3])} ${svgNum(c[4])}` : `${c[0]}${svgNum(c[1])} ${svgNum(c[2])}`)).join("");
+const svgAlpha = (name, a) => (a < 0.999 ? ` ${name}="${svgNum(Math.max(0, a))}"` : "");
 function paint(ctx, style, path, rule, stroke = false) {
     if (style.t === "solid") {
         const colour = rgba(style.color, style.alpha);
@@ -1108,8 +1488,12 @@ class NativeRenderer {
         this.originalNames = new Map();
         /** While set, drawing tests shapes against one point instead of painting (see hitAt). */
         this.probe = null;
+        /** The export's name of the shape being drawn now ("" for pictures, shape tweens, or when shapes are not named). */
+        this.drawingName = "";
+        this.collecting = null;
         /** Library items whose Animate class is not their own name (a pose called "Symbol 1" that the player knows as "Sardar_01"). */
         this.classes = new Map();
+        this.exportClasses = null;
         this.partEdits = new Map();
         this.partBase = null;
         /** The player's stage size (the units part offsets are in); the box it is shown in is 720 × 960. */
@@ -1123,7 +1507,24 @@ class NativeRenderer {
         this.only = null;
         this.onlyRoot = "";
         this.insideKept = 0;
+        /** While a mask layer is drawn: masks always draw (they only cut what is under them), so a kept piece under one is not cut away. */
+        this.inMask = 0;
+        this.measuring = 0;
+        /** The part edits by the drawing path they apply to (a key naming several shapes puts its edit on each), for the pose `root`. */
+        this.editPaths = null;
+        /** Boxes of edited shape groups ("head/lips/shape_3+shape_7"), measured when their part is reached in this draw (they turn about one pivot). */
+        this.groupBoxes = new Map();
         this.pieceCache = new Map();
+        this.pieceLists = new Map();
+        this.childCache = new Map();
+        // ---- Shapes by the export's names (cb-animate-bridge.js shapesUnder: "shape", "shape_1"…), read from the export's script beside the .fla
+        // (lib/native/pieces.ts exportShapes: which shapes each layer shows at each keyframe). Without it drawn shapes have no name, and parts can
+        // only be looked into down to their named pieces.
+        this.shapeOrder = null;
+        this.shapeNames = new Map();
+        this.targets = new Map();
+        this.svg = null;
+        this.svgImages = new Map();
     }
     probeTest(ctx, path, style, stroke, rule) {
         const probe = this.probe;
@@ -1133,8 +1534,26 @@ class NativeRenderer {
         if (!color)
             return;
         const inside = stroke ? ctx.isPointInStroke(path, probe.x, probe.y) : ctx.isPointInPath(path, probe.x, probe.y, rule || "nonzero");
+        if (probe.within != null) {
+            // Inside a part: the piece the pixel belongs to (a named piece, else the drawn shape), as the bridge's cbSubPartAt.
+            if (!inside)
+                return;
+            const names = this.trail.map((t) => t.name);
+            if (this.drawingName)
+                names.push(this.drawingName);
+            const at = names.join("/");
+            if (!at.startsWith(probe.within))
+                return;
+            probe.hit = { color, stroke, trail: this.trail.map((t) => ({ ...t })) };
+            const piece = probe.pieces?.find((p) => at === p.path || at.startsWith(`${p.path}/`));
+            if (piece)
+                probe.subPiece = piece.id;
+            if (this.drawingName)
+                probe.subShape = at.slice(probe.within.length).split("/").join(".");
+            return;
+        }
         const part = this.partOf(this.inside[0], this.trail);
-        if (inside && (0, colour_2.scopeMatches)(probe.scope, this.trail, part))
+        if (inside && (!probe.partsOnly || part) && (0, colour_2.scopeMatches)(probe.scope, this.trail, part))
             probe.hit = { color, stroke, trail: this.trail.map((t) => ({ ...t })), part };
     }
     /**
@@ -1142,8 +1561,8 @@ class NativeRenderer {
      * colour (the file's, before any colour rule), whether it was an outline, and where in the pose it
      * sits. (x, y) is a device point of `ctx`, whose transform places the pose. Masks are not applied.
      */
-    hitAt(ctx, item, frame, x, y, scope) {
-        this.probe = { x, y, scope, hit: null };
+    hitAt(ctx, item, frame, x, y, scope, partsOnly = false) {
+        this.probe = { x, y, scope, hit: null, partsOnly };
         try {
             this.drawSymbol(ctx, item, frame);
             return this.probe.hit;
@@ -1153,6 +1572,71 @@ class NativeRenderer {
             this.trail = [];
             this.inside = [];
         }
+    }
+    /**
+     * Inside part `parentKey` (cbSubPartAt): the named piece drawn top-most at device point (x, y), else the drawn shape there (`add`:
+     * shapes only — Shift+click adds or removes it in the shape selection `current`). { key: "" } when nothing of the part is there;
+     * null when the part cannot be looked into.
+     */
+    subPartAt(ctx, root, frame, x, y, parentKey, current, add) {
+        const parent = this.target(root, parentKey);
+        if (!parent?.item || parent.path == null)
+            return null;
+        const pieces = add ? [] : this.childPieces(parent.item, parent.path);
+        const probe = { x, y, scope: "", hit: null, within: `${parent.path}/`, pieces, subPiece: null, subShape: null };
+        this.probe = probe;
+        try {
+            this.drawSymbol(ctx, root, frame);
+        }
+        finally {
+            this.probe = null;
+            this.trail = [];
+            this.inside = [];
+        }
+        const prefix = `${parentKey}/`;
+        let key = "";
+        if (!add && probe.subPiece)
+            key = prefix + probe.subPiece;
+        else if (probe.subShape) {
+            key = prefix + probe.subShape;
+            const rest = current.startsWith(prefix) ? current.slice(prefix.length) : "";
+            if (add && rest && !rest.includes("/") && !this.childPieces(parent.item, parent.path).some((c) => c.id === rest)) {
+                const ids = rest.split("+"), at = ids.indexOf(probe.subShape);
+                if (at >= 0)
+                    ids.splice(at, 1);
+                else
+                    ids.push(probe.subShape);
+                if (!ids.length)
+                    return { key: "" };
+                ids.sort();
+                key = prefix + ids.join("+");
+            }
+        }
+        if (!key)
+            return { key: "" };
+        const found = this.target(root, key);
+        return found ? { key, label: found.label } : null;
+    }
+    /** The drawn shapes inside part `parentKey` at `frame` (what a drag box picks in a part without named pieces), by their keys. */
+    shapesUnder(root, frame, parentKey) {
+        const parent = this.target(root, parentKey);
+        if (!parent?.item || parent.path == null || !this.shapeOrder)
+            return [];
+        const found = new Set(), within = `${parent.path}/`;
+        this.collecting = (at) => { if (at.startsWith(within))
+            found.add(`${parentKey}/${at.slice(within.length).split("/").join(".")}`); };
+        // Drawn as a probe far from everything (nothing is painted or hit), just to walk what shows at this frame.
+        this.probe = { x: -1e9, y: -1e9, scope: "", hit: null, within: "\u0000" };
+        try {
+            this.withOnly([parentKey], () => this.drawSymbol(new OffscreenCanvas(1, 1).getContext("2d"), root, frame));
+        }
+        finally {
+            this.probe = null;
+            this.collecting = null;
+            this.trail = [];
+            this.inside = [];
+        }
+        return [...found];
     }
     /** Every shape of the pose (all frames, every symbol inside it), once each, with where it sits when `scope` names a part; the whole character when scope is empty. */
     eachShape(item, scope, fn) {
@@ -1201,7 +1685,7 @@ class NativeRenderer {
                         }
                         if (el.k !== "instance")
                             return;
-                        trail.push({ cls: this.classFor(name), name: el.name || (0, names_1.autoNameAt)(names, lkey, key.i, e) });
+                        trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e) });
                         walk(el.item, depth + 1);
                         trail.pop();
                     });
@@ -1216,7 +1700,35 @@ class NativeRenderer {
         return out ? (0, colour_1.hexOf)(out) : color;
     }
     setColourRules(list) { this.rules = (0, colour_2.prepareRules)(list); }
-    classFor(item) { return this.classes.get(item) ?? (0, colour_2.classOf)(item); }
+    classFor(item) { return this.classes.get(item) ?? this.exportClassOf(item); }
+    /**
+     * The class Animate's HTML5 export gives a library symbol: its Linkage class, else its name without spaces and signs. Symbols whose
+     * names come out the same are told apart by "_1", "_2"… in the document's library order read from its end (checked against the
+     * exports of the characters in use: "Right forehand" → "Rightforehand", "Duplicate Items Folder/Right forehand" → "Rightforehand_1").
+     */
+    exportClassOf(item) {
+        if (!this.exportClasses) {
+            const named = new Map(), used = new Set(), linkage = this.doc.linkage || {};
+            for (const name of Object.values(linkage))
+                used.add(name);
+            for (const name of [...(this.doc.libraryOrder || [])].reverse()) {
+                if (named.has(name))
+                    continue;
+                if (linkage[name]) {
+                    named.set(name, linkage[name]);
+                    continue;
+                }
+                const base = (0, colour_2.classOf)(name);
+                let cls = base;
+                for (let n = 1; used.has(cls); n += 1)
+                    cls = `${base}_${n}`;
+                used.add(cls);
+                named.set(name, cls);
+            }
+            this.exportClasses = named;
+        }
+        return this.exportClasses.get(item) ?? (0, colour_2.classOf)(item);
+    }
     /** The player class a library item goes by (stepping into a part from the timeline goes by it). */
     classOfItem(item) { return this.classFor(item); }
     /**
@@ -1252,25 +1764,27 @@ class NativeRenderer {
             return this.only;
         this.onlyRoot = root;
         const keep = new Set(), path = new Set();
-        for (const [at, key] of this.piecesOf(root)) {
-            if (!this.onlyKeys.includes(key))
-                continue;
-            keep.add(at);
-            const names = at.split("/");
-            for (let k = 1; k < names.length; k += 1)
-                path.add(names.slice(0, k).join("/"));
+        for (const key of this.onlyKeys) {
+            for (const at of this.target(root, key)?.paths ?? []) {
+                keep.add(at);
+                const names = at.split("/");
+                for (let k = 1; k < names.length; k += 1)
+                    path.add(names.slice(0, k).join("/"));
+            }
         }
         this.only = keep.size ? { keep, path } : null;
         return this.only;
     }
     /** Part layers: "draw" (a kept part, or nothing is filtered), "path" (a piece on the way to one: draw it, its other pieces are left out) or "skip". */
     onlyState(el, autoName) {
-        if (this.insideKept || !this.onlyKeys.length)
+        if (this.insideKept || !this.onlyKeys.length || this.inMask)
             return "draw";
         const root = this.inside[0];
         const only = root ? this.onlyFor(root) : null;
         if (!only)
             return "draw";
+        if (el.k === "shape")
+            return autoName && only.keep.has([...this.trail.map((t) => t.name), autoName].join("/")) ? "draw" : "skip";
         if (el.k !== "instance")
             return "skip";
         const at = [...this.trail.map((t) => t.name), el.name || autoName].join("/");
@@ -1292,25 +1806,43 @@ class NativeRenderer {
      * half-size drawing of just that part.
      */
     boxOf(ctx, el, offset, override, autoName) {
+        return this.measure(ctx, (octx) => {
+            const savedOnly = this.insideKept;
+            this.insideKept = 1;
+            try {
+                this.drawElement(octx, el, offset, override, autoName);
+            }
+            finally {
+                this.insideKept = savedOnly;
+            }
+        });
+    }
+    /** The box (in box units) around what `paint` draws from where `ctx` is now, drawn unedited (swapped variants kept) on a half-size scratch. */
+    measure(ctx, paint) {
         if (!this.partBase)
             return null;
         const Q = 0.5, W = Math.round(BOX_W * Q), H = Math.round(BOX_H * Q);
         const off = new OffscreenCanvas(W, H), octx = off.getContext("2d", { willReadFrequently: true });
         // The parent's place in the box, then at half size.
         octx.setTransform(new DOMMatrix().scale(Q).multiply(this.partBase.inverse()).multiply(ctx.getTransform()));
-        const savedEdits = this.partEdits, savedProbe = this.probe;
+        const savedEdits = this.partEdits, savedProbe = this.probe, savedName = this.drawingName, savedCollect = this.collecting;
         // The part is measured as it is drawn, so a swapped variant is measured with its own artwork (as the player does).
         this.partEdits = new Map([...savedEdits].flatMap(([k, o]) => (o.swapSymbol ? [[k, { swapSymbol: o.swapSymbol }]] : [])));
         this.probe = null;
-        const savedOnly = this.insideKept;
-        this.insideKept = 1;
+        this.collecting = null;
+        const savedSvg = this.svg;
+        this.svg = null;
+        this.measuring += 1;
         try {
-            this.drawElement(octx, el, offset, override, autoName);
+            paint(octx);
         }
         finally {
+            this.measuring -= 1;
             this.partEdits = savedEdits;
             this.probe = savedProbe;
-            this.insideKept = savedOnly;
+            this.svg = savedSvg;
+            this.drawingName = savedName;
+            this.collecting = savedCollect;
         }
         const data = octx.getImageData(0, 0, W, H).data;
         let x0 = W, y0 = H, x1 = -1, y1 = -1;
@@ -1330,25 +1862,65 @@ class NativeRenderer {
             return null;
         return { x0: x0 / Q, y0: y0 / Q, x1: (x1 + 1) / Q, y1: (y1 + 1) / Q };
     }
-    /** The part edit that applies to this instance (a top-level rig piece of the pose), as a canvas transform to lay over it. */
+    /** Inside an instance being drawn: the edited shape groups that sit directly in it are measured together (one box, one pivot), as the bridge does. */
+    measureGroups(ctx, timeline, frame) {
+        const root = this.inside[0];
+        if (!root)
+            return;
+        const here = this.trail.map((t) => t.name).join("/");
+        const groups = new Set();
+        for (const found of this.editsAt(root).values())
+            if (found.group && found.group.parentPath === here && !(0, exports.isIdentity)(found.edit))
+                groups.add(found.key);
+        for (const key of groups) {
+            this.groupBoxes.set(key, this.measure(ctx, (octx) => {
+                const saved = { keys: this.onlyKeys, only: this.only, root: this.onlyRoot, kept: this.insideKept };
+                this.setOnlyParts([key]);
+                this.insideKept = 0;
+                try {
+                    this.drawTimeline(octx, timeline, frame);
+                }
+                finally {
+                    this.onlyKeys = saved.keys;
+                    this.only = saved.only;
+                    this.onlyRoot = saved.root;
+                    this.insideKept = saved.kept;
+                }
+            }));
+        }
+    }
+    editsAt(root) {
+        if (this.editPaths && this.editPaths.root === root && this.editPaths.from === this.partEdits)
+            return this.editPaths.map;
+        const map = new Map();
+        for (const [key, edit] of this.partEdits) {
+            const found = this.target(root, key);
+            if (found)
+                for (const at of found.paths)
+                    map.set(at, { key, edit, group: found.paths.length > 1 ? found : null });
+        }
+        this.editPaths = { root, from: this.partEdits, map };
+        return map;
+    }
+    /** The part edit that applies to this element (a rig part, a piece or a drawn shape inside one), as a canvas transform to lay over it. */
     partEditFor(ctx, el, offset, override, autoName) {
         const root = this.inside[0];
         if (!root || !this.partBase)
             return undefined;
-        const names = [...this.trail.map((t) => t.name), el.name || autoName];
+        const names = [...this.trail.map((t) => t.name), (el.k === "instance" && el.name) || autoName];
         if (names.some((n) => !n))
             return undefined;
-        const key = this.piecesOf(root).get(names.join("/"));
-        const edit = key ? this.partEdits.get(key) : undefined;
+        const found = this.editsAt(root).get(names.join("/"));
+        const edit = found?.edit;
         if (!edit)
             return undefined;
         if (edit.visible === false)
             return { hide: true };
         // A same-character variant: the part keeps its place, motion and edit, and draws another library symbol's artwork in its own space.
-        const swap = edit.swapSymbol ? this.swapItemOf(String(edit.swapSymbol)) : undefined;
+        const swap = el.k === "instance" && edit.swapSymbol && !found.key.includes("/") ? this.swapItemOf(String(edit.swapSymbol)) : undefined;
         if ((0, exports.isIdentity)(edit))
             return swap ? { hide: false, swap } : undefined;
-        const box = this.boxOf(ctx, el, offset, override, autoName);
+        const box = found.group ? this.groupBoxes.get(found.key) : this.boxOf(ctx, el, offset, override, autoName);
         if (!box)
             return swap ? { hide: false, swap } : undefined;
         const th = (Number(edit.rotation || 0) * Math.PI) / 180, c = Math.cos(th), sn = Math.sin(th);
@@ -1373,31 +1945,7 @@ class NativeRenderer {
         let found = this.pieceCache.get(root);
         if (found)
             return found;
-        const collect = (item, path, depth, out) => {
-            const timeline = this.doc.symbols.get(item)?.timeline ?? this.timelineOf(item);
-            if (!timeline)
-                return;
-            const names = this.namesOf(item);
-            // Display order, back to front: the bottom layer first.
-            for (let li = timeline.layers.length - 1; li >= 0; li -= 1) {
-                const layer = timeline.layers[li];
-                if (layer.type === "folder" || layer.type === "guide")
-                    continue;
-                const state = (0, evaluate_1.layerStateAt)(layer, 0);
-                if (!state)
-                    continue;
-                state.key.elements.forEach((el, e) => {
-                    if (el.k !== "instance")
-                        return;
-                    const at = [...path, el.name || (0, names_1.autoNameAt)(names, (0, names_1.layerKey)(timeline.layers, li), state.key.i, e)];
-                    const name = (0, colour_2.partNameOfClass)((0, colour_2.classOf)(el.item));
-                    if (name)
-                        out.push({ path: at, name, item: el.item });
-                    else if (depth < 6)
-                        collect(el.item, at, depth + 1, out);
-                });
-            }
-        };
+        const collect = (item, path, depth, out) => this.collectNamed(item, path, depth, out);
         let pieces = [];
         collect(root, [], 0, pieces);
         for (let i = 0; i < 3 && pieces.length === 1; i += 1) {
@@ -1408,6 +1956,7 @@ class NativeRenderer {
             pieces = inner;
         }
         found = new Map();
+        const list = [];
         if (pieces.length >= 2) {
             const used = new Set();
             for (const piece of pieces) {
@@ -1417,10 +1966,347 @@ class NativeRenderer {
                     key = lower + n++;
                 used.add(key);
                 found.set(piece.path.join("/"), key);
+                const label = piece.name.replace(/([a-z])([A-Z])/g, "$1 $2");
+                list.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1), item: piece.item, path: piece.path.join("/") });
             }
         }
         this.pieceCache.set(root, found);
+        this.pieceLists.set(root, list);
         return found;
+    }
+    /** The rig's parts in display order (back to front), with the player's labels ("Left Arm") and the library symbol each is drawn from; empty when the pose has no named rig. */
+    rigParts(root) { this.piecesOf(root); return this.pieceLists.get(root) || []; }
+    /** The top-most named pieces under `item` (first frame, back to front), looking through unnamed wrappers (the bridge's namedPieces). */
+    collectNamed(item, path, depth, out) {
+        const timeline = this.doc.symbols.get(item)?.timeline ?? this.timelineOf(item);
+        if (!timeline)
+            return;
+        const names = this.namesOf(item);
+        // Display order, back to front: the bottom layer first.
+        for (let li = timeline.layers.length - 1; li >= 0; li -= 1) {
+            const layer = timeline.layers[li];
+            if (layer.type === "folder" || layer.type === "guide")
+                continue;
+            const state = (0, evaluate_1.layerStateAt)(layer, 0);
+            if (!state)
+                continue;
+            state.key.elements.forEach((el, e) => {
+                if (el.k !== "instance")
+                    return;
+                const at = [...path, this.nameAt(item, names, (0, names_1.layerKey)(timeline.layers, li), layer, li, state.key, e)];
+                const name = (0, colour_2.partNameOfClass)(this.classFor(el.item));
+                if (name)
+                    out.push({ path: at, name, item: el.item });
+                else if (depth < 6)
+                    this.collectNamed(el.item, at, depth + 1, out);
+            });
+        }
+    }
+    /** The named pieces inside the instance at `path` (drawn from `item`), with the ids the bridge's childPieces gives them ("hair", "eyes2"). */
+    childPieces(item, path) {
+        const cacheKey = `${item}\u0000${path}`;
+        let list = this.childCache.get(cacheKey);
+        if (list)
+            return list;
+        const found = [];
+        this.collectNamed(item, path.split("/"), 0, found);
+        const used = new Set();
+        list = found.map((piece) => {
+            const lower = piece.name.charAt(0).toLowerCase() + piece.name.slice(1);
+            let id = lower, n = 2;
+            while (used.has(id))
+                id = lower + n++;
+            used.add(id);
+            return { id, label: labelOfName(piece.name), item: piece.item, path: piece.path.join("/") };
+        });
+        this.childCache.set(cacheKey, list);
+        return list;
+    }
+    setShapeNumbering(table) {
+        // Instance names can change with it (the export's own names win), so everything worked out from paths is worked out again.
+        this.shapeOrder = table;
+        this.shapeNames.clear();
+        this.targets.clear();
+        this.editPaths = null;
+        this.onlyRoot = "";
+        this.pieceCache.clear();
+        this.pieceLists.clear();
+        this.childCache.clear();
+    }
+    get namesShapes() { return Boolean(this.shapeOrder); }
+    /** The library symbol a class names (what the export's script is about). */
+    itemOfClass(cls) {
+        for (const item of this.doc.symbols.keys())
+            if (this.classFor(item) === cls)
+                return item;
+        return null;
+    }
+    exportNameOf(item, layer, key, el) {
+        // Only the file's own timelines are named (an edited one is no longer what the export was made from).
+        if (!this.shapeOrder || this.overrides.has(item))
+            return "";
+        let names = this.shapeNames.get(item);
+        if (!names) {
+            names = new Map();
+            const timeline = this.doc.symbols.get(item)?.timeline, blocks = this.shapeOrder.get(this.classFor(item));
+            if (timeline && blocks) {
+                // The export's layers in the file's order (top first), by name ("Layer 1" is written "Layer_1"); layers it left out are skipped.
+                const plain = (name) => name.replace(/[^A-Za-z0-9]/g, "_");
+                let next = 0;
+                timeline.layers.forEach((l, li) => {
+                    if (l.type === "folder" || l.type === "guide")
+                        return;
+                    const wanted = plain(l.fileName ?? l.name);
+                    let j = next;
+                    while (j < blocks.length && plain(blocks[j].layer) !== wanted)
+                        j += 1;
+                    if (j >= blocks.length)
+                        return;
+                    next = j + 1;
+                    l.frames.forEach((k, ki) => {
+                        // Shapes and made-up instance names (unnamed instances and pictures) are matched kind by kind, in drawing order.
+                        const shapes = k.elements.flatMap((e, ei) => (e.k === "shape" ? [ei] : []));
+                        const unnamed = k.elements.flatMap((e, ei) => ((e.k === "instance" && !e.name) || e.k === "bitmap" ? [ei] : []));
+                        if (!shapes.length && !unnamed.length)
+                            return;
+                        const shown = (0, pieces_1.exportShownAt)(blocks[j], k.i);
+                        const shownShapes = shown.filter((n) => n.startsWith("shape")), shownInstances = shown.filter((n) => n.startsWith("instance"));
+                        if (shownShapes.length === shapes.length)
+                            shapes.forEach((ei, n) => names.set(`${li}:${ki}:${ei}`, shownShapes[n]));
+                        if (shownInstances.length === unnamed.length)
+                            unnamed.forEach((ei, n) => names.set(`${li}:${ki}:${ei}`, shownInstances[n]));
+                    });
+                });
+            }
+            this.shapeNames.set(item, names);
+        }
+        return names.get(`${layer}:${key}:${el}`) ?? "";
+    }
+    /**
+     * The name the player knows element `e` of keyframe `key` (layer `li` of `item`) by: its own instance name, else the export's made-up name
+     * when the export's script has been read (lib/native/pieces.ts exportShapes), else names.ts's count (instances; shapes have none then).
+     */
+    nameAt(item, names, lkey, layer, li, key, e) {
+        const el = key.elements[e];
+        if (el?.k === "instance" && el.name)
+            return el.name;
+        if (this.shapeOrder && li >= 0) {
+            const ki = layer.frames.indexOf(key), found = ki >= 0 ? this.exportNameOf(item, li, ki, e) : "";
+            if (found)
+                return found;
+        }
+        return el?.k === "instance" ? (0, names_1.autoNameAt)(names, lkey, key.i, e) : "";
+    }
+    /** What part key `key` names in the pose `root` (cb-animate-bridge.js resolvePart); null when it names nothing this drawing can find. */
+    target(root, key) {
+        const cacheKey = `${root}\u0000${key}`;
+        if (this.targets.has(cacheKey))
+            return this.targets.get(cacheKey);
+        let found = null;
+        const cut = key.lastIndexOf("/");
+        if (key.includes("|"))
+            found = null;
+        else if (cut < 0) {
+            const part = this.rigParts(root).find((p) => p.key === key);
+            if (part)
+                found = { key, label: part.label, paths: [part.path], item: part.item, path: part.path };
+        }
+        else {
+            const parent = this.target(root, key.slice(0, cut)), seg = key.slice(cut + 1);
+            if (parent?.item && parent.path != null && seg) {
+                const piece = this.childPieces(parent.item, parent.path).find((c) => c.id === seg);
+                if (piece)
+                    found = { key, label: `${parent.label} › ${piece.label}`, paths: [piece.path], item: piece.item, path: piece.path };
+                else if (this.shapeOrder) {
+                    const ids = seg.split("+").filter(Boolean);
+                    if (ids.length && ids.every((id) => /^\w+(\.\w+)*$/.test(id))) {
+                        found = { key, label: `${parent.label} › ${ids.length > 1 ? `${ids.length} shapes` : "Shape"}`, paths: ids.map((id) => `${parent.path}/${id.split(".").join("/")}`), parentPath: parent.path };
+                    }
+                }
+            }
+        }
+        this.targets.set(cacheKey, found);
+        return found;
+    }
+    /** Runs `fn` drawing only the rig parts `keys` (as part layers do), then puts the part layers back. */
+    withOnly(keys, fn) {
+        const saved = { keys: this.onlyKeys, only: this.only, root: this.onlyRoot, kept: this.insideKept };
+        this.setOnlyParts(keys);
+        this.insideKept = 0;
+        try {
+            return fn();
+        }
+        finally {
+            this.onlyKeys = saved.keys;
+            this.only = saved.only;
+            this.onlyRoot = saved.root;
+            this.insideKept = saved.kept;
+        }
+    }
+    /** Draws only the parts (or pieces) `keys` of the pose at `frame`, with the part edits (the entered part over its washed-out character). */
+    drawOnly(ctx, root, frame, keys) {
+        const known = keys.filter((key) => this.target(root, key));
+        if (known.length)
+            this.withOnly(known, () => this.drawSymbol(ctx, root, frame));
+    }
+    /**
+     * The rig part drawn top-most at device point (x, y) of `ctx` (whose transform places the pose; partBase must be set for the same
+     * canvas), with the part edits: what a click on the drawing picks. Only rig parts count (loose art drawn over a part does not hide
+     * it, as in the player); with `only`, just that part is looked at. Null when no part is there.
+     */
+    partAt(ctx, root, frame, x, y, only) {
+        const look = () => this.hitAt(ctx, root, frame, x, y, "", true)?.part ?? null;
+        if (!only)
+            return look();
+        if (!this.target(root, only))
+            return null;
+        return this.withOnly([only], look);
+    }
+    /**
+     * Where the rig part `key` is drawn unedited (its swapped symbol kept) at `frame`, in the units of `toPixels` (which places the pose
+     * on a `width` × `height` scratch canvas, `scale` scratch pixels per unit): the box around its pixels. Null when it draws nothing.
+     */
+    partBox(root, frame, key, toPixels, partBase, width, height, scale) {
+        if (!this.target(root, key))
+            return null;
+        const scratch = new OffscreenCanvas(Math.max(1, width), Math.max(1, height)), ctx = scratch.getContext("2d", { willReadFrequently: true });
+        if (!ctx)
+            return null;
+        const savedEdits = this.partEdits, savedBase = this.partBase;
+        // A top-level part is measured unedited; a piece inside one where its parents' edits put it (its own edit left out), as the bridge.
+        this.partEdits = key.includes("/")
+            ? new Map([...savedEdits].filter(([k]) => k !== key))
+            : new Map([...savedEdits].flatMap(([k, o]) => (o.swapSymbol ? [[k, { swapSymbol: o.swapSymbol }]] : [])));
+        this.partBase = partBase;
+        try {
+            ctx.setTransform(toPixels);
+            this.withOnly([key], () => this.drawSymbol(ctx, root, frame));
+        }
+        finally {
+            this.partEdits = savedEdits;
+            this.partBase = savedBase;
+        }
+        const data = ctx.getImageData(0, 0, scratch.width, scratch.height).data;
+        let x0 = scratch.width, y0 = scratch.height, x1 = -1, y1 = -1;
+        for (let y = 0; y < scratch.height; y += 1)
+            for (let x = 0; x < scratch.width; x += 1)
+                if (data[(y * scratch.width + x) * 4 + 3] > 12) {
+                    if (x < x0)
+                        x0 = x;
+                    if (x > x1)
+                        x1 = x;
+                    if (y < y0)
+                        y0 = y;
+                    if (y > y1)
+                        y1 = y;
+                }
+        return x1 < 0 ? null : { x0: x0 / scale, y0: y0 / scale, x1: (x1 + 1) / scale, y1: (y1 + 1) / scale };
+    }
+    svgSkip(what) { if (this.svg)
+        this.svg.skipped[what] = (this.svg.skipped[what] || 0) + 1; }
+    svgGrow(m, x, y, pad = 0) {
+        const box = this.svg.box, px = m.a * x + m.c * y + m.e, py = m.b * x + m.d * y + m.f;
+        box.x0 = Math.min(box.x0, px - pad);
+        box.y0 = Math.min(box.y0, py - pad);
+        box.x1 = Math.max(box.x1, px + pad);
+        box.y1 = Math.max(box.y1, py + pad);
+    }
+    svgPaint(style) {
+        if (style.t === "solid")
+            return `"${style.color}"`;
+        const out = this.svg, id = `g${out.ids++}`, R = GRADIENT_HALF;
+        const stops = style.stops.map(([ratio, colour, alpha]) => `<stop offset="${svgNum(Math.max(0, Math.min(1, ratio)))}" stop-color="${colour}"${svgAlpha("stop-opacity", alpha)}/>`).join("");
+        const gt = `gradientTransform="${svgMatrix(new DOMMatrix([...style.m]))}"`;
+        out.defs.push(style.t === "linear"
+            ? `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${-R}" y1="0" x2="${R}" y2="0" ${gt}>${stops}</linearGradient>`
+            : `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="${R}" fx="${svgNum(style.focal * R)}" fy="0" ${gt}>${stops}</radialGradient>`);
+        return `"url(#${id})"`;
+    }
+    /** One fill (or, with `stroke`, one outline) as an SVG path where `ctx` would draw it. Inside a mask only the fills' outlines are written (a clip path). */
+    svgPath(ctx, paths, style, evenOdd, stroke) {
+        const out = this.svg;
+        if (!paths.length)
+            return;
+        if (out.clipping) {
+            if (!stroke)
+                out.body.push(`<path transform="${svgMatrix(ctx.getTransform())}" d="${paths.map(svgD).join("")}"${evenOdd ? ' clip-rule="evenodd"' : ""}/>`);
+            return;
+        }
+        const m = ctx.getTransform(), a = ctx.globalAlpha;
+        if (a <= 0)
+            return;
+        const width = stroke ? Math.max(stroke.w, 0.05) : 0, half = (width * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c))) / 2;
+        for (const cmds of paths)
+            for (const c of cmds)
+                for (let i = 1; i + 1 < c.length; i += 2)
+                    this.svgGrow(m, c[i], c[i + 1], half);
+        const head = `<path transform="${svgMatrix(m)}" d="${paths.map(svgD).join("")}"${svgAlpha("opacity", a)}`;
+        if (!stroke) {
+            out.body.push(`${head} fill=${this.svgPaint(style)}${style.t === "solid" ? svgAlpha("fill-opacity", style.alpha) : ""}${evenOdd ? ' fill-rule="evenodd"' : ""}/>`);
+            return;
+        }
+        // An outline with a gradient is drawn in its first colour (as on the canvas).
+        const solid = style.t === "solid" ? style : { t: "solid", color: style.stops[0]?.[1] || "#000000", alpha: style.stops[0]?.[2] ?? 1 };
+        const join = stroke.joints === "miter" ? "miter" : stroke.joints === "bevel" ? "bevel" : "round";
+        out.body.push(`${head} fill="none" stroke=${this.svgPaint(solid)}${svgAlpha("stroke-opacity", solid.t === "solid" ? solid.alpha : 1)} stroke-width="${svgNum(width)}" stroke-linecap="${CAPS[stroke.caps] || "round"}" stroke-linejoin="${join}" stroke-miterlimit="${svgNum(stroke.miter || 3)}"/>`);
+    }
+    svgImage(ctx, item, image) {
+        const out = this.svg;
+        if (out.clipping)
+            return;
+        let url = this.svgImages.get(item);
+        if (url == null) {
+            try {
+                const c = document.createElement("canvas");
+                c.width = image.width;
+                c.height = image.height;
+                c.getContext("2d").drawImage(image, 0, 0);
+                url = c.toDataURL("image/png");
+            }
+            catch {
+                url = "";
+            }
+            this.svgImages.set(item, url);
+        }
+        if (!url) {
+            this.svgSkip("bitmap");
+            return;
+        }
+        const m = ctx.getTransform();
+        this.svgGrow(m, 0, 0);
+        this.svgGrow(m, image.width, 0);
+        this.svgGrow(m, 0, image.height);
+        this.svgGrow(m, image.width, image.height);
+        out.body.push(`<image transform="${svgMatrix(m)}" width="${image.width}" height="${image.height}" href="${url}"${svgAlpha("opacity", ctx.globalAlpha)}/>`);
+    }
+    /**
+     * Distribute as Still: the rig parts `keys` of the pose at `frame` as vector SVG, exactly as drawn now (part edits and colour rules
+     * included), in the units `toUnits` places the pose in (partBase: the box in the same units). Masks become clip paths; art brushes
+     * are written as plain outlines (counted in `skipped`). Null when the parts draw nothing.
+     */
+    partsSvg(root, frame, keys, toUnits, partBase) {
+        const known = this.partKeys(root), wanted = keys.filter((k) => known.has(k));
+        if (!wanted.length)
+            return null;
+        const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+        const out = { body: [], defs: [], ids: 0, clipping: 0, skipped: {}, box: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
+        const savedBase = this.partBase;
+        this.svg = out;
+        this.partBase = partBase;
+        try {
+            ctx.setTransform(toUnits);
+            this.withOnly(wanted, () => this.drawSymbol(ctx, root, frame));
+        }
+        finally {
+            this.svg = null;
+            this.partBase = savedBase;
+        }
+        const box = out.box;
+        if (!isFinite(box.x0) || box.x1 <= box.x0 || box.y1 <= box.y0)
+            return null;
+        const pad = 2, x = Math.floor(box.x0 - pad), y = Math.floor(box.y0 - pad), w = Math.ceil(box.x1 + pad) - x, h = Math.ceil(box.y1 + pad) - y;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${[x, y, w, h].join(" ")}">${out.defs.length ? `<defs>${out.defs.join("")}</defs>` : ""}${out.body.join("")}</svg>`;
+        return { svg, x, y, width: w, height: h, skipped: out.skipped };
     }
     /** The rig part keys the pose `root` has (what part edits and part layers can name). */
     partKeys(root) { return new Set(this.piecesOf(root).values()); }
@@ -1460,13 +2346,15 @@ class NativeRenderer {
             this.stats.missing.add(item);
             return;
         }
+        if (!this.inside.length && !this.measuring)
+            this.groupBoxes.clear();
         this.inside.push(item);
         this.drawTimeline(ctx, timeline, frame);
         this.inside.pop();
     }
     drawBrush(ctx, style, x0, y0, x1, y1) {
         const img = style.brush ? this.brushImages.get(style.brush) : undefined;
-        if (!img)
+        if (!img || this.svg)
             return false;
         const length = Math.hypot(x1 - x0, y1 - y0);
         if (length < 0.01)
@@ -1484,6 +2372,16 @@ class NativeRenderer {
             const build = (list) => list.map((entry) => { const p = new Path2D(); entry.paths.forEach((c) => p.addPath(pathOf(c))); return p; });
             cached = { fills: build(el.fills), strokes: build(el.strokes) };
             this.pathCache.set(el, cached);
+        }
+        if (this.svg) {
+            const rules = this.rulesHere();
+            ctx.save();
+            ctx.transform(...el.m);
+            el.fills.forEach((f) => this.svgPath(ctx, f.paths, (0, colour_2.recolourFill)(f.style, rules, false), true));
+            el.strokes.forEach((s0) => { const st = (0, colour_2.recolourStroke)(s0.style, rules); if (st.brush)
+                this.svgSkip("art brush"); this.svgPath(ctx, s0.paths, st.fill, false, st); });
+            ctx.restore();
+            return;
         }
         if (this.probe) {
             ctx.save();
@@ -1520,25 +2418,34 @@ class NativeRenderer {
         const A = this.stylesOf(key), B = this.stylesOf(next), rules = this.rulesHere();
         const groups = new Map();
         for (const seg of key.morph || []) {
-            const p = new Path2D();
             const x0 = (0, evaluate_1.lerp)(seg.a[0], seg.b[0], t), y0 = (0, evaluate_1.lerp)(seg.a[1], seg.b[1], t);
             let x1 = x0, y1 = y0;
-            p.moveTo(x0, y0);
+            const cmds = [["M", x0, y0]];
             for (const c of seg.curves) {
                 x1 = (0, evaluate_1.lerp)(c[3], c[7], t);
                 y1 = (0, evaluate_1.lerp)(c[4], c[8], t);
-                if (c[0])
-                    p.lineTo(x1, y1);
-                else
-                    p.quadraticCurveTo((0, evaluate_1.lerp)(c[1], c[5], t), (0, evaluate_1.lerp)(c[2], c[6], t), x1, y1);
+                cmds.push(c[0] ? ["L", x1, y1] : ["Q", (0, evaluate_1.lerp)(c[1], c[5], t), (0, evaluate_1.lerp)(c[2], c[6], t), x1, y1]);
             }
             const k = `${seg.f1}|${seg.f2}|${seg.s1}|${seg.s2}`;
-            const group = groups.get(k) || groups.set(k, { seg, path: new Path2D(), ends: [] }).get(k);
-            group.path.addPath(p);
+            const group = groups.get(k) || groups.set(k, { seg, path: new Path2D(), paths: [], ends: [] }).get(k);
+            if (this.svg)
+                group.paths.push(cmds);
+            else
+                group.path.addPath(pathOf(cmds));
             group.ends.push([x0, y0, x1, y1]);
         }
-        for (const { seg, path, ends } of groups.values()) {
+        for (const { seg, path, paths, ends } of groups.values()) {
             const fa = A.fills[seg.f1], fb = B.fills[seg.f2] || fa;
+            if (this.svg) {
+                if (fa) {
+                    this.svgPath(ctx, paths, (0, colour_2.recolourFill)(mixFill(fa, fb, t), rules, false), true);
+                    continue;
+                }
+                const sa = A.strokes[seg.s1], sb = B.strokes[seg.s2] || sa;
+                if (sa)
+                    this.svgPath(ctx, paths, (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true), false, { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t) });
+                continue;
+            }
             if (this.probe) {
                 if (fa)
                     this.probeTest(ctx, path, mixFill(fa, fb, t), false, "evenodd");
@@ -1570,15 +2477,51 @@ class NativeRenderer {
         if (only === "skip")
             return;
         if (el.k === "shape") {
-            this.drawShape(ctx, el);
+            // A drawn shape edited on its own inside a part (its export name is its key's last step).
+            const part = this.partEdits.size && autoName ? this.partEditFor(ctx, el, offset, override, autoName) : undefined;
+            if (part?.hide)
+                return;
+            if (this.collecting && autoName)
+                this.collecting([...this.trail.map((t) => t.name), autoName].join("/"));
+            this.drawingName = autoName;
+            try {
+                if (!part?.m) {
+                    this.drawShape(ctx, el);
+                    return;
+                }
+                ctx.save();
+                ctx.setTransform(part.m.multiply(ctx.getTransform()));
+                this.drawShape(ctx, el);
+                ctx.restore();
+            }
+            finally {
+                this.drawingName = "";
+            }
             return;
         }
         if (el.k === "bitmap") {
-            if (this.probe)
-                return;
             const image = this.assets.images.get(el.item);
+            if (this.probe) {
+                // Picking a part: a picture counts where it covers the point (the colour tools look at shapes only).
+                if (!image || !this.probe.partsOnly)
+                    return;
+                ctx.save();
+                ctx.transform(...(override?.m || el.m));
+                const r = new Path2D();
+                r.rect(0, 0, image.width, image.height);
+                this.probeTest(ctx, r, { t: "solid", color: "#000000", alpha: 1 }, false);
+                ctx.restore();
+                return;
+            }
             if (!image) {
                 this.stats.missing.add(el.item);
+                return;
+            }
+            if (this.svg) {
+                ctx.save();
+                ctx.transform(...(override?.m || el.m));
+                this.svgImage(ctx, el.item, image);
+                ctx.restore();
                 return;
             }
             ctx.save();
@@ -1610,10 +2553,13 @@ class NativeRenderer {
         }
         this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "" });
         this.inside.push(item);
+        const innerAt = (0, evaluate_1.innerFrame)(el, offset, timeline.length);
+        if (this.partEdits.size && this.partBase && !this.measuring)
+            this.measureGroups(ctx, timeline, innerAt);
         if (only === "draw" && this.onlyKeys.length)
             this.insideKept += 1;
         try {
-            this.drawTimeline(ctx, timeline, (0, evaluate_1.innerFrame)(el, offset, timeline.length));
+            this.drawTimeline(ctx, timeline, innerAt);
         }
         finally {
             if (only === "draw" && this.onlyKeys.length)
@@ -1623,7 +2569,7 @@ class NativeRenderer {
         this.trail.pop();
         ctx.restore();
     }
-    drawLayer(ctx, layer, frame, length, lkey = "") {
+    drawLayer(ctx, layer, frame, length, lkey = "", li = -1) {
         if (layer.off)
             return;
         // The playhead loops: past the end the layer shows frame % length. A keyframe that holds the
@@ -1635,8 +2581,9 @@ class NativeRenderer {
         const offset = key.i === 0 && key.d >= length && !next ? frame - key.i : state.offset;
         const t = (0, evaluate_1.tweenProgress)(state);
         // What the player calls each unnamed instance, for part-scoped colour rules (only worked out when there are rules).
-        const names = (this.rules.length || this.partEdits.size || this.onlyKeys.length || this.probe?.scope) && lkey ? this.namesOf(this.inside[this.inside.length - 1]) : undefined;
-        const auto = (e) => (names ? (0, names_1.autoNameAt)(names, lkey, key.i, e) : "");
+        const owner = this.inside[this.inside.length - 1];
+        const names = (this.rules.length || this.partEdits.size || this.onlyKeys.length || this.probe?.scope || this.probe?.partsOnly || this.probe?.within != null) && lkey ? this.namesOf(owner) : undefined;
+        const auto = (e) => (names ? this.nameAt(owner, names, lkey, layer, li, key, e) : "");
         if (t != null && next) {
             if (key.tween === "shape" && key.morph) {
                 if (!this.insideKept && this.onlyKeys.length && this.onlyFor(this.inside[0] || ""))
@@ -1675,7 +2622,7 @@ class NativeRenderer {
                 continue;
             const maskIndex = layer.type === "mask" ? i : layer.parent != null && layers[layer.parent]?.type === "mask" ? layer.parent : null;
             if (maskIndex == null) {
-                this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(layers, i));
+                this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(layers, i), i);
                 continue;
             }
             // Masked group: the content layers, then keep only what the mask layer covers.
@@ -1687,6 +2634,32 @@ class NativeRenderer {
                     done.add(j);
                 }
             this.stats.masks += 1;
+            if (this.svg) {
+                // As SVG: the content layers inside a clip path made of the mask layer's shapes (the outer box grows by the content only).
+                const out = this.svg, body = out.body;
+                out.body = [];
+                kids.forEach((j) => this.drawLayer(ctx, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                const content = out.body, box = { ...out.box };
+                out.body = [];
+                out.clipping += 1;
+                this.inMask += 1;
+                try {
+                    this.drawLayer(ctx, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                }
+                finally {
+                    out.clipping -= 1;
+                    this.inMask -= 1;
+                }
+                const clip = out.body;
+                out.body = body;
+                out.box = box;
+                if (content.length && clip.length) {
+                    const id = `c${out.ids++}`;
+                    out.defs.push(`<clipPath id="${id}" clipPathUnits="userSpaceOnUse">${clip.join("")}</clipPath>`);
+                    body.push(`<g clip-path="url(#${id})">${content.join("")}</g>`);
+                }
+                continue;
+            }
             const { width, height } = ctx.canvas;
             const content = new OffscreenCanvas(width, height), mask = new OffscreenCanvas(width, height);
             const cc = content.getContext("2d"), mc = mask.getContext("2d");
@@ -1697,14 +2670,23 @@ class NativeRenderer {
             const outer = this.probe;
             const inner = outer ? { ...outer, hit: null } : null;
             this.probe = inner;
-            kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j)));
+            kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
             const coverage = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
             this.probe = coverage;
-            this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex));
+            this.inMask += 1;
+            try {
+                this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+            }
+            finally {
+                this.inMask -= 1;
+            }
             this.probe = outer;
             if (outer) {
-                if (inner?.hit && coverage?.hit)
+                if (inner?.hit && coverage?.hit) {
                     outer.hit = inner.hit;
+                    outer.subPiece = inner.subPiece;
+                    outer.subShape = inner.subShape;
+                }
                 continue;
             }
             cc.setTransform(1, 0, 0, 1, 0, 0);
@@ -2126,6 +3108,566 @@ function frameStyles(elements) {
 }
 
 };
+defs["lib/native/pieces"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.pieceNumber = exports.pieceName = void 0;
+exports.piecesOf = piecesOf;
+exports.coloursOfShape = coloursOfShape;
+exports.playerShapes = playerShapes;
+exports.numberingOf = numberingOf;
+exports.applyPieceEdits = applyPieceEdits;
+exports.exportShapes = exportShapes;
+exports.exportShownAt = exportShownAt;
+const names_1 = require("lib/native/names");
+const legacy_1 = require("lib/native/legacy");
+/** The name the player gives the n-th drawn piece of a symbol. */
+const pieceName = (n) => (n === 0 ? "shape" : `shape_${n}`);
+exports.pieceName = pieceName;
+/** Which number a piece name has (null when it is not a piece name). */
+const pieceNumber = (name) => (name === "shape" ? 0 : /^shape_(\d+)$/.test(name) ? Number(name.slice(6)) : null);
+exports.pieceNumber = pieceNumber;
+/** The symbol's drawn shapes in the player's numbering order: layers from the top, each layer's shapes (all its keyframes) forward or reversed. */
+function piecesOf(timeline, numbering) {
+    const out = [];
+    timeline.layers.forEach((layer, li) => {
+        if (layer.type === "folder")
+            return;
+        const here = [];
+        layer.frames.forEach((k, ki) => k.elements.forEach((el, ei) => { if (el.k === "shape")
+            here.push({ layer: li, key: ki, el: ei }); }));
+        out.push(...(numbering === "reverse" ? here.reverse() : here));
+    });
+    return out;
+}
+/** The colours a drawn shape uses (fills and stroke fills; a gradient's stops), upper case. */
+function coloursOfShape(shape) {
+    const hex = (fill) => (fill.t === "solid" ? [fill.color || ""] : (fill.stops || []).map((s) => s[1]));
+    return [...shape.fills.flatMap((f) => hex(f.style)), ...shape.strokes.flatMap((s) => hex(s.style.fill))].map((c) => c.toUpperCase()).filter(Boolean);
+}
+/** The shapes of every symbol class in an export's script, in the export's own numbering: class → each shape's number and first colour. */
+function playerShapes(js) {
+    const out = new Map();
+    for (const block of js.matchAll(/\(lib\.(\w+) = function\(mode,startPosition,loop,reversed\) \{[\s\S]*?\}\)\.prototype/g)) {
+        const shapes = [];
+        for (const m of block[0].matchAll(/this\.(shape(?:_\d+)?) = new cjs\.Shape\(\);\s*\n\s*this\.\1\.graphics\.([^\n]*)/g)) {
+            const colour = /(?:^|\.)(?:f|s)\("(#[0-9A-Fa-f]{6})"/.exec(m[2])?.[1] ?? null;
+            shapes.push({ n: (0, exports.pieceNumber)(m[1]) ?? -1, colour: colour ? colour.toUpperCase() : null });
+        }
+        if (shapes.length)
+            out.set(block[1], shapes);
+    }
+    return out;
+}
+/**
+ * Which way a file's export numbers its shapes: every symbol with at least three shapes votes by how many of the export's shape colours sit
+ * where each direction would put them. `itemOf` names the library symbol of a class (null when unknown). Null when nothing decides it.
+ */
+function numberingOf(js, timelineOf) {
+    const score = { forward: 0, reverse: 0 };
+    const bases = new Map();
+    for (const [cls, shapes] of playerShapes(js)) {
+        const base = Math.min(...shapes.map((s) => s.n).filter((n) => n >= 0));
+        if (Number.isFinite(base))
+            bases.set(cls, base);
+        if (shapes.length < 3)
+            continue;
+        const timeline = timelineOf(cls);
+        if (!timeline)
+            continue;
+        for (const numbering of ["forward", "reverse"]) {
+            const spots = piecesOf(timeline, numbering);
+            if (spots.length !== shapes.length)
+                continue;
+            for (const s of shapes) {
+                const at = spots[s.n - base];
+                const el = at && timeline.layers[at.layer].frames[at.key].elements[at.el];
+                if (s.colour && el?.k === "shape" && coloursOfShape(el).includes(s.colour))
+                    score[numbering] += 1;
+            }
+        }
+    }
+    if (score.forward === score.reverse)
+        return null;
+    return { order: score.forward > score.reverse ? "forward" : "reverse", bases };
+}
+/**
+ * The old piece edits of one symbol applied to its file timeline (before any other old edit: they name the file's own shapes and layers):
+ * the deleted pieces (and deleted unnamed instances) leave their keyframes, a moved piece takes its values. `applied` is told which value ids
+ * landed. Null `numbering`: the pieces cannot be found, so nothing is done and `lost` lists what asked for it.
+ */
+function applyPieceEdits(timeline, edits, numbering, applied) {
+    const wantValues = Object.entries(edits.values || {}).filter(([id]) => id.split(":").length === 3);
+    const deleted = edits.deleted || [];
+    if (!wantValues.length && !deleted.length)
+        return { timeline, lost: [] };
+    const lost = [];
+    const pieceNames = deleted.filter((n) => (0, exports.pieceNumber)(n) != null), instanceNames = deleted.filter((n) => (0, exports.pieceNumber)(n) == null);
+    if (numbering == null && (pieceNames.length || wantValues.length)) {
+        return { timeline, lost: [...(pieceNames.length ? [`${pieceNames.length} drawn piece${pieceNames.length > 1 ? "s" : ""} removed one by one`] : []), ...(wantValues.length ? [`${wantValues.length} moved piece${wantValues.length > 1 ? "s" : ""}`] : [])] };
+    }
+    const spots = numbering ? piecesOf(timeline, numbering.order) : [];
+    const spotOf = (name) => spots[((0, exports.pieceNumber)(name) ?? -1) - (numbering?.base ?? 0)];
+    const gone = new Set(), changed = new Map();
+    const at = (s) => `${s.layer}:${s.key}:${s.el}`;
+    for (const name of pieceNames) {
+        const s = spotOf(name);
+        if (s)
+            gone.add(at(s));
+        else
+            lost.push(`${name} (no such piece)`);
+    }
+    for (const [id, edit] of wantValues) {
+        const [layer, frame, name] = id.split(":");
+        const s = spotOf(name);
+        const key = s && timeline.layers[s.layer]?.frames[s.key];
+        // The piece must be where the edit says (its layer, its keyframe), or the numbering is not what it was when the edit was made.
+        if (!s || !key || s.layer !== Number(layer) || key.i !== Number(frame)) {
+            lost.push(`${id}`);
+            continue;
+        }
+        const el = key.elements[s.el];
+        if (el.k !== "shape") {
+            lost.push(id);
+            continue;
+        }
+        changed.set(at(s), (0, legacy_1.withCreatejsValues)(el, edit.v));
+        applied?.add(id);
+    }
+    // Unnamed instances taken out: the player's name for each element is worked out as for value edits (names.ts).
+    const names = instanceNames.length ? (0, names_1.autoNames)(timeline) : undefined;
+    const layers = timeline.layers.map((layer, li) => {
+        const frames = layer.frames.map((k, ki) => {
+            const kept = [];
+            let touched = false;
+            k.elements.forEach((el, ei) => {
+                const where = `${li}:${ki}:${ei}`;
+                const instanceGone = el.k === "instance" && instanceNames.includes(el.name || (0, names_1.autoNameAt)(names, (0, names_1.layerKey)(timeline.layers, li), k.i, ei));
+                if (gone.has(where) || instanceGone) {
+                    touched = true;
+                    return;
+                }
+                const next = changed.get(where);
+                if (next)
+                    touched = true;
+                kept.push(next ?? el);
+            });
+            return touched ? { ...k, elements: kept, morph: undefined } : k;
+        });
+        return frames.some((f, i) => f !== layer.frames[i]) ? { ...layer, frames } : layer;
+    });
+    return { timeline: layers.some((l, i) => l !== timeline.layers[i]) ? { ...timeline, layers } : timeline, lost };
+}
+/**
+ * Which drawn shapes and unnamed instances the export shows at each frame of each layer, by their names ("shape_3"), read from the layer's tweens in the export's
+ * script: `// <layer>`, then a state tween (`cjs.Tween.get({}).to({state:[{t:this.shape},…]}).to({state:[…]},15)…`: the shapes shown from
+ * each time on, back to front) and/or tweens of single shapes (`cjs.Tween.get(this.shape_3).wait(5).to({_off:true},1)…`: one shape that
+ * stays, switched off and on). Layers come top first. Shape tweens are baked into a shape per frame by the export, so its numbers cannot be
+ * counted from the file: they are read here (the bridge's shape ids are these names).
+ */
+/** The names the export makes up: drawn shapes ("shape_3") and unnamed instances and pictures ("instance_2"). */
+const EXPORT_NAME = /^(?:shape|instance)(?:_\d+)?$/;
+function exportShapes(js) {
+    const out = new Map();
+    for (const block of js.matchAll(/\(lib\.(\w+) = function\(mode,startPosition,loop,reversed\) \{[\s\S]*?\}\)\.prototype/g)) {
+        const layers = [];
+        const parts = block[0].split(/\n[ \t]*\/\/ ([^\n]*)\n/);
+        for (let i = 1; i + 1 < parts.length; i += 2) {
+            const layer = parts[i].replace(/\s*\((?:mask|guide)\)\s*$/i, "").trim(), body = parts[i + 1];
+            const tracks = [];
+            for (const tween of body.matchAll(/this\.timeline\.addTween\(cjs\.Tween\.get\((\{\}|this\.(\w+))\)([^;]*)\);/g)) {
+                const single = tween[2];
+                if (single && !EXPORT_NAME.test(single))
+                    continue;
+                let t = 0;
+                const keys = [];
+                if (single)
+                    keys.push([0, new RegExp(`this\\.${single}\\._off = true`).test(body) ? [] : [single]]);
+                for (const step of tween[3].matchAll(/\.to\(\{state:\[([^\]]*)\]\}(?:,(\d+))?\)|\.to\(\{([^{}]*)\}(?:,(\d+))?\)|\.wait\((\d+)\)/g)) {
+                    if (step[5] != null) {
+                        t += Number(step[5]);
+                        continue;
+                    }
+                    if (step[1] != null) {
+                        t += Number(step[2] || 0);
+                        if (!single)
+                            keys.push([t, [...step[1].matchAll(/\{t:this\.(\w+)/g)].map((m) => m[1]).filter((name) => EXPORT_NAME.test(name))]);
+                        continue;
+                    }
+                    t += Number(step[4] || 0);
+                    if (!single)
+                        continue;
+                    if (/_off:true/.test(step[3]))
+                        keys.push([t, []]);
+                    else if (/_off:false/.test(step[3]))
+                        keys.push([t, [single]]);
+                }
+                if (keys.length)
+                    tracks.push(keys);
+            }
+            layers.push({ layer, tracks });
+        }
+        if (layers.some((l) => l.tracks.length))
+            out.set(block[1], layers);
+    }
+    return out;
+}
+/** The shapes a layer of the export shows at frame `t`, back to front (each once). */
+function exportShownAt(layer, t) {
+    const shown = [];
+    for (const keys of layer.tracks) {
+        let now = [];
+        for (const [at, names] of keys) {
+            if (at <= t)
+                now = names;
+            else
+                break;
+        }
+        for (const name of now)
+            if (!shown.includes(name))
+                shown.push(name);
+    }
+    return shown;
+}
+
+};
+defs["lib/native/legacy"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.unsupportedLayers = void 0;
+exports.convertKeys = convertKeys;
+exports.convertKeysWithFiles = convertKeysWithFiles;
+exports.createjsValuesOf = createjsValuesOf;
+exports.withCreatejsValues = withCreatejsValues;
+exports.applyValues = applyValues;
+exports.convertEases = convertEases;
+exports.convertTimeline = convertTimeline;
+exports.addDuplicates = addDuplicates;
+exports.arrangeLayers = arrangeLayers;
+exports.convertSymbol = convertSymbol;
+exports.symbolOfClass = symbolOfClass;
+exports.convertLegacy = convertLegacy;
+const evaluate_1 = require("lib/native/evaluate");
+const library_1 = require("lib/native/library");
+const names_1 = require("lib/native/names");
+const pieces_1 = require("lib/native/pieces");
+/** What the file's layer shows at the (possibly fractional) file frame: a classic tween applied between its keys. */
+function elementsAtFile(layer, frame) {
+    const index = layer.frames.findIndex((k) => k.i <= frame && frame < k.i + k.d);
+    const key = layer.frames[index] ?? layer.frames[layer.frames.length - 1];
+    if (!key)
+        return [];
+    const next = layer.frames[index + 1];
+    if (key.tween === "motion" && next && next.i === key.i + key.d && frame > key.i) {
+        const t = (0, evaluate_1.easeFunction)(key.ease)((frame - key.i) / key.d);
+        return key.elements.map((el, i) => {
+            const to = next.elements[i];
+            if (el.k !== "instance" || to?.k !== "instance")
+                return el;
+            return { ...el, m: (0, evaluate_1.tweenMatrix)(el.m, to.m, el.pivot, t, key.rotate), alpha: (0, evaluate_1.lerp)(el.alpha ?? 1, to.alpha ?? 1, t) };
+        });
+    }
+    return key.elements;
+}
+const NONE = { tween: undefined, ease: undefined, rotate: undefined, morph: undefined };
+/** The keyframe edit of one layer (anchors, blanks, made tweens, end cut) applied to the file's layer. */
+function convertKeys(layer, edit) { return convertKeysWithFiles(layer, edit).layer; }
+/** Same, also telling which frame of the file each resulting keyframe came from (what the old value edits are keyed by). */
+function convertKeysWithFiles(layer, edit) {
+    const anchors = edit.anchors;
+    if (!anchors || anchors.length < 2 || !layer.frames.length)
+        return { layer, files: layer.frames.map((k) => k.i) };
+    const frames = [];
+    const files = [];
+    for (let k = 0; k + 1 < anchors.length; k += 1) {
+        const [file, now] = anchors[k];
+        // A keyframe that was cleared or removed has no frames left.
+        if (anchors[k + 1][1] <= now)
+            continue;
+        if (edit.cut != null && now >= edit.cut)
+            continue;
+        const source = [...layer.frames].reverse().find((f) => f.i <= file) || layer.frames[0];
+        const added = file !== source.i;
+        const blank = !source.elements.length || Boolean(edit.blanks?.includes(file));
+        const end = Math.min(anchors[k + 1][1], edit.cut ?? Infinity);
+        // A tween made in the editor on a span that holds still: it needs a keyframe after it.
+        let next = k + 1;
+        while (next < anchors.length - 1 && anchors[next][1] <= now)
+            next += 1;
+        const made = !source.tween && !blank && next < anchors.length - 1 ? edit.tweens?.find((t) => t[0] === file) : undefined;
+        let key;
+        if (blank)
+            key = { i: now, d: end - now, elements: [], ...NONE };
+        else if (added)
+            key = { i: now, d: end - now, elements: elementsAtFile(layer, file), tween: source.tween, ease: source.ease, rotate: source.rotate };
+        else
+            key = { ...source, i: now, d: end - now };
+        // The matched curves belong to the file's own pair of keys; the editor re-matches them.
+        if (key.tween === "shape" && (added || key.i !== source.i || key.d !== source.d))
+            delete key.morph;
+        if (made)
+            key = { ...key, tween: "motion", ease: { intensity: -made[1] } };
+        frames.push(key);
+        files.push(file);
+    }
+    // A tween only runs into a keyframe that follows right after it.
+    const fixed = frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === k.i + k.d) ? { ...k, ...NONE } : k));
+    return { layer: { ...layer, frames: fixed }, files };
+}
+const DEG = Math.PI / 180;
+/** CreateJS's own properties of a placed instance (the writer's decompose: skew carries any rotation). */
+function propsOf(el) {
+    const m = el.k === "bitmap" && el.local ? (0, library_1.mul)(el.m, (0, library_1.invert)(el.local)) : el.m;
+    const [a, b, c, d] = m, [rx, ry] = el.k === "instance" ? el.pivot : [0, 0];
+    return { x: a * rx + c * ry + el.m[4], y: b * rx + d * ry + el.m[5], scaleX: Math.hypot(a, b), scaleY: Math.hypot(c, d), skewX: Math.atan2(-c, d) / DEG, skewY: Math.atan2(b, a) / DEG, regX: rx, regY: ry, alpha: el.k === "instance" ? el.alpha ?? 1 : 1 };
+}
+/** The matrix, registration point and alpha CreateJS makes of those properties (Matrix2D.appendTransform with no rotation). */
+function elementOf(el, p) {
+    const a = Math.cos(p.skewY * DEG) * p.scaleX, b = Math.sin(p.skewY * DEG) * p.scaleX, c = -Math.sin(p.skewX * DEG) * p.scaleY, d = Math.cos(p.skewX * DEG) * p.scaleY;
+    const m = [a, b, c, d, p.x - (a * p.regX + c * p.regY), p.y - (b * p.regX + d * p.regY)];
+    // A picture has no registration point of its own: it is folded into its matrix (which is what the matrix above already did).
+    if (el.k === "bitmap")
+        return { ...el, m: el.local ? (0, library_1.mul)(m, el.local) : m };
+    const out = { ...el, m, pivot: [p.regX, p.regY] };
+    if (p.alpha !== 1 || el.alpha != null)
+        out.alpha = p.alpha;
+    return out;
+}
+/** A placed part's values as the timeline's value boxes show them (CreateJS names: x, y, scale, skew in degrees, alpha, registration point). A drawn shape has no registration point of its own. */
+function createjsValuesOf(el) {
+    if (el.k === "instance" || el.k === "bitmap")
+        return propsOf(el);
+    const [a, b, c, d, tx, ty] = el.m;
+    return { x: tx, y: ty, scaleX: Math.hypot(a, b), scaleY: Math.hypot(c, d), skewX: Math.atan2(-c, d) / DEG, skewY: Math.atan2(b, a) / DEG, regX: 0, regY: 0, alpha: 1 };
+}
+/** The part with some of those values changed (the rest as they are). */
+function withCreatejsValues(el, patch) {
+    const p = { ...createjsValuesOf(el) };
+    for (const [k, v] of Object.entries(patch))
+        if (typeof v === "number" && Number.isFinite(v) && k in p)
+            p[k] = v;
+    if (el.k === "instance" || el.k === "bitmap")
+        return elementOf(el, p);
+    const a = Math.cos(p.skewY * DEG) * p.scaleX, b = Math.sin(p.skewY * DEG) * p.scaleX, c = -Math.sin(p.skewX * DEG) * p.scaleY, d = Math.cos(p.skewX * DEG) * p.scaleY;
+    return { ...el, m: [a, b, c, d, p.x, p.y] };
+}
+/** Edited values laid on one keyframe: the named objects take them (the others stay as they are). */
+function applyValues(key, edit, nameOf) {
+    const names = new Set(edit.props || []);
+    let changed = false;
+    const elements = key.elements.map((el, index) => {
+        // The old editor names an object by the player's name for it: its own name, else "instance", "instance_1"… (lib/native/names.ts).
+        const name = (el.k !== "instance" && el.k !== "bitmap") ? "" : el.name || nameOf?.(index) || "";
+        if ((el.k !== "instance" && el.k !== "bitmap") || !name || !names.has(name))
+            return el;
+        const p = propsOf(el);
+        for (const [k, v] of Object.entries(edit.v || {}))
+            if (typeof v === "number" && k in p)
+                p[k] = v;
+        changed = true;
+        return elementOf(el, p);
+    });
+    return changed ? { ...key, elements } : key;
+}
+/** Eases edited on tweens, as "<layer>:<keyframe frame now>" → the edit (value −100 ease in … 100 ease out; the file's own intensity is its negative). */
+function convertEases(layer, eases, layerIndex) {
+    let changed = false;
+    const frames = layer.frames.map((k) => {
+        const edit = eases[`${layerIndex}:${k.i}`];
+        if (!edit || !k.tween)
+            return k;
+        changed = true;
+        const ease = { intensity: -edit.value };
+        return { ...k, ease };
+    });
+    return changed ? { ...layer, frames } : layer;
+}
+/** A symbol's timeline with the old keyframe and ease edits applied; the same timeline when there is nothing to apply. */
+function convertTimeline(timeline, edits, applied) {
+    let changed = false;
+    const auto = edits.values ? (0, names_1.autoNames)(timeline) : undefined;
+    const layers = timeline.layers.map((layer, index) => {
+        let out = layer;
+        const keys = edits.keys?.[String(index)];
+        let files = layer.frames.map((k) => k.i);
+        if (keys) {
+            const done = convertKeysWithFiles(out, keys);
+            out = done.layer;
+            files = done.files;
+        }
+        if (edits.values) {
+            // Values are keyed by the file's frame; a keyframe the editor added (or moved) is still known by the frame it came from.
+            const lkey = (0, names_1.layerKey)(timeline.layers, index);
+            // The player's tween engine keeps a property a step does not set at its running value: a registration point set on one keyframe stays for the
+            // keyframes after it (until one sets its own), so the later keyframes of that part turn about it too, whatever their own values are.
+            const running = new Map();
+            const nameOf = (el, e, n) => (el.k === "instance" || el.k === "bitmap" ? el.name || (0, names_1.autoNameAt)(auto, lkey, files[n], e) : "");
+            const frames = out.frames.map((k, n) => {
+                const id = `${index}:${files[n]}`, v = edits.values[id];
+                let next = v ? applyValues(k, v, (e) => (0, names_1.autoNameAt)(auto, lkey, files[n], e)) : k;
+                // On a blank keyframe there is nothing the values could move: nothing is lost.
+                if (v && (next !== k || !k.elements.length))
+                    applied?.add(id);
+                const setsReg = v && (typeof v.v?.regX === "number" || typeof v.v?.regY === "number");
+                let elements = null;
+                next.elements.forEach((el, e) => {
+                    if (el.k !== "instance")
+                        return;
+                    const name = nameOf(el, e, n);
+                    if (!name)
+                        return;
+                    if (setsReg && v.props?.includes(name)) {
+                        running.set(name, [el.pivot[0], el.pivot[1]]);
+                        return;
+                    }
+                    const carried = running.get(name);
+                    if (!carried || (carried[0] === el.pivot[0] && carried[1] === el.pivot[1]))
+                        return;
+                    elements = elements || next.elements.slice();
+                    elements[e] = elementOf(el, { ...propsOf(el), regX: carried[0], regY: carried[1] });
+                });
+                if (elements)
+                    next = { ...next, elements };
+                return next;
+            });
+            // Keyframes the old editor squeezed away (moved onto the end of the layer, or cut off) no longer show: their values move nothing either.
+            if (keys)
+                for (const a of keys.anchors)
+                    if (!files.includes(a[0]) && edits.values[`${index}:${a[0]}`])
+                        applied?.add(`${index}:${a[0]}`);
+            if (frames.some((k, n) => k !== out.frames[n]))
+                out = { ...out, frames };
+        }
+        if (edits.eases)
+            out = convertEases(out, edits.eases, index);
+        if (out !== layer)
+            changed = true;
+        return out;
+    });
+    if (!changed)
+        return timeline;
+    const length = Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d)));
+    return { ...timeline, layers, length };
+}
+// ---------- layer arrangement (symbolLayers)
+const EXTRA_BASE = 1000;
+/** What a layer edit asks for that this converter does not do: pictures, symbols placed from a library, parts of other characters. */
+const unsupportedLayers = (edit, prepared) => (edit.clones || []).filter((c, i) => (c.symbol || c.image || c.foreign || c.of < 0) && !prepared?.[i]).map((c) => `layer ${c.prop} holds ${c.image ? "a picture" : c.foreign ? "a part of another character" : "a library symbol"}`);
+exports.unsupportedLayers = unsupportedLayers;
+/** The file's layers plus the copies Duplicate Layer made (after them, in the order they were made). */
+function addDuplicates(timeline, edit, prepared) {
+    const all = [...timeline.layers];
+    (edit.clones || []).forEach((c, i) => {
+        if (prepared?.[i]) {
+            all.push(prepared[i]);
+            return;
+        }
+        // A copy of a layer (which may itself be an earlier copy) goes by its own name in the old edits' values: the objects take it.
+        const source = all[c.of];
+        if (!source) {
+            all.push({ name: "Layer", type: "normal", parent: null, hidden: false, frames: [] });
+            return;
+        }
+        all.push({ ...source, name: `${source.name} copy`, frames: source.frames.map((k) => ({ ...k, elements: k.elements.map((el) => (el.k === "shape" ? el : { ...el, name: c.prop })) })) });
+    });
+    return all.length > timeline.layers.length ? { ...timeline, layers: all } : timeline;
+}
+/** The layers (file + copies, in `timeline`) as the old editor left them: reordered, renamed, switched off, deleted, put in folders, with empty layers and folders added. */
+function arrangeLayers(timeline, edit) {
+    const made = timeline.layers;
+    const extras = edit.extras || [];
+    const byId = (id) => (id >= EXTRA_BASE ? (() => { const e = extras.find((x) => x.id === id); return e ? { name: e.name, type: e.type, parent: null, hidden: false, frames: [] } : undefined; })() : made[id]);
+    // The ids top to bottom: the saved order, then anything it does not mention (as lib/symbolLayers.ts orderOf).
+    const known = new Set([...made.map((_, i) => i), ...extras.map((e) => e.id)]);
+    const saved = (edit.order || []).filter((id) => known.has(id)), seen = new Set(saved);
+    const rest = [...extras.map((e) => e.id), ...made.map((_, i) => i)].filter((id) => !seen.has(id));
+    const ids = edit.order ? [...saved, ...rest] : [...rest.filter((id) => id >= EXTRA_BASE), ...rest.filter((id) => id < EXTRA_BASE)];
+    const deleted = new Set(edit.deleted || []);
+    const parentOf = (id) => { const p = edit.parents?.[String(id)]; if (p !== undefined)
+        return p; return id < EXTRA_BASE ? made[id]?.parent ?? null : null; };
+    const kept = ids.filter((id) => !deleted.has(id) && byId(id));
+    const position = new Map(kept.map((id, n) => [id, n]));
+    const hidden = new Set(edit.hidden || []);
+    const switchedOff = (id) => { for (let up = id, guard = 0; up != null && guard < 30; up = parentOf(up), guard += 1)
+        if (hidden.has(up) || deleted.has(up))
+            return true; return false; };
+    const layers = kept.map((id) => {
+        const layer = byId(id), parent = parentOf(id);
+        const out = { ...layer, name: edit.names?.[String(id)] ?? layer.name, parent: parent != null && position.has(parent) ? position.get(parent) : null };
+        if (switchedOff(id))
+            out.off = true;
+        return out;
+    });
+    return { ...timeline, layers, length: Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d))) };
+}
+/** Everything the old editor saved for one symbol, applied to its timeline. `unsupported` lists what could not be converted (then `timeline` is null and the old edit stays in charge). */
+function convertSymbol(timeline, edits, prepared, numbering = null) {
+    const unsupported = edits.layers ? (0, exports.unsupportedLayers)(edits.layers, prepared) : [];
+    // Drawn pieces taken out one by one, or moved on their own: found by the player's numbering of the file's shapes (pieces.ts). Without that
+    // numbering they cannot be found, and the old edit stays in charge.
+    const applied = new Set();
+    const pieces = (0, pieces_1.applyPieceEdits)(timeline, { deleted: edits.layers?.deletedProps, values: edits.values }, numbering, applied);
+    if (pieces.lost.length)
+        unsupported.push(numbering ? `${pieces.lost.length} piece edit${pieces.lost.length > 1 ? "s" : ""} that could not be matched (${pieces.lost.slice(0, 4).join(", ")})` : pieces.lost.join(", "));
+    if (unsupported.length)
+        return { timeline: null, unsupported };
+    let out = edits.layers ? addDuplicates(pieces.timeline, edits.layers, prepared) : pieces.timeline;
+    out = convertTimeline(out, { keys: edits.keys, eases: edits.eases, values: edits.values }, applied);
+    // A value edit that landed on nothing (a drawn piece moved on its own, keyed "<layer>:<frame>:<piece>", or a part the file no longer has) would be lost: the old edit stays in charge.
+    const lost = Object.keys(edits.values || {}).filter((id) => !applied.has(id));
+    if (lost.length)
+        return { timeline: null, unsupported: [`${lost.length} moved piece${lost.length > 1 ? "s" : ""} that could not be matched (${lost.slice(0, 5).join(", ")}${lost.length > 5 ? "…" : ""})`] };
+    if (edits.layers)
+        out = arrangeLayers(out, edits.layers);
+    return { timeline: out, unsupported: [] };
+}
+// ---------- a whole character
+const plain = (name) => (name.split("/").pop() || name).toLowerCase().replace(/[^a-z0-9]/g, "");
+/**
+ * The old per-symbol edits of a placed character as native timelines, by library name. The old edits name
+ * symbols by their player class (Symbol9, Headcopy2), the file by its library name (Symbol 9, Head copy 2):
+ * they are matched ignoring spaces, punctuation and case (`known` gives the exact name where the character's index says so). A class that matches no symbol (or two), or whose
+ * edit uses something not converted, is listed in `left` and gets no timeline: the old edit stays in charge there.
+ */
+/** The library symbol an old edit's player class names: the told one, else the one symbol of that name (a top-level one beats copies in folders); null when none or several. */
+function symbolOfClass(names, cls, known = {}) {
+    const all = [...names];
+    if (known[cls] && all.includes(known[cls]))
+        return known[cls];
+    let found = all.filter((name) => plain(name) === plain(cls));
+    if (found.length > 1) {
+        const top = found.filter((name) => !name.includes("/"));
+        if (top.length === 1)
+            found = top;
+    }
+    return found.length === 1 ? found[0] : null;
+}
+function convertLegacy(symbols, fields, known = {}, prepared = {}, numbering = {}) {
+    const byPlain = new Map();
+    for (const name of symbols.keys())
+        byPlain.set(plain(name), [...(byPlain.get(plain(name)) || []), name]);
+    const classes = new Set([...Object.keys(fields.keys || {}), ...Object.keys(fields.eases || {}), ...Object.keys(fields.values || {}), ...Object.keys(fields.layers || {})]);
+    const out = {}, converted = [], left = [];
+    for (const cls of classes) {
+        // The pose's own class is told (its library name comes from the character's index); otherwise a symbol in the library's top level beats ones in folders (copies of it).
+        const one = symbolOfClass(symbols.keys(), cls, known);
+        if (!one) {
+            left.push(`${cls} (${(byPlain.get(plain(cls)) || []).length ? "more than one symbol of that name" : "not in the Animate file"})`);
+            continue;
+        }
+        const found = [one];
+        const result = convertSymbol(symbols.get(found[0]).timeline, { keys: fields.keys?.[cls], eases: fields.eases?.[cls], values: fields.values?.[cls], layers: fields.layers?.[cls] }, prepared[cls], numbering[cls] ?? null);
+        if (!result.timeline) {
+            left.push(`${cls} (${result.unsupported.join(", ")})`);
+            continue;
+        }
+        out[found[0]] = result.timeline;
+        converted.push(cls);
+    }
+    return { symbols: out, converted, left };
+}
+
+};
 defs["lib/native/library"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -2435,7 +3977,18 @@ async function resolve(assetUrl) {
     if (!js || !script || !where)
         return null;
     const flaUrl = script.replace(/\.js$/i, ".fla");
-    const index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
+    // The timeline index is kept under the pose folder's name; some uploads keep it under the export file's own name instead
+    // ("Murali Character_HTML5 Canvas.js" → cb-fla-timeline/murali-character-html5-canvas/).
+    const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const fileBase = (() => { try {
+        return decodeURIComponent(script.split("/").pop() || "").replace(/\.js$/i, "");
+    }
+    catch {
+        return "";
+    } })();
+    let index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
+    if (!index.ok && fileBase && slug(fileBase) !== where[2])
+        index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
     if (!index.ok)
         return null;
     const item = (await index.json()).symbols?.[js]?.name;

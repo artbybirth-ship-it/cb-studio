@@ -142,3 +142,59 @@ export function applyPieceEdits(timeline: Timeline, edits: PieceEdits, numbering
   });
   return { timeline: layers.some((l, i) => l !== timeline.layers[i]) ? { ...timeline, layers } : timeline, lost };
 }
+
+/**
+ * Which drawn shapes and unnamed instances the export shows at each frame of each layer, by their names ("shape_3"), read from the layer's tweens in the export's
+ * script: `// <layer>`, then a state tween (`cjs.Tween.get({}).to({state:[{t:this.shape},…]}).to({state:[…]},15)…`: the shapes shown from
+ * each time on, back to front) and/or tweens of single shapes (`cjs.Tween.get(this.shape_3).wait(5).to({_off:true},1)…`: one shape that
+ * stays, switched off and on). Layers come top first. Shape tweens are baked into a shape per frame by the export, so its numbers cannot be
+ * counted from the file: they are read here (the bridge's shape ids are these names).
+ */
+/** The names the export makes up: drawn shapes ("shape_3") and unnamed instances and pictures ("instance_2"). */
+const EXPORT_NAME = /^(?:shape|instance)(?:_\d+)?$/;
+export type ExportLayer = { layer: string; tracks: Array<Array<[number, string[]]>> };
+export type ExportShapes = Map<string, ExportLayer[]>;
+export function exportShapes(js: string): ExportShapes {
+  const out: ExportShapes = new Map();
+  for (const block of js.matchAll(/\(lib\.(\w+) = function\(mode,startPosition,loop,reversed\) \{[\s\S]*?\}\)\.prototype/g)) {
+    const layers: ExportLayer[] = [];
+    const parts = block[0].split(/\n[ \t]*\/\/ ([^\n]*)\n/);
+    for (let i = 1; i + 1 < parts.length; i += 2) {
+      const layer = parts[i].replace(/\s*\((?:mask|guide)\)\s*$/i, "").trim(), body = parts[i + 1];
+      const tracks: ExportLayer["tracks"] = [];
+      for (const tween of body.matchAll(/this\.timeline\.addTween\(cjs\.Tween\.get\((\{\}|this\.(\w+))\)([^;]*)\);/g)) {
+        const single = tween[2];
+        if (single && !EXPORT_NAME.test(single)) continue;
+        let t = 0;
+        const keys: Array<[number, string[]]> = [];
+        if (single) keys.push([0, new RegExp(`this\\.${single}\\._off = true`).test(body) ? [] : [single]]);
+        for (const step of tween[3].matchAll(/\.to\(\{state:\[([^\]]*)\]\}(?:,(\d+))?\)|\.to\(\{([^{}]*)\}(?:,(\d+))?\)|\.wait\((\d+)\)/g)) {
+          if (step[5] != null) { t += Number(step[5]); continue; }
+          if (step[1] != null) {
+            t += Number(step[2] || 0);
+            if (!single) keys.push([t, [...step[1].matchAll(/\{t:this\.(\w+)/g)].map((m) => m[1]).filter((name) => EXPORT_NAME.test(name))]);
+            continue;
+          }
+          t += Number(step[4] || 0);
+          if (!single) continue;
+          if (/_off:true/.test(step[3])) keys.push([t, []]);
+          else if (/_off:false/.test(step[3])) keys.push([t, [single]]);
+        }
+        if (keys.length) tracks.push(keys);
+      }
+      layers.push({ layer, tracks });
+    }
+    if (layers.some((l) => l.tracks.length)) out.set(block[1], layers);
+  }
+  return out;
+}
+/** The shapes a layer of the export shows at frame `t`, back to front (each once). */
+export function exportShownAt(layer: ExportLayer, t: number): string[] {
+  const shown: string[] = [];
+  for (const keys of layer.tracks) {
+    let now: string[] = [];
+    for (const [at, names] of keys) { if (at <= t) now = names; else break; }
+    for (const name of now) if (!shown.includes(name)) shown.push(name);
+  }
+  return shown;
+}

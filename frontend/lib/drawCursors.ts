@@ -38,3 +38,16 @@ export const CURSORS: Record<CursorKind, string> = {
   arrow: svgCursor(ARROW, 1, 1),
   crosshair: "crosshair",
 };
+
+/**
+ * A drawing tool layer fed from outside (inside a pose: the pose canvas takes every press first, decides pan / zoom / menus once,
+ * then hands the rest here). The layer then only draws its guides and never catches the pointer itself.
+ */
+export type OverlayInput = {
+  press: (event: React.PointerEvent<Element>) => void;
+  move: (event: React.PointerEvent<Element>) => void;
+  release: (event: React.PointerEvent<Element>) => void;
+  /** True when the tool used the double-click (Pen: finish the path being drawn). */
+  doubleClick: (event: React.MouseEvent<Element>) => boolean;
+  leave: () => void;
+};

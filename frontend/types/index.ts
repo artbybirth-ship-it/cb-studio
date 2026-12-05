@@ -341,6 +341,8 @@ export type EditorObject = {
   sourceOffsetMs?: number;
   /** Explicit motion range created only by the Create Motion command. */
   manualMotionRange?: ManualMotionRange | null;
+  /** Timeline rows only (lib/layerRows timelineRows): where a layer's keyframes start (one per object on it), and which are blank (Stage C3c). */
+  rowKeys?: Array<{ frame: number; blank: boolean }>;
   /** Source-aware colour edits. Keys are character-defined regions such as skin, shirt, hair, selectedPart. */
   colorOverrides?: CharacterColorOverrides;
   /** Vector recolour rules (Recolour panel: palette + find & replace), applied in order by the player. */

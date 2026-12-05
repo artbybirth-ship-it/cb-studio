@@ -49,7 +49,7 @@ try:
     def set_file(selector, path):
         root = cmd("DOM.getDocument", depth=-1, pierce=True)["root"]["nodeId"]
         cmd("DOM.setFileInputFiles", files=[path], nodeId=cmd("DOM.querySelector", nodeId=root, selector=selector)["nodeId"])
-    stage = lambda: js("document.querySelector('[data-testid=stage]').toDataURL()")
+    stage = lambda: js("(()=>{const s=document.querySelector('[data-testid=stage]');return s&&s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s})().toDataURL()")  # the picture as painted (in place the scene engine paints the pose)
     layer_names = lambda: js("[...document.querySelectorAll('[data-testid=timeline] [data-testid^=layer-name-]')].map(e=>e.textContent)")
     note = lambda: js("document.querySelector('[data-testid=note]').textContent")
     def pick_row(i):  # a click on a layer's row at frame 1 picks that layer
@@ -102,7 +102,7 @@ try:
     wait("/^New layer/.test(document.querySelector('[data-testid=note]').textContent)", 30)
     img3 = stage()
     check("a picture file adds a layer named after it", "red-square" in (layer_names() or [""])[0 if False else 2] and img3 != img0, f"{layer_names()[:4]} | {note()}")
-    red = js("""(()=>{const c=document.querySelector('[data-testid=stage]');const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i]>200&&d[i+1]<60&&d[i+2]<70)n++;return n})()""")
+    red = js("""(()=>{const c=(()=>{const s=document.querySelector('[data-testid=stage]');return s&&s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s})();const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i]>200&&d[i+1]<60&&d[i+2]<70)n++;return n})()""")
     check("...and the picture is drawn (red pixels on the stage)", red > 500, f"{red} px")
     shot("3-picture-file")
 
@@ -114,7 +114,8 @@ try:
     ed = sc["editor_data"]; ed["objects"] = [o]
     urllib.request.urlopen(urllib.request.Request(f"http://localhost:3000/api/scenes/{sc['id']}", data=json.dumps({"editor_data": ed}).encode(), method="PATCH", headers={"Content-Type": "application/json"})).read()
     def red_in_scene():
-        return js("""(()=>{const c=document.querySelector('canvas[data-native-character]');if(!c||getComputedStyle(c).visibility!=='visible')return -1;const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i]>200&&d[i+1]<60&&d[i+2]<70&&d[i+3]>200)n++;return n})()""")
+        # the scene as drawn: the scene engine's canvas (the character's own native canvas when the engine is off)
+        return js("""(()=>{const n0=document.querySelector('canvas[data-native-character]');const c=n0&&getComputedStyle(n0).visibility==='visible'?n0:document.querySelector('.cb-engine-canvas');if(!c)return -1;const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i]>200&&d[i+1]<60&&d[i+2]<70&&d[i+3]>200)n++;return n})()""")
     cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"); time.sleep(12)
     before = red_in_scene()
     js("""(()=>{const e=document.querySelector('[title*="step inside it"]');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*0.4,view:window}))})()""")
@@ -122,10 +123,10 @@ try:
     check("native editor opens in the scene", wait("!!document.querySelector('[data-testid=native-editor] [data-testid=stage]')", 90))
     time.sleep(1)
     # In place: the timeline panel's "New layer from library" menu, its picture file input.
-    rows0 = js("document.querySelectorAll('.cb-symbol-timeline [data-symbol-row]').length")
-    click(".cb-symbol-layer-tools [aria-label='New layer from library']"); time.sleep(0.6)
+    rows0 = js("document.querySelectorAll('.cb-pose-row').length")
+    click(".cb-frame-timeline .cb-layer-tools [aria-label='New layer from library']"); time.sleep(0.6)
     set_file(".cb-symbol-lib-upload input[type=file]", PNG)
-    check("the picture file is added (a new layer in the panel)", wait(f"document.querySelectorAll('.cb-symbol-timeline [data-symbol-row]').length === {rows0} + 1", 30),
+    check("the picture file is added (a new layer in the panel)", wait(f"document.querySelectorAll('.cb-pose-row').length === {rows0} + 1", 30),
           js("document.querySelector('[data-testid=native-editor]')?.dataset.note"))
     click(".cb-symbol-crumbs button"); time.sleep(3)
     saved = [p for p in get("http://localhost:3000/api/projects") if p["id"] == PROJECT][0]["scenes"][0]["editor_data"]["objects"][0].get("nativePose") or {}

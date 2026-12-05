@@ -78,38 +78,58 @@ try:
         for i in range(1, n + 1):
             for kind in ("mousePressed", "mouseReleased"): cmd("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=i)
         time.sleep(1.5 if n == 2 else 1.0)
-    level = lambda: js("(document.body.innerText.match(/\\d+ layers · [^\\n]*/)||[])[0]") or ""
-    selected = lambda: js("[...document.querySelectorAll('.cb-symbol-row.is-selected')].map(e=>(e.textContent||'').trim().slice(0,22))") or []
+    level = lambda: js("(()=>{const b=document.querySelector('.cb-symbol-crumbs b');return b?document.querySelectorAll('.cb-pose-row').length+' layers · '+(b.title||b.textContent):''})()") or ""
+    selected = lambda: js("[...document.querySelectorAll('.cb-pose-row.selected')].map(e=>(e.querySelector('.cb-layer-title')?.textContent||'').trim().slice(0,22))") or []
+    CHAR = []
+    def char_box():
+        """The character's box on the stage, read once in the scene view (inside a pose the box grows by the pose's margin)."""
+        if not CHAR: CHAR.append(rect('[title*="step inside it"]'))  # the character's own hit box, not its wider pose box
+        return CHAR[0]
+    def old(x, y):
+        """A stage point as these checks were first written (the character's box then at 774, 205 on screen), moved to where the character is now."""
+        r = char_box(); return (x - 774 + r[0], y - 205 + r[1])
+    def at(fx, fy):
+        """A point on the character, as fractions of its box on the stage."""
+        r = char_box(); return (r[0] + r[2] * fx, r[1] + r[3] * fy)
+    def into_head():
+        """Double-click the head until the pasted head is open (one level per double-click: the pose's symbol, then the head)."""
+        time.sleep(1.5)
+        for _ in range(4):
+            if "Head copy" in level(): return
+            clk(*old(840, 235), 2); time.sleep(1.5)
     def step_in():
         # A refresh keeps the stepped-into pose open (EditorShell symbolViewKey): forgotten here, so the page opens on the scene and the
         # head is stepped into from there, as a person coming back to the project would.
         js("Object.keys(localStorage).filter(k=>k.startsWith('cb-symbol-view')).forEach(k=>localStorage.removeItem(k))")
         cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"); time.sleep(10)
-        js("""(()=>{const e=document.querySelector('[title*="step inside it"]');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*0.2,view:window}))})()"""); time.sleep(3)
-        clk(840, 235, 2); clk(840, 235, 2)
+        clk(*at(0.5, 0.2), 2); time.sleep(3)  # a real double-click (the stage steps inside on a real one only)
+        into_head()
     CLONE = """(()=>{const w=document.querySelector('iframe.cb-character-source-frame').contentWindow, root=w.exportRoot, seen=new Set(); let c=null;
       (function walk(n){ if(!n||seen.has(n)||typeof n!=='object'||c) return; seen.add(n); if(n.cbnew1){c=n.cbnew1;return} Object.keys(n).forEach(k=>{ if(k!=='parent'&&n[k]&&typeof n[k]==='object'&&n[k].timeline) walk(n[k])})})(root);
       if(!c) return null; const o={}; Object.keys(c).forEach(k=>{const v=c[k]; if(v&&typeof v==='object'&&v.timeline&&v.gotoAndStop) o[k]=[Math.round(v.x*100)/100,Math.round(v.y*100)/100]}); return o})()"""
     cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"); time.sleep(12)
     canvas_hash = lambda: js("(()=>{const c=document.querySelector('iframe.cb-character-source-frame').contentDocument.querySelector('canvas'); const u=c.toDataURL(); let h=0; for(let i=0;i<u.length;i+=7) h=(h*31+u.charCodeAt(i))|0; return h})()")
-    h_before = canvas_hash()
+    scene_hash = lambda: js("(()=>{const c=document.querySelector('.cb-engine-canvas'); const u=c.toDataURL(); let h=0; for(let i=0;i<u.length;i+=7) h=(h*31+u.charCodeAt(i))|0; return h})()")
+    h_before = scene_hash()  # the scene view is drawn by the scene engine (no player there)
     step_in()
     check("double-clicking the pasted head steps into it", "Head copy" in level(), level())
     shot("1-in-head")
     seen = collections.defaultdict(list)
-    for y in range(190, 290, 11):
-        for x in range(800, 880, 11):
+    ox, oy = old(0, 0)
+    for y0 in range(190, 290, 11):
+        for x0 in range(800, 880, 11):
+            x, y = x0 + ox, y0 + oy
             clk(x, y); got = tuple(selected())
             if got: seen[got].append((x, y))
-            clk(620, 250)
+            clk(*old(620, 250))
     pieces = {k[0] for k in seen if len(k) == 1}
     check("clicking picks different pieces (hair, face, nose, ear…)", len(pieces) >= 4, str(sorted(pieces)))
     # a box over the head picks several pieces at once
-    for kind, x, y in (("mousePressed", 780, 175), ("mouseMoved", 840, 230), ("mouseMoved", 900, 300), ("mouseReleased", 900, 300)):
+    for kind, x, y in (("mousePressed", *old(780, 175)), ("mouseMoved", *old(840, 230)), ("mouseMoved", *old(900, 300)), ("mouseReleased", *old(900, 300))):
         cmd("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left" if kind != "mouseMoved" else "none", buttons=1 if kind != "mouseReleased" else 0, clickCount=1); time.sleep(0.3)
     time.sleep(1.2); many = selected(); shot("2-box")
     check("a box over the head selects several pieces", len(many) >= 3, str(many))
-    clk(620, 250); time.sleep(1.5)
+    clk(*old(620, 250)); time.sleep(1.5)
     # move one piece: pick the nose, drag it
     # move the hair: a big, clearly visible piece with room to press away from its pivot handle (a press on the handle moves the pivot, not the piece)
     target = next((pt for want in ("Layer_10", "Left_ear", "face_shape") for k, pts in seen.items() if k == (want,) for pt in pts[:1]), None) or next(iter(seen.values()))[0]
@@ -140,7 +160,7 @@ try:
     step_in(); check("after a reload the head can be stepped into again", "Head copy" in level(), level()); shot("4-reloaded")
     time.sleep(2); h2 = canvas_hash(); pos2 = js(CLONE)
     check("after a reload the piece is where it was left", bool(pos2) and any(abs(v[0] - w[1][0]) < 0.05 for v in [pos2[k] for k in moved] for w in [next(iter(moved.values()))]), f"{pos2 and {k: pos2[k] for k in moved}}")
-    plain_view = lambda: (cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"), time.sleep(12), canvas_hash())[-1]
+    plain_view = lambda: (cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"), time.sleep(12), scene_hash())[-1]
     h_after = plain_view()
     check("and the character is drawn with the piece moved (normal view, against the view before any edit)", h_after != h_before, f"{h_before} -> {h_after}")
 finally:

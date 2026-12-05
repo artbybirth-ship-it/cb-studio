@@ -1,4 +1,4 @@
-"""One timeline UI: inside a native pose the scene editor's own timeline panel (components/SymbolTimeline.tsx) shows the native timeline and
+"""One timeline UI: inside a native pose the scene editor's own timeline panel (components/Timeline.tsx through PoseTimeline.tsx, C4d-2) shows the native timeline and
 its controls edit it, with real mouse and key events.
 
 usage: python3 panel_native_test.py <throwaway project id> <out dir> <source project id>
@@ -56,26 +56,27 @@ try:
         return False
     def shot(name): open(f"{OUT}/{name}.png", "wb").write(base64.b64decode(cmd("Page.captureScreenshot", format="png")["data"]))
     def scene(): return [p for p in get("http://localhost:3000/api/projects") if p["id"] == PROJECT][0]["scenes"][0]
-    PANEL = ".cb-symbol-timeline"
-    CELL = lambda: js(f"parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'))")
+    PANEL = "[data-testid=native-timeline-host] .cb-frame-timeline"
+    CV = f"parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-cell'))"
+    CELL = lambda: js(CV)
     def keys(row):
         """The keyframes of a row as the panel draws them: (first frame, frames, kind)."""
-        return js(f"""(()=>{{const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));
-          return [...document.querySelectorAll('[data-symbol-row="{row}"] .cb-symbol-span')].map(s=>[Math.round(parseFloat(s.style.left)/c),Math.round(parseFloat(s.style.width)/c),s.className.replace('cb-symbol-span','').trim().split(' ')[0]])}})()""")
+        return js(f"""(()=>{{const c={CV};
+          return [...document.querySelectorAll('[data-pose-row="L{row}"] .cb-keyframe-cell')].map(s=>[Math.round(parseFloat(s.style.left)/c),+s.dataset.d,s.dataset.key])}})()""")
     def starts(row): return [k[0] for k in keys(row)]
     def lane_at(row, frame):
         """Where frame `frame` of a row is on screen: the grid is scrolled so that it is clear of the sticky layer names and of the right edge."""
-        return js(f"""(()=>{{const lane=document.querySelector('[data-symbol-row="{row}"] .cb-symbol-lane');const box=document.querySelector('.cb-symbol-grid');
-          const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));
+        return js(f"""(()=>{{const lane=document.querySelector('[data-pose-row="L{row}"] .cb-track-lane');const box=document.querySelector('{PANEL} .cb-timeline-tracks');
+          const c={CV};
           lane.scrollIntoView({{block:'nearest'}});
           const g=box.getBoundingClientRect(), x=lane.getBoundingClientRect().left+({frame}+0.5)*c;
           if(x<g.left+260)box.scrollLeft-=g.left+300-x; else if(x>g.left+box.clientWidth-40)box.scrollLeft+=x-(g.left+box.clientWidth-120);
           const r=lane.getBoundingClientRect();return [r.left+({frame}+0.5)*c,r.top+r.height/2]}})()""")
     def cell_xy(row, frame):
         """Where frame `frame` of a row is now (no scrolling)."""
-        return js(f"""(()=>{{const lane=document.querySelector('[data-symbol-row="{row}"] .cb-symbol-lane');const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));const r=lane.getBoundingClientRect();return [r.left+({frame}+0.5)*c,r.top+r.height/2]}})()""")
-    def row_names(): return js("[...document.querySelectorAll('[data-symbol-row] .cb-symbol-layer-name')].map(e=>e.textContent)")
-    def header(label): return js(f"""(()=>{{const b=document.querySelector('.cb-symbol-layer-tools [aria-label="{label}"]');if(!b)return null;const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
+        return js(f"""(()=>{{const lane=document.querySelector('[data-pose-row="L{row}"] .cb-track-lane');const c={CV};const r=lane.getBoundingClientRect();return [r.left+({frame}+0.5)*c,r.top+r.height/2]}})()""")
+    def row_names(): return js("[...document.querySelectorAll('[data-pose-row] .cb-layer-title')].map(e=>e.textContent)")
+    def header(label): return js(f"""(()=>{{const b=document.querySelector('{PANEL} .cb-layer-tools [aria-label="{label}"]');if(!b)return null;const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
     def notice(): return js("document.querySelector('.cb-canvas-notice')?.textContent || ''")
     def saved_pose():
         o = scene()["editor_data"]["objects"][0]
@@ -93,7 +94,7 @@ try:
     cmd("Page.navigate", url=f"http://localhost:3000/editor/{PROJECT}"); time.sleep(12)
     js("""(()=>{const e=document.querySelector('[title*="step inside it"]');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*0.4,view:window}))})()""")
     IN = "!!document.querySelector('[data-testid=native-stage-host] [data-testid=stage]')"
-    check("the pose opens in place with the timeline panel", wait(f"{IN} && !!document.querySelector('{PANEL} [data-symbol-row]')", 90))
+    check("the pose opens in place with the timeline panel", wait(f"{IN} && !!document.querySelector('{PANEL} [data-pose-row]')", 90))
     time.sleep(1.5)
 
     # ---- the panel, and none of the native editor's own controls
@@ -102,13 +103,13 @@ try:
     check("the breadcrumb: scene › character › pose", crumbs and len(crumbs) == 3 and crumbs[1] == o.get("name"), str(crumbs))
     names = row_names()
     check("the pose's layers are listed", len(names) >= 10 and "Audio" in names, f"{len(names)} rows")
-    check("layer colours show", js(f"document.querySelectorAll('{PANEL} .cb-symbol-swatch').length") >= 10)
-    check("the audio row shows its sound", "untitled.wav" in (js(f"document.querySelector('{PANEL} .cb-symbol-sound')?.textContent") or ""))
+    check("layer colours show", js(f"document.querySelectorAll('{PANEL} .cb-pose-swatch').length") >= 10)
+    check("the audio row shows its sound", "untitled.wav" in (js(f"[...document.querySelectorAll('{PANEL} .cb-pose-mark')].map(e=>e.textContent).join(' ')") or ""))
     check("no 'reset layers' while the layers are as the file has them", not header("Reset layers"))
     shot("1-panel")
 
     # A row with a long hold (no key inside it) and a few keyframes to work on.
-    rows = js("[...document.querySelectorAll('[data-symbol-row]')].map(r=>+r.dataset.symbolRow)")
+    rows = js("[...document.querySelectorAll('[data-pose-row]')].map(r=>+r.dataset.poseRow.slice(1))")
     def pick_row():
         for r in rows:
             k = keys(r)
@@ -163,8 +164,7 @@ try:
             check("...⌘Z puts them back", starts(ROW) == before)
 
     # ---- dragging a keyframe; ⌥-drag drops a copy
-    movable = js(f"""(()=>{{const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));
-      return [...document.querySelectorAll('[data-symbol-row="{ROW}"] .cb-symbol-span')].map(s=>[Math.round(parseFloat(s.style.left)/c),Math.round(parseFloat(s.style.width)/c),!!s.querySelector('.cb-symbol-key.movable')])}})()""")
+    movable = [(s, w, s > 0) for s, w, _ in keys(ROW)]
     target = next(((s, w) for s, w, mv in movable if mv and s > 0 and w >= 4), None)
     if target:
         s0 = target[0]; c = CELL()
@@ -173,7 +173,9 @@ try:
         check("dragging a keyframe moves it", (s0 + 2) in starts(ROW) and s0 not in starts(ROW), f"{s0} -> {starts(ROW)[:12]}")
         undo()
         check("...⌘Z moves it back", s0 in starts(ROW))
-        other = next((r for r in rows if r != ROW and len(keys(r)) >= 1 and keys(r)[0][1] > 20), None)
+        # (not an audio layer: it holds only sound, so a drawing keyframe can't be dropped there)
+        sound = lambda r: bool(js(f"!![...document.querySelectorAll('[data-pose-row=\"L{r}\"] .cb-pose-mark')].some(m=>m.textContent.startsWith('♪'))"))
+        other = next((r for r in rows if r != ROW and len(keys(r)) >= 1 and keys(r)[0][1] > 20 and not sound(r)), None)
         if other is not None:
             x0, y0 = lane_at(ROW, s0); x0 = x0 - c / 2 + 2
             x1, y1 = cell_xy(other, s0 + 1)
@@ -191,9 +193,9 @@ try:
     undo()
 
     # ---- the eye and the padlock
-    eye = js(f"""(()=>{{const b=document.querySelector('[data-symbol-row="{ROW}"] .cb-symbol-eye');b.scrollIntoView({{block:'nearest'}});const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
+    eye = js(f"""(()=>{{const b=document.querySelector('[data-pose-row="L{ROW}"] .cb-layer-eye');b.scrollIntoView({{block:'nearest'}});const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
     click(*eye)
-    check("the eye hides the layer", js(f"document.querySelector('[data-symbol-row=\"{ROW}\"] .cb-symbol-eye').getAttribute('aria-pressed')") == "true")
+    check("the eye hides the layer", js(f"document.querySelector('[data-pose-row=\"L{ROW}\"]').classList.contains('is-hidden')"))
     off = False
     for _ in range(20):
         p = saved_pose()
@@ -202,19 +204,22 @@ try:
     check("...and that is saved (the native layer is switched off)", off)
     check("...and now 'reset layers' is offered", bool(header("Reset layers")))
     click(*eye)
-    check("the eye shows it again", js(f"document.querySelector('[data-symbol-row=\"{ROW}\"] .cb-symbol-eye').getAttribute('aria-pressed')") == "false")
-    lock = js(f"""(()=>{{const b=document.querySelector('[data-symbol-row="{ROW}"] .cb-symbol-lock');const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
-    click(*lock)
-    check("the padlock locks the layer", js(f"document.querySelector('[data-symbol-row=\"{ROW}\"]').classList.contains('is-locked')"))
+    check("the eye shows it again", not js(f"document.querySelector('[data-pose-row=\"L{ROW}\"]').classList.contains('is-hidden')"))
+    # The padlock (as on the scene's timeline): the layer tools' Lock on the picked layer; a locked layer shows its padlock, a click unlocks it.
+    lname0 = js(f"""(()=>{{const e=document.querySelector('[data-pose-row="L{ROW}"] .cb-layer-name');e.scrollIntoView({{block:'nearest'}});const r=e.getBoundingClientRect();return [r.left+40,r.top+r.height/2]}})()""")
+    click(*lname0); click(*header("Lock layer"))
+    check("the padlock locks the layer", js(f"document.querySelector('[data-pose-row=\"L{ROW}\"]').classList.contains('is-locked')"))
     click(*lane_at(ROW, F)); key("F6", "F6", 117)
     check("...and a locked layer takes no keyframe", F not in starts(ROW))
-    click(*lock)
+    unlock = js(f"""(()=>{{const b=document.querySelector('[data-pose-row="L{ROW}"] [aria-label^="Unlock"]');const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}})()""")
+    click(*unlock)
+    check("...its padlock unlocks it", not js(f"document.querySelector('[data-pose-row=\"L{ROW}\"]').classList.contains('is-locked')"))
 
     # ---- renaming
     name0 = row_names()[rows.index(ROW)]
-    nm = js(f"""(()=>{{const e=document.querySelector('[data-symbol-row="{ROW}"] .cb-symbol-layer-name');const r=e.getBoundingClientRect();return [r.left+8,r.top+r.height/2]}})()""")
+    nm = js(f"""(()=>{{const e=document.querySelector('[data-pose-row="L{ROW}"] .cb-layer-title');const r=e.getBoundingClientRect();return [r.left+8,r.top+r.height/2]}})()""")
     click(*nm, count=2); time.sleep(0.3)
-    js("(()=>{const i=document.querySelector('.cb-symbol-rename');i.value='Renamed arm';})()")
+    js("(()=>{const i=document.querySelector('.cb-layer-rename');i.value='Renamed arm';})()")
     cmd("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13); cmd("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13); time.sleep(0.8)
     check("double-click a layer's name renames it", "Renamed arm" in row_names(), str(row_names()[:5]))
     undo()
@@ -226,9 +231,9 @@ try:
     check("New layer adds a row", len(row_names()) == count0 + 1, f"{count0} -> {len(row_names())}")
     undo()
     click(*header("New folder"))
-    check("New folder adds a folder row", len(row_names()) == count0 + 1 and js(f"!!document.querySelector('{PANEL} .cb-symbol-row.is-folder')"))
+    check("New folder adds a folder row", len(row_names()) == count0 + 1 and js(f"!!document.querySelector('{PANEL} .cb-pose-row.is-folder')"))
     undo()
-    lname = js(f"""(()=>{{const e=document.querySelector('[data-symbol-row="{ROW}"] .cb-symbol-layer');const r=e.getBoundingClientRect();return [r.left+40,r.top+r.height/2]}})()""")
+    lname = js(f"""(()=>{{const e=document.querySelector('[data-pose-row="L{ROW}"] .cb-layer-name');e.scrollIntoView({{block:'nearest'}});const r=e.getBoundingClientRect();return [r.left+40,r.top+r.height/2]}})()""")
     click(*lname)
     click(*header("Duplicate layer"))
     check("Duplicate layer adds a copy", len(row_names()) == count0 + 1, f"{count0} -> {len(row_names())}")
@@ -259,9 +264,9 @@ try:
 
     # ---- stepping into a symbol by double-clicking its frames, and back by the breadcrumb
     # A layer's frames that hold a symbol (their tooltip says so).
-    into = js(f"""(()=>{{const c=parseFloat(getComputedStyle(document.querySelector('{PANEL}')).getPropertyValue('--cb-sym-cell'));
-      const s=[...document.querySelectorAll('{PANEL} .cb-symbol-span')].find(s=>/double-click to step inside/.test(s.title)&&parseFloat(s.style.width)>=3*c);
-      return s?[+s.closest('[data-symbol-row]').dataset.symbolRow,Math.round(parseFloat(s.style.left)/c)]:null}})()""")
+    into = js(f"""(()=>{{const c={CV};
+      const s=[...document.querySelectorAll('{PANEL} .cb-keyframe-cell')].find(s=>/double-click to step inside/.test(s.title)&&+s.dataset.d>=3);
+      return s?[+s.closest('[data-pose-row]').dataset.poseRow.slice(1),Math.round(parseFloat(s.style.left)/c)]:null}})()""")
     check("found frames that hold a symbol", bool(into))
     if into:
         x, y = lane_at(into[0], into[1] + 1); click(x, y, count=2); time.sleep(1.5)
@@ -270,7 +275,7 @@ try:
         shot("2-inside")
         # ---- Create Shape Tween (right-click menu) on a keyframe of drawn shapes, then its Ease box
         made = None; item = None
-        inrows = js("[...document.querySelectorAll('[data-symbol-row]')].map(r=>+r.dataset.symbolRow)")
+        inrows = js("[...document.querySelectorAll('[data-pose-row]')].map(r=>+r.dataset.poseRow.slice(1))")
         for r in inrows:
             if (keys(r) or [[0, 9]])[0][1] < 3:  # a one-frame drawing: stretch it so a second keyframe fits
                 click(*lane_at(r, 0))
@@ -290,7 +295,7 @@ try:
             r, at = made
             check("Create Shape Tween makes a green shape tween", any(kk[2] == "shape" for kk in (keys(r) or [])), str(keys(r))[:120])
             click(*lane_at(r, at + 1))
-            box = js("!!document.querySelector('.cb-symbol-ease .cb-symbol-ease-label') && !/view only/.test(document.querySelector('.cb-symbol-timeline').textContent)")
+            box = js("!!document.querySelector('.cb-symbol-ease .cb-symbol-ease-label') && !/view only/.test(document.querySelector('[data-testid=native-timeline-host]').textContent)")
             check("a shape tween has the Ease box (not 'view only')", box)
             undo()
             check("...⌘Z takes the shape tween away", not any(kk[2] == "shape" for kk in (keys(r) or [])))

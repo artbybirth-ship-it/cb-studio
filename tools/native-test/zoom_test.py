@@ -101,7 +101,8 @@ try:
     check("the canvas shows around it (the stage is see-through)", js("getComputedStyle(document.querySelector('[data-testid=native-editor]')).backgroundColor") == "rgba(0, 0, 0, 0)")
     corner = (int(host[2] * 0.02), int(host[3] * 0.5))
     check("...the pasteboard and the stage's edge are as on the scene", before.getpixel(corner) == after.getpixel(corner), f"{before.getpixel(corner)} / {after.getpixel(corner)}")
-    check("the scene's own drawing of the character stands aside", bool(js("(()=>{const b=document.querySelector('.cb-stage-character[data-native-editing]');const f=b&&b.querySelector('iframe');return !!f&&getComputedStyle(f).visibility==='hidden'})()")))
+    # Stage C4d-3: the scene's engine paints the pose itself in the character's place (no player); else the player stands aside.
+    check("the scene's own drawing of the character stands aside", bool(js("(()=>{const s=document.querySelector('[data-testid=stage]');if(s&&s.dataset.enginePaints==='on')return true;const b=document.querySelector('.cb-stage-character[data-native-editing]');const f=b&&b.querySelector('iframe');return !!f&&getComputedStyle(f).visibility==='hidden'})()")))
     check("the canvas keeps its zoom", percent() == fit_percent, f"{fit_percent} -> {percent()}")
 
     # ---- a part picked where it shows
@@ -169,9 +170,12 @@ try:
     alpha_at = lambda x, y: js(f"(()=>{{const c=document.querySelector('{STAGE}');const r=c.getBoundingClientRect();const k=c.width/r.width;return c.getContext('2d').getImageData(Math.round(({x}-r.left)*k),Math.round(({y}-r.top)*k),1,1).data[3]}})()")
     fr = pose_rect(js)
     others_at = [(fr[0] + fr[2] * fx, fr[1] + fr[3] * fy) for fx, fy in ((0.5, 0.1), (0.48, 0.14), (0.53, 0.12), (0.5, 0.85), (0.47, 0.9), (0.53, 0.9), (0.45, 0.8), (0.55, 0.8))]
-    others_at = [p for p in others_at if (alpha_at(*p) or 0) > 230]
     sx, sy = screen_of(L)
     whole = grab(host)
+    # Stage C4d-3: the pose is painted on the scene engine's (opaque) canvas, so "drawn in full" / "dimmed" are read from the screen.
+    engine_paints = js(f"document.querySelector('{STAGE}').dataset.enginePaints==='on'")
+    px = lambda img, p: img.getpixel((int(p[0] - host[0]), int(p[1] - host[1])))
+    others_at = [p for p in others_at if (sum(px(whole, p)[:3]) < 600 if engine_paints else (alpha_at(*p) or 0) > 230)]
     colour_before = whole.getpixel((int(sx - host[0]), int(sy - host[1])))
     m_root = view()["m"]
     click_at(sx, sy, 2); time.sleep(1.5)
@@ -181,9 +185,14 @@ try:
     colour_after = inside.getpixel((int(sx - host[0]), int(sy - host[1])))
     check("...and it opens where it sits (same colour under the pointer)", stepped and max(abs(a - b) for a, b in zip(colour_before, colour_after)) < 40, f"{colour_before} / {colour_after}")
     inside.save(f"{OUT}/2-stepped-in.png")
-    check("...drawn in full", (alpha_at(sx, sy) or 0) > 230, str(alpha_at(sx, sy)))
-    dimmed = [p for p in others_at if 40 <= (alpha_at(*p) or 0) <= 160]
-    check("the rest of the character still shows around it, dimmed", bool(dimmed), str([(round(p[0]), round(p[1]), alpha_at(*p)) for p in others_at]))
+    if engine_paints:
+        check("...drawn in full", max(abs(a - b) for a, b in zip(colour_before, colour_after)) < 40, f"{colour_before} / {colour_after}")
+        dimmed = [p for p in others_at if sum(px(inside, p)[:3]) > sum(px(whole, p)[:3]) + 60 and px(inside, p)[:3] != (255, 255, 255)]
+        check("the rest of the character still shows around it, dimmed", bool(dimmed), str([(round(p[0]), round(p[1]), px(whole, p), px(inside, p)) for p in others_at]))
+    else:
+        check("...drawn in full", (alpha_at(sx, sy) or 0) > 230, str(alpha_at(sx, sy)))
+        dimmed = [p for p in others_at if 40 <= (alpha_at(*p) or 0) <= 160]
+        check("the rest of the character still shows around it, dimmed", bool(dimmed), str([(round(p[0]), round(p[1]), alpha_at(*p)) for p in others_at]))
     if dimmed:
         dx, dy = dimmed[0]
         c_in = inside.getpixel((int(dx - host[0]), int(dy - host[1]))); c_out = whole.getpixel((int(dx - host[0]), int(dy - host[1])))
@@ -192,7 +201,11 @@ try:
         check("a click on the dimmed part picks nothing", not picked(), str(picked()))
     click_at(host[0] + 10, host[1] + 10, 2); time.sleep(1)
     check("a double-click on the pasteboard steps back out to the pose, in place", view()["m"] == m_root, str(view()["m"]))
-    check("...where the whole character is in full again", all((alpha_at(*p) or 0) > 230 for p in others_at), str([alpha_at(*p) for p in others_at]))
+    if engine_paints:
+        back = grab(host)
+        check("...where the whole character is in full again", all(max(abs(a - b) for a, b in zip(px(back, p)[:3], px(whole, p)[:3])) < 40 for p in others_at), str([(px(whole, p), px(back, p)) for p in others_at]))
+    else:
+        check("...where the whole character is in full again", all((alpha_at(*p) or 0) > 230 for p in others_at), str([alpha_at(*p) for p in others_at]))
 
     # ---- leaving: the character is drawn by the scene again, the canvas keeps the zoom it has
     blur(); key("=", "Equal", 187, 4); inside_percent = percent()
@@ -206,7 +219,7 @@ try:
     # ---- Enter / Return plays and pauses the pose, as its timeline's play button does; outside it plays the scene
     check("the pose opens again", enter())
     time.sleep(1)
-    POSE_PLAY = "document.querySelector('[data-testid=native-timeline-host] button.play')?.getAttribute('aria-label')"
+    POSE_PLAY = "document.querySelector('[data-testid=native-timeline-host] button.cb-head-play')?.getAttribute('aria-label')"
     POSE_FRAME = "document.querySelector('[data-testid=native-timeline-host] .cb-symbol-counter')?.textContent"
     blur()
     f0 = js(POSE_FRAME)
@@ -218,13 +231,13 @@ try:
     held_frame = js(POSE_FRAME); time.sleep(0.6)
     check("Enter again pauses it", js(POSE_PLAY) == "Play" and js(POSE_FRAME) == held_frame, f"{js(POSE_PLAY)} {held_frame} -> {js(POSE_FRAME)}")
     # A press on the play button leaves it focused: Enter then still toggles once (not the button's click as well).
-    js("document.querySelector('[data-testid=native-timeline-host] button.play').click()"); time.sleep(0.3)
-    js("document.querySelector('[data-testid=native-timeline-host] button.play').focus()")
+    js("document.querySelector('[data-testid=native-timeline-host] button.cb-head-play').click()"); time.sleep(0.3)
+    js("document.querySelector('[data-testid=native-timeline-host] button.cb-head-play').focus()")
     key("Enter", "Enter", 13)
     check("with the play button focused, Enter pauses once", js(POSE_PLAY) == "Play", str(js(POSE_PLAY)))
     blur(); key("Escape", "Escape", 27); key("Escape", "Escape", 27)
     wait(f"!{IN}", 10); time.sleep(0.5)
-    SCENE_PLAY = "document.querySelector('button.play[title=\"Play / Stop (Enter)\"]')?.getAttribute('aria-label')"
+    SCENE_PLAY = "document.querySelector('button.cb-head-play[title=\"Play / Stop (Enter)\"]')?.getAttribute('aria-label')"
     blur(); key("Enter", "Enter", 13)
     check("outside the pose Enter plays the scene", js(SCENE_PLAY) == "Pause", str(js(SCENE_PLAY)))
     key("Enter", "Enter", 13)

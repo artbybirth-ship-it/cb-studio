@@ -1,4 +1,4 @@
-import type { FlaFrame, FlaLayer } from "@/components/SymbolTimeline";
+import type { FlaFrame, FlaLayer } from "@/components/poseTimelineParts";
 
 /**
  * Keyframes moved and added inside a character (step inside). A layer's keyframes are a list of

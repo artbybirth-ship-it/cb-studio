@@ -39,7 +39,7 @@ try:
         for kind in ("mousePressed", "mouseReleased"): cmd("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
         time.sleep(0.5)
     def click(selector):
-        r = rect(selector); click_at(r[0] + r[2] / 2, r[1] + r[3] / 2)
+        js("document.querySelector(%s)?.scrollIntoView({block:'nearest'})" % json.dumps(selector)); r = rect(selector); click_at(r[0] + r[2] / 2, r[1] + r[3] / 2)
     def wait(selector, seconds=60):
         for _ in range(seconds * 2):
             if rect(selector): return True
@@ -49,10 +49,10 @@ try:
         for kind in ("keyDown", "keyUp"): cmd("Input.dispatchKeyEvent", type=kind, key=k, code=k, windowsVirtualKeyCode={"Delete": 46}[k])
         time.sleep(0.5)
     def shot(name): open(f"{OUT}/{name}.png", "wb").write(base64.b64decode(cmd("Page.captureScreenshot", format="png")["data"]))
-    stage = lambda: js("document.querySelector('[data-testid=stage]').toDataURL()")
+    stage = lambda: js("(()=>{const s=document.querySelector('[data-testid=stage]');return s&&s.dataset.enginePaints==='on'?document.querySelector('.cb-engine-canvas'):s})().toDataURL()")  # the picture as painted (in place the scene engine paints the pose)
     # The layers as the timeline panel lists them; messages and the picked part from the stage's markers.
-    layer_count = lambda: js("document.querySelectorAll('.cb-symbol-timeline [data-symbol-row]').length")
-    layer_names = lambda: js("[...document.querySelectorAll('.cb-symbol-timeline [data-symbol-row] .cb-symbol-layer-name')].map(e=>e.textContent)")
+    layer_count = lambda: js("document.querySelectorAll('.cb-pose-row').length")
+    layer_names = lambda: js("[...document.querySelectorAll('.cb-pose-row .cb-layer-title')].map(e=>e.textContent)")
     note = lambda: js("document.querySelector('[data-testid=native-editor]').dataset.note")
     def press(k, code, vk, mods=0):
         js("document.activeElement && document.activeElement.blur()")

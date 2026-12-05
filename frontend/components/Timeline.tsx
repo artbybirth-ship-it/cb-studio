@@ -1,9 +1,10 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { CharacterKeyframe, EditorObject, Scene } from "@/types";
 import { canShareLayer, isGroupRow } from "@/lib/layerRows";
+import { DEFAULT_HEAD, HeadSwitches, TransportControls, ZoomControl, fitZoom, type TimelineHeadState } from "@/components/TimelineHead";
 
 /** Frames selected on one or more layers (inclusive, 0-based frame indexes). layerId is the
  *  layer the selection started on; layerIds lists every selected layer, top to bottom. */
@@ -13,11 +14,39 @@ export const selectionLayerIds = (selection: FrameSelection): string[] =>
 /** Where dragged frames land: onto a layer, or into the gap above `belowId` (null = below the last layer). */
 export type LayerDropTarget = { kind: "layer"; id: string } | { kind: "gap"; belowId: string | null };
 export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "tween" | "remove-tween";
+/** Animate's frame operations on a pose's timeline (inside a character, native poses). */
+export type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse";
+
+/** One keyframe of a pose's layer and the frames it holds: a plain hold, a classic or shape tween, or a blank keyframe. */
+export type PoseSpan = {
+  i: number; d: number; kind: "classic" | "shape" | "blank" | "frames";
+  /** The tween's ease as the Ease box shows it (−100 ease in … 100 ease out); absent: no ease to edit here. */
+  ease?: number;
+  info: string; label?: string; sound?: string;
+  /** It holds a symbol: a double-click steps inside it. */
+  enter?: boolean;
+};
+/** A row of a pose's timeline: the layer as Animate lists it (folder, mask, guide, nesting) and its keyframes. */
+export type PoseRow = {
+  kind: string; depth: number; open?: boolean; spans: PoseSpan[];
+  /** Lit: it shows a part picked on the stage. */
+  lit?: boolean;
+  /** Hidden because a folder it is in is hidden. */
+  dimmed?: boolean;
+  /** The keyframe picked (its first frame). */
+  chosen?: number;
+  /** Shapes taken out of it with Delete: a badge brings them back. */
+  restore?: { count: number; label: string };
+  /** The layer's colour in Animate (its outline colour). */
+  color?: string;
+};
+/** A timeline row: a scene layer, or (with poseRow) a layer of the pose open inside a character. */
+export type TimelineLayer = EditorObject & { poseRow?: PoseRow };
 
 type Props = {
   scenes: Scene[];
   activeId: string;
-  layers: EditorObject[];
+  layers: TimelineLayer[];
   selectedObjectId: string | null;
   isPlaying: boolean;
   playhead: number;
@@ -71,6 +100,42 @@ type Props = {
   onMoveKeyframe?: (layerId: string, fromFrame: number, toFrame: number) => void;
   /** Tween easing on the keyframe that starts the tween (0..100 each). */
   onSetTweenEase?: (layerId: string, keyframeId: string, easeIn: number, easeOut: number) => void;
+  /** The head's switches: loop playback, onion skin, edit multiple frames (and their menus). */
+  head?: TimelineHeadState;
+  onHeadChange?: (patch: Partial<TimelineHeadState>) => void;
+  /** Inside a character: where you are (Scene › character › pose …) in place of the scene menu; a click steps back out to that level. */
+  crumbs?: { items: string[]; title?: string; onCrumb: (index: number) => void };
+  /** More controls in the head, after where you are (a pose's picked tween ease, opacity). */
+  headExtra?: ReactNode;
+  /** Shown beside the transport buttons (a pose's "frame / frames"). */
+  counter?: ReactNode;
+  /** Only the Loop switch in the head. */
+  headLoopOnly?: boolean;
+  /** The head without Edit multiple frames (the timeline inside a pose). */
+  headNoMulti?: boolean;
+  /** In place of the layer tools (a pose's: new layer, from the library, duplicate, folder, hide, lock, delete, reset). */
+  layerTools?: ReactNode;
+  /** The ruler marks seconds every this many frames (a pose's own fps; the scene's is 30). */
+  labelFps?: number;
+  /** The open pose's rows (layers with poseRow): what its frames, keyframes, folders and layer drags do. */
+  pose?: PoseActions;
+};
+
+export type PoseActions = {
+  canPaste: boolean;
+  shapeTweens: boolean;
+  /** Layers picked by their names (several with Shift / ⌘): a name dragged takes all of them along. */
+  picked?: string[];
+  onOp: (op: FrameOp, layerIds: string[], from: number, to: number) => void;
+  /** Selected frames dragged `shift` frames (copyTo: ⌥ held, a copy lands on these layers instead). */
+  onMoveFrames: (layerIds: string[], from: number, to: number, shift: number, copyTo?: string[]) => void;
+  /** ⌥-drag of a keyframe: a copy of it dropped on a frame of a layer. */
+  onCopyKeyframe: (fromId: string, fromFrame: number, toId: string, toFrame: number) => void;
+  onFold: (id: string) => void;
+  onMoveLayers: (ids: string[], targetId: string, where: "before" | "after" | "into") => void;
+  onStepInto: (id: string, frame: number) => void;
+  onRestore: (id: string) => void;
+  onEase: (id: string, frame: number, value: number) => void;
 };
 
 const LoopIcon = () => (
@@ -89,16 +154,6 @@ const ToolIcon = ({ kind }: { kind: "menu" | "folder" | "add" | "hide" | "show" 
     {kind === "show" && <><path d="M1.5 8s2.4-4.3 6.5-4.3S14.5 8 14.5 8s-2.4 4.3-6.5 4.3S1.5 8 1.5 8z" strokeWidth="1.6" /><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" /></>}
     {kind === "lock" && <><path d="M5.3 7.2V5.1a2.7 2.7 0 0 1 5.4 0v2.1" strokeWidth="1.7" /><path fill="currentColor" stroke="none" fillRule="evenodd" d="M4.2 7h7.6A1.2 1.2 0 0 1 13 8.2v4.9a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.1V8.2A1.2 1.2 0 0 1 4.2 7zM8 9.3a1.05 1.05 0 0 0-.5 1.97v1.33h1v-1.33A1.05 1.05 0 0 0 8 9.3z" /></>}
     {kind === "trash" && <g fill="currentColor" stroke="none" fillRule="evenodd"><path d="M6.3 1.8h3.4a.6.6 0 0 1 .6.6v.7h3.1a.7.7 0 0 1 0 1.4H2.6a.7.7 0 0 1 0-1.4h3.1v-.7a.6.6 0 0 1 .6-.6z" /><path d="M3.4 5.8h9.2l-.85 8a1 1 0 0 1-1 .9H5.25a1 1 0 0 1-1-.9zM6 7.4h.9v5.6H6zM7.55 7.4h.9v5.6h-.9zM9.1 7.4h.9v5.6h-.9z" /></g>}
-  </g></svg>
-);
-const TransportIcon = ({ kind }: { kind: "first" | "prev" | "play" | "pause" | "next" | "last" }) => (
-  <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor">
-    {kind === "first" && <><rect x="2.5" y="3" width="1.8" height="10" /><path d="M13 3v10L5.5 8z" /></>}
-    {kind === "prev" && <path d="M12 3.5v9L5 8z" />}
-    {kind === "play" && <path d="M4.5 2.8v10.4L13 8z" />}
-    {kind === "pause" && <><rect x="4" y="3" width="2.6" height="10" /><rect x="9.4" y="3" width="2.6" height="10" /></>}
-    {kind === "next" && <path d="M4 3.5v9L11 8z" />}
-    {kind === "last" && <><path d="M3 3v10L10.5 8z" /><rect x="11.7" y="3" width="1.8" height="10" /></>}
   </g></svg>
 );
 
@@ -134,6 +189,7 @@ export const layerKeyframeFrames = (layer: EditorObject, lastSceneFrame: number)
   const { startFrame } = layerSpan(layer, lastSceneFrame);
   const frames = new Set<number>([startFrame]);
   if (hasMotionKeys(layer)) for (const keyframe of layer.keyframes || []) frames.add(Math.round(keyframe.time * FPS));
+  for (const key of layer.rowKeys || []) frames.add(key.frame);
   return frames;
 };
 
@@ -229,6 +285,10 @@ type RowHandlers = {
   /** null = cancelled (Esc). */
   finishRename: (id: string, value: string | null) => void;
   setEase: (layerId: string, keyframeId: string, easeIn: number, easeOut: number) => void;
+  /** Pose rows: open / close a folder, bring back a layer's deleted shapes, a tween's ease. */
+  fold: (id: string) => void;
+  restore: (id: string) => void;
+  poseEase: (id: string, frame: number, value: number) => void;
 };
 
 /** The text box that replaces a name while it is renamed: Enter or clicking away keeps it, Esc cancels. */
@@ -250,13 +310,13 @@ function RenameBox({ value, label, onDone }: { value: string; label: string; onD
 }
 
 type LayerRowProps = {
-  layer: EditorObject;
+  layer: TimelineLayer;
   cell: number;
   lastFrame: number;
   selected: boolean;
   dragging: boolean;
-  /** Where a dragged layer or frames would land: a line above / below this row. */
-  dropLine: "above" | "below" | null;
+  /** Where a dragged layer or frames would land: a line above / below this row (into: a folder takes it). */
+  dropLine: "above" | "below" | "into" | null;
   /** Frames dragged here from another layer: where they would land (red when they can't). */
   moveGhost: { from: number; to: number; invalid: boolean } | null;
   selection: FrameSelection;
@@ -272,6 +332,7 @@ type LayerRowProps = {
 
 /** One layer row. Memoized: playback only moves the shared playhead, so rows don't redraw. */
 const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, dragging, dropLine, moveGhost, selection, ghostFrame, spanEditing, loopLength, memberCount, renaming, handlers }: LayerRowProps) {
+  if (layer.poseRow) return <PoseLayerRow layer={layer} pose={layer.poseRow} cell={cell} selected={selected} dragging={dragging} dropLine={dropLine} moveGhost={moveGhost} selection={selection} ghostFrame={ghostFrame} renaming={renaming} handlers={handlers} />;
   // One name per layer: a merged layer's own name (else its objects' names), or the object's name.
   const title = layer.layerName || (layer.type === "empty" && memberCount < 2 ? "Empty layer" : layer.name);
   // A ⌘G group's row (like a symbol): its own colour and icon, and ⤵ to go inside.
@@ -355,8 +416,8 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
         {moveGhost && <span className={`cb-frame-move-ghost ${moveGhost.invalid ? "invalid" : ""}`} style={{ left: `${moveGhost.from * cell}px`, width: `${(moveGhost.to - moveGhost.from + 1) * cell}px` }} aria-hidden="true" />}
         {ghostFrame != null && <span className="cb-keyframe-ghost" style={{ left: `${ghostFrame * cell}px`, width: `${cell}px` }} aria-hidden="true"><i /></span>}
         {[...keyframes].map((frame) => (
-          <span key={`key-${frame}`} className={`cb-keyframe-cell ${layer.type === "empty" ? "blank" : ""}`} style={{ left: `${frame * cell}px`, width: `${cell}px` }}
-            title={layer.type === "empty" ? "Blank keyframe — add a character or object to fill this layer" : `Keyframe · frame ${frame + 1}`}>
+          <span key={`key-${frame}`} className={`cb-keyframe-cell ${layer.type === "empty" || layer.rowKeys?.find((key) => key.frame === frame)?.blank ? "blank" : ""}`} style={{ left: `${frame * cell}px`, width: `${cell}px` }}
+            title={layer.type === "empty" || layer.rowKeys?.find((key) => key.frame === frame)?.blank ? "Blank keyframe — draw here, or add a character or object" : `Keyframe · frame ${frame + 1}`}>
             <i />
           </span>
         ))}
@@ -377,6 +438,89 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
   );
 });
 
+/** A pose's layer type, as Animate lists it. */
+const PoseLayerIcon = ({ type, open }: { type: string; open: boolean }) => (
+  <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round">
+    {type === "folder" ? <path d={open ? "M1.5 4.5h4.2l1.3 1.5h7.5v7.5H1.5zM1.5 7.5h13" : "M1.5 4.5h4.2l1.3 1.5h7.5v7.5H1.5z"} />
+      : type === "mask" ? <><rect x="2" y="3" width="12" height="10" rx="1.5" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></>
+      : type === "guide" ? <path d="M3 13c2-6 4 1 6-5s3-3 4-5" strokeDasharray="2 1.6" />
+      : <path d="M2.5 5.5 8 3l5.5 2.5L8 8zM2.5 8.5 8 11l5.5-2.5M2.5 11.5 8 14l5.5-2.5" />}
+  </g></svg>
+);
+
+/** A layer of the pose open inside a character, drawn as the scene's rows are: its keyframes (filled, or hollow when blank), held
+ *  frames, classic (blue) and shape (green) tweens with their ease, labels and sounds; folders open and close, nested rows are indented. */
+function PoseLayerRow({ layer, pose, cell, selected, dragging, dropLine, moveGhost, selection, ghostFrame, renaming, handlers }: Pick<LayerRowProps, "layer" | "cell" | "selected" | "dragging" | "dropLine" | "moveGhost" | "selection" | "ghostFrame" | "renaming" | "handlers"> & { pose: PoseRow }) {
+  const title = layer.name;
+  const folder = pose.kind === "folder";
+  const open = pose.open !== false;
+  const icon = folder
+    ? <b className="cb-pose-fold" role="button" tabIndex={-1} aria-label={open ? `Close ${title}` : `Open ${title}`} aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); handlers.fold(layer.id); }}><PoseLayerIcon type="folder" open={open} /></b>
+    : <b className="cb-pose-type"><PoseLayerIcon type={pose.kind} open /></b>;
+  return (
+    <div data-pose-row={layer.id}
+      className={`cb-timeline-row cb-pose-row ${selected || pose.lit ? "selected" : ""} ${dragging ? "dragging" : ""} ${dropLine ? `drop-${dropLine}` : ""} ${layer.hidden || pose.dimmed ? "is-hidden" : ""} ${layer.locked ? "is-locked" : ""} ${folder ? "is-folder" : ""}`}>
+      <div className="cb-layer-name" onPointerDown={(event) => handlers.namePress(event, layer.id)} onContextMenu={(event) => handlers.nameMenu(event, layer.id)}
+        title={`${title}${pose.kind !== "normal" ? ` (${pose.kind} layer)` : ""} · drag to reorder${folder ? " or drop layers into it" : ""}, double-click to rename`}>
+        <span className="cb-layer-drag-handle" aria-hidden="true">⋮⋮</span>
+        {renaming ? (
+          <div className="cb-layer-select cb-layer-renaming" style={{ paddingLeft: pose.depth * 14 }}>
+            {icon}
+            <span><RenameBox value={title} label="Layer name" onDone={(value) => handlers.finishRename(layer.id, value)} /></span>
+          </div>
+        ) : (
+          <button className="cb-layer-select" style={{ paddingLeft: pose.depth * 14 }} onClick={(event) => handlers.selectLayer(layer.id, event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : undefined)} title={title}>
+            {icon}
+            <span><em className="cb-layer-title" onDoubleClick={(event) => { event.stopPropagation(); handlers.startRename(layer.id); }}>{title}</em></span>
+          </button>
+        )}
+        <span className="cb-layer-flags">
+          {pose.color && <i className="cb-pose-swatch" style={{ borderColor: pose.color }} aria-hidden="true" />}
+          {pose.restore && (
+            <button type="button" className="cb-layer-flag cb-pose-restore" data-testid={`restore-${layer.id}`} onClick={(event) => { event.stopPropagation(); handlers.restore(layer.id); }}
+              aria-label={pose.restore.label} title={pose.restore.label}>↺ {pose.restore.count}</button>
+          )}
+          <button type="button" className={`cb-layer-flag cb-layer-eye ${layer.hidden ? "off" : ""}`} aria-pressed={!layer.hidden}
+            onClick={(event) => { event.stopPropagation(); handlers.toggleHidden(layer.id); }}
+            title={layer.hidden ? "Hidden — click to show (saved with the character, also in exports)" : "Click to hide (saved with the character, also in exports)"}
+            aria-label={`${layer.hidden ? "Show" : "Hide"} ${title}`}><ToolIcon kind={layer.hidden ? "hide" : "show"} /></button>
+          {layer.locked && <button type="button" className="cb-layer-flag" onClick={(event) => { event.stopPropagation(); handlers.toggleLocked(layer.id); }} title="Locked — click to unlock" aria-label={`Unlock ${title}`}><ToolIcon kind="lock" /></button>}
+        </span>
+        <button className="cb-layer-delete" onClick={(event) => { event.stopPropagation(); handlers.deleteLayer(layer.id); }} title="Delete this layer (Undo brings it back)" aria-label={`Delete ${title}`}>×</button>
+      </div>
+      <div className="cb-track-lane" onPointerDown={(event) => handlers.lanePress(event, layer)} onMouseDown={(event) => event.preventDefault()} onDoubleClick={(event) => handlers.laneDoubleClick(event, layer)} onContextMenu={(event) => handlers.contextMenu(event, layer)}>
+        {!folder && pose.spans.map((span) => {
+          const left = span.i * cell, width = span.d * cell;
+          const tween = span.kind === "classic" || span.kind === "shape";
+          return (
+            <Fragment key={span.i}>
+              {span.kind !== "blank" && <span className="cb-frame-span cb-span-pose" style={{ left: `${left}px`, width: `${width}px` }} title={span.info} />}
+              {tween && (
+                <span className={`cb-tween-span ${span.kind === "shape" ? "is-shape" : ""}`} style={{ left: `${left}px`, width: `${width}px`, paddingLeft: `${cell + 4}px`, paddingRight: "4px" }} title={span.info}>
+                  {width >= 150 && span.ease != null ? (
+                    <>
+                      <i className="cb-tween-arrow to-left" aria-hidden="true" />
+                      <EaseControl value={span.ease} onCommit={(next) => handlers.poseEase(layer.id, span.i, next)} />
+                      <i className="cb-tween-arrow to-right" aria-hidden="true" />
+                    </>
+                  ) : width >= 40 ? <i className="cb-tween-arrow to-right" aria-hidden="true" /> : null}
+                </span>
+              )}
+              {!tween && span.kind !== "blank" && span.d > 1 && <span className="cb-span-end" style={{ left: `${(span.i + span.d - 1) * cell}px`, width: `${cell}px` }} aria-hidden="true" />}
+              <span className={`cb-keyframe-cell ${span.kind === "blank" ? "blank" : ""} ${pose.chosen === span.i ? "chosen" : ""}`} data-key={span.kind} data-d={span.d} style={{ left: `${left}px`, width: `${cell}px` }} title={span.info}><i /></span>
+              {(span.label || span.sound) && <small className="cb-pose-mark" style={{ left: `${left + cell + 3}px` }}>{span.label ? `⚑ ${span.label}` : `♪ ${span.sound}`}</small>}
+            </Fragment>
+          );
+        })}
+        {selection && <span className="cb-frame-selection" style={{ left: `${selection.from * cell}px`, width: `${(selection.to - selection.from + 1) * cell}px` }} aria-hidden="true" />}
+        {moveGhost && <span className={`cb-frame-move-ghost ${moveGhost.invalid ? "invalid" : ""}`} style={{ left: `${moveGhost.from * cell}px`, width: `${(moveGhost.to - moveGhost.from + 1) * cell}px` }} aria-hidden="true" />}
+        {ghostFrame != null && <span className="cb-keyframe-ghost" style={{ left: `${ghostFrame * cell}px`, width: `${cell}px` }} aria-hidden="true"><i /></span>}
+      </div>
+    </div>
+  );
+}
+
 const FillerRows = memo(function FillerRows({ count, showHint }: { count: number; showHint: boolean }) {
   return (
     <>
@@ -390,19 +534,6 @@ const FillerRows = memo(function FillerRows({ count, showHint }: { count: number
   );
 });
 
-/** Frame View (− slider + ⟳). Memoized: it must not re-render on every playback frame, or the
- *  browser keeps rebuilding the slider (visible as flicker). */
-const FrameViewControl = memo(function FrameViewControl({ zoom, setZoom }: { zoom: number; setZoom: (update: (value: number) => number) => void }) {
-  return (
-    <div className="cb-frame-view">
-      Frame View
-      <button type="button" onClick={() => setZoom((value) => Math.max(1, value - 8))} aria-label="Narrower frames">−</button>
-      <input type="range" min="1" max="100" value={zoom} onChange={(event) => { const next = Number(event.target.value); setZoom(() => next); }} aria-label="Frame width" />
-      <button type="button" onClick={() => setZoom((value) => Math.min(100, value + 8))} aria-label="Wider frames">＋</button>
-      <button type="button" className="cb-frame-view-reset" onClick={() => setZoom(() => DEFAULT_ZOOM)} title="Reset frame width" aria-label="Reset frame width">⟳</button>
-    </div>
-  );
-});
 
 type DragState = {
   layerId: string;
@@ -429,12 +560,17 @@ type DragState = {
   range?: { from: number; to: number; whole: boolean };
   /** Set while the pointer is over another layer or a gap between layers. */
   vertical?: { target: LayerDropTarget; shift: number; invalid: boolean } | null;
+  /** A pose's rows: frames and keyframes are moved (or, with ⌥, copied) when the drag ends; `targetId(s)` are where a copy lands. */
+  pose?: boolean;
+  copy?: boolean;
+  targetId?: string;
+  targetIds?: string[];
 };
 
 /** A layer being dragged by its name: the gap (0 = above the top layer) it would drop into. */
-type LayerDrag = { id: string; originY: number; active: boolean; gap: number | null };
+type LayerDrag = { id: string; originY: number; active: boolean; gap: number | null; into?: string | null };
 
-export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase }: Props) {
+export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
   const playheadFrame = Math.max(0, Math.min(lastFrame, Math.floor(playhead * FPS + 1e-6)));
@@ -451,6 +587,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const [menu, setMenu] = useState<{ x: number; y: number; layerIds: string[]; from: number; to: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [keyframeGhost, setKeyframeGhost] = useState<{ layerId: string; frame: number } | null>(null);
+  /** A pose's selected frames being carried: where they would land. */
+  const [poseGhost, setPoseGhost] = useState<{ ids: string[]; from: number; to: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const tracksRef = useRef<HTMLDivElement | null>(null);
@@ -459,14 +597,19 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   // frame so a keyframe can be added there, but the playhead never goes past the last frame.
   const cell = cellWidthFor(timelineZoom);
   const cells = Math.max(frameCount + FPS, Math.ceil(viewWidth / cell) + 1);
+  // Fit: the scene's frames fill the visible frames area. Kept the same function, so the memoized zoom control does not redraw while playing.
+  const fitRef = useRef(() => {});
+  fitRef.current = () => setTimelineZoom(() => fitZoom(viewWidth, frameCount));
+  const fitFrames = useCallback(() => fitRef.current(), []);
   const laneWidth = cells * cell;
   const labelStep = cell >= 8 ? 5 : cell >= 5 ? 10 : 30;
   const labels = useMemo(() => {
     const result: Array<{ frame: number; text: string; second: boolean }> = [];
-    for (let frame = labelStep; frame <= cells; frame += labelStep) result.push({ frame, text: frame % FPS === 0 ? `${frame / FPS}s` : String(frame), second: frame % FPS === 0 });
-    for (let frame = FPS; frame <= cells; frame += FPS) if (frame % labelStep !== 0) result.push({ frame, text: `${frame / FPS}s`, second: true });
+    const second = Math.max(1, Math.round(labelFps));
+    for (let frame = labelStep; frame <= cells; frame += labelStep) result.push({ frame, text: frame % second === 0 ? `${frame / second}s` : String(frame), second: frame % second === 0 });
+    for (let frame = second; frame <= cells; frame += second) if (frame % labelStep !== 0) result.push({ frame, text: `${frame / second}s`, second: true });
     return result;
-  }, [cells, labelStep]);
+  }, [cells, labelStep, labelFps]);
 
   useEffect(() => {
     const tracks = tracksRef.current;
@@ -567,7 +710,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   // Pressing on frames (Animate): drag across frames — and up or down across layers — to select
   // them; Shift+click extends the selection. Dragging frames that are already selected moves
   // that content; a keyframe drags to another frame; the span's edge handles trim or extend it.
-  const beginLanePress = (event: ReactPointerEvent<HTMLDivElement>, layer: EditorObject) => {
+  const beginLanePress = (event: ReactPointerEvent<HTMLDivElement>, layer: TimelineLayer) => {
+    if (layer.poseRow) { beginPosePress(event, layer, layer.poseRow); return; }
     if (event.button !== 0) return;
     if ((event.target as HTMLElement).closest(".cb-ease-box, .cb-ease-input")) return;
     event.preventDefault();
@@ -622,6 +766,42 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     setDrag({ ...base, mode: "select", active: false, lane, anchorRow: row, lastCell: `${row}:${frame}` });
   };
 
+  // A pose's frames (Animate): press and drag across frames and layers to select them (Shift extends); selected frames are
+  // carried by dragging them (⌥: a copy, which may land on other layers); a keyframe drags to another frame (⌥: a copy of it).
+  const beginPosePress = (event: ReactPointerEvent<HTMLDivElement>, layer: TimelineLayer, row: PoseRow) => {
+    if (event.button !== 0 || row.kind === "folder") return;
+    if ((event.target as HTMLElement).closest(".cb-ease-box, .cb-ease-input")) return;
+    event.preventDefault();
+    const lane = event.currentTarget;
+    const frame = frameAt(event.clientX, lane);
+    const rowIndex = timelineLayers.findIndex((item) => item.id === layer.id);
+    if (event.shiftKey && frameSelection) {
+      const anchorRow = timelineLayers.findIndex((item) => item.id === frameSelection.layerId);
+      if (anchorRow >= 0) { onSelectFrames?.(blockSelection(anchorRow, rowIndex, frameSelection.from, frame)); return; }
+    }
+    const base = { layerId: layer.id, originX: event.clientX, originY: event.clientY, sourceRow: rowIndex, startFrame: 0, endFrame: lastFrame, pressedFrame: frame, pose: true, copy: event.altKey };
+    const selectedIds = selectionLayerIds(frameSelection);
+    const inSelection = Boolean(frameSelection && selectedIds.includes(layer.id) && frame >= frameSelection.from && frame <= frameSelection.to);
+    const multiCell = Boolean(frameSelection && (selectedIds.length > 1 || frameSelection.to > frameSelection.from));
+    const carry = () => setDrag({ ...base, mode: "move", active: false, delta: 0, carried: { layerIds: selectedIds, from: frameSelection!.from, to: frameSelection!.to } });
+    if (!layer.locked && inSelection && multiCell) { carry(); return; }
+    if (!layer.locked && row.spans.some((span) => span.i === frame)) { setDrag({ ...base, mode: "keyframe", active: false, targetFrame: frame }); return; }
+    if (!layer.locked && inSelection) { carry(); return; }
+    onSelectFrames?.({ layerId: layer.id, from: frame, to: frame });
+    setDrag({ ...base, mode: "select", active: false, lane, anchorRow: rowIndex, lastCell: `${rowIndex}:${frame}` });
+  };
+  /** The pose row (not a folder) under the pointer, by its place in the list. */
+  const poseRowAt = (clientY: number): number => {
+    const rects = [...(tracksRef.current?.querySelectorAll<HTMLElement>(".cb-timeline-row:not(.cb-filler-row)") || [])].map((element) => element.getBoundingClientRect());
+    const index = rects.findIndex((rect) => clientY >= rect.top && clientY < rect.bottom);
+    return index >= 0 ? index : clientY < (rects[0]?.top ?? 0) ? 0 : rects.length - 1;
+  };
+  const poseDouble = (event: ReactMouseEvent<HTMLDivElement>, layer: TimelineLayer) => {
+    const frame = frameAt(event.clientX, event.currentTarget);
+    const span = layer.poseRow?.spans.find((item) => frame >= item.i && frame < item.i + item.d);
+    if (span?.enter) pose?.onStepInto(layer.id, frame);
+  };
+
   // Double-click on content selects the whole span (Animate).
   const selectLayerSpan = (event: ReactMouseEvent<HTMLDivElement>, layer: EditorObject) => {
     if ((event.target as HTMLElement).closest(".cb-ease-box, .cb-ease-input") || layer.type === "empty") return;
@@ -658,7 +838,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       const dx = event.clientX - drag.originX;
       const dy = event.clientY - (drag.originY ?? event.clientY);
       if (!drag.active) {
-        if (Math.abs(dx) < 4 && (!drag.range || Math.abs(dy) < 6)) return;
+        if (Math.abs(dx) < 4 && (!(drag.range || (drag.pose && drag.copy)) || Math.abs(dy) < 6)) return;
         drag.active = true;
         if (drag.mode !== "keyframe") onClipDragChange?.(true);
       }
@@ -681,7 +861,24 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       if (drag.vertical) { drag.vertical = null; setFrameDrop(null); }
       if (drag.mode === "keyframe") {
         drag.targetFrame = Math.max(0, drag.pressedFrame + delta);
-        setKeyframeGhost({ layerId: drag.layerId, frame: drag.targetFrame });
+        if (drag.pose && drag.copy) {
+          const target = timelineLayers[poseRowAt(event.clientY)];
+          drag.targetId = target && target.poseRow?.kind !== "folder" ? target.id : drag.layerId;
+        }
+        setKeyframeGhost({ layerId: drag.targetId ?? drag.layerId, frame: drag.targetFrame });
+      } else if (drag.mode === "move" && drag.pose && drag.carried) {
+        const carried = drag.carried;
+        const shift = Math.max(-carried.from, delta);
+        let ids = carried.layerIds;
+        if (drag.copy) {
+          // A copy can land on other layers: the block keeps its rows, moved by as many rows as the pointer is.
+          const rows = carried.layerIds.map((id) => timelineLayers.findIndex((item) => item.id === id)).filter((row) => row >= 0);
+          const by = Math.max(-Math.min(...rows), Math.min(timelineLayers.length - 1 - Math.max(...rows), poseRowAt(event.clientY) - (drag.sourceRow ?? 0)));
+          ids = rows.map((row) => timelineLayers[row + by]?.id).filter((id): id is string => Boolean(id));
+        }
+        drag.delta = shift;
+        drag.targetIds = ids;
+        setPoseGhost({ ids, from: carried.from + shift, to: carried.to + shift });
       } else if (drag.mode === "move") {
         // Everything moves by the same number of frames, and nothing goes before frame 1.
         const earliest = Math.min(...(drag.moves || []).map((item) => item.startFrame), drag.carried ? drag.carried.from : Infinity);
@@ -698,6 +895,27 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       }
     };
     const handleUp = () => {
+      if (drag.pose) {
+        setKeyframeGhost(null);
+        setPoseGhost(null);
+        const single = (layerId: string, frame: number) => onSelectFrames?.({ layerId, from: frame, to: frame });
+        if (drag.mode === "keyframe") {
+          const target = drag.targetFrame ?? drag.pressedFrame, targetId = drag.targetId ?? drag.layerId;
+          if (drag.active && drag.copy) {
+            if (targetId !== drag.layerId || target !== drag.pressedFrame) { pose?.onCopyKeyframe(drag.layerId, drag.pressedFrame, targetId, target); single(targetId, target); }
+          } else if (drag.active && target !== drag.pressedFrame) { onMoveKeyframe?.(drag.layerId, drag.pressedFrame, target); single(drag.layerId, target); }
+          else single(drag.layerId, drag.pressedFrame);
+        } else if (drag.mode === "move" && drag.carried) {
+          const carried = drag.carried, shift = drag.delta || 0, ids = drag.targetIds ?? carried.layerIds;
+          const moved = shift !== 0 || (drag.copy && ids.join() !== carried.layerIds.join());
+          if (drag.active && moved) {
+            pose?.onMoveFrames(carried.layerIds, carried.from, carried.to, shift, drag.copy ? ids : undefined);
+            onSelectFrames?.({ layerId: ids[0] ?? drag.layerId, ...(ids.length > 1 ? { layerIds: ids } : {}), from: carried.from + shift, to: carried.to + shift });
+          } else if (!drag.active) single(drag.layerId, drag.pressedFrame);
+        }
+        setDrag(null);
+        return;
+      }
       if (drag.vertical && drag.range) {
         setFrameDrop(null);
         if (drag.mode !== "keyframe") onClipDragChange?.(false);
@@ -734,8 +952,9 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   }, [cell, cells, drag, layerPanelWidth, onClipDragChange, onMoveFramesToLayer, onMoveKeyframe, onSelectFrames, onUpdateLayerTiming, timelineLayers]);
 
   // Right-click inside the selection keeps it (the menu acts on every selected layer).
-  const openMenu = (event: ReactMouseEvent<HTMLDivElement>, layer: EditorObject) => {
+  const openMenu = (event: ReactMouseEvent<HTMLDivElement>, layer: TimelineLayer) => {
     event.preventDefault();
+    if (layer.poseRow?.kind === "folder") return;
     const frame = frameAt(event.clientX, event.currentTarget);
     const keep = Boolean(frameSelection && selectionLayerIds(frameSelection).includes(layer.id) && frame >= frameSelection.from && frame <= frameSelection.to);
     const selection = keep && frameSelection ? frameSelection : { layerId: layer.id, from: frame, to: frame };
@@ -811,14 +1030,30 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         release = blockTextSelection();
       }
       autoScrollRows(event.clientY);
-      const gap = gapAt(event.clientY);
-      if (layerDrag.active && gap === layerDrag.gap) return;
-      setLayerDrag({ ...layerDrag, active: true, gap });
+      let gap: number | null = gapAt(event.clientY);
+      // A pose's folder takes the layers dropped on its middle.
+      let into: string | null = null;
+      if (pose) {
+        const rects = rowRects(), index = rects.findIndex((rect) => event.clientY >= rect.top && event.clientY < rect.bottom);
+        const over = index >= 0 ? timelineLayers[index] : undefined, part = index >= 0 ? (event.clientY - rects[index].top) / rects[index].height : 0;
+        if (over?.poseRow?.kind === "folder" && over.id !== layerDrag.id && part > 0.3 && part < 0.7) { into = over.id; gap = null; }
+      }
+      if (layerDrag.active && gap === layerDrag.gap && into === (layerDrag.into ?? null)) return;
+      setLayerDrag({ ...layerDrag, active: true, gap, into });
     };
     const up = () => {
       const from = timelineLayers.findIndex((layer) => layer.id === layerDrag.id);
       const gap = layerDrag.gap;
       setLayerDrag(null);
+      if (pose) {
+        if (!layerDrag.active) return;
+        const ids = pose.picked?.includes(layerDrag.id) ? pose.picked : [layerDrag.id];
+        if (layerDrag.into) { if (!ids.includes(layerDrag.into)) pose.onMoveLayers(ids, layerDrag.into, "into"); return; }
+        if (gap == null || !timelineLayers.length) return;
+        const target = gap < timelineLayers.length ? timelineLayers[gap] : timelineLayers[timelineLayers.length - 1];
+        if (!ids.includes(target.id)) pose.onMoveLayers(ids, target.id, gap < timelineLayers.length ? "before" : "after");
+        return;
+      }
       if (!layerDrag.active || gap == null || from < 0 || gap === from || gap === from + 1) return;
       const ids = timelineLayers.map((layer) => layer.id);
       ids.splice(from, 1);
@@ -833,10 +1068,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       window.removeEventListener("pointerup", up);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layerDrag, onReorderLayers, timelineLayers]);
+  }, [layerDrag, onReorderLayers, timelineLayers, pose]);
 
   // Menu items are available when they apply to at least one of the selected layers.
-  const menuLayers = menu ? menu.layerIds.map((id) => layers.find((layer) => layer.id === id)).filter((layer): layer is EditorObject => Boolean(layer)) : [];
+  const menuLayers = menu ? menu.layerIds.map((id) => layers.find((layer) => layer.id === id)).filter((layer): layer is TimelineLayer => Boolean(layer)) : [];
   const menuHasKeyframe = Boolean(menu && menuLayers.some((layer) => hasMotionKeys(layer) && (layer.keyframes || []).some((keyframe) => {
     const frame = Math.round(keyframe.time * FPS);
     return frame >= menu.from && frame <= menu.to;
@@ -893,11 +1128,11 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     if ((layerMemberCounts[id] || 1) > 1) { if (name !== (layer.layerName || "")) onRenameLayer?.(id, name); return; }
     if (name && (name !== layer.name || layer.layerName)) onRenameObject?.(id, name);
   };
-  const latestRef = useRef({ clickLayerName, beginLanePress, selectLayerSpan, openMenu, openNameMenu, finishRename, beginLayerPress, onSelectLayer, onDeleteLayer, onToggleLayerLoop, onToggleLayerHidden, onSoloLayer, onToggleLayerLocked, onSetTweenEase, onEnterGroup });
-  latestRef.current = { clickLayerName, beginLanePress, selectLayerSpan, openMenu, openNameMenu, finishRename, beginLayerPress, onSelectLayer, onDeleteLayer, onToggleLayerLoop, onToggleLayerHidden, onSoloLayer, onToggleLayerLocked, onSetTweenEase, onEnterGroup };
+  const latestRef = useRef({ clickLayerName, beginLanePress, selectLayerSpan, openMenu, openNameMenu, finishRename, beginLayerPress, onSelectLayer, onDeleteLayer, onToggleLayerLoop, onToggleLayerHidden, onSoloLayer, onToggleLayerLocked, onSetTweenEase, onEnterGroup, poseDouble, pose });
+  latestRef.current = { clickLayerName, beginLanePress, selectLayerSpan, openMenu, openNameMenu, finishRename, beginLayerPress, onSelectLayer, onDeleteLayer, onToggleLayerLoop, onToggleLayerHidden, onSoloLayer, onToggleLayerLocked, onSetTweenEase, onEnterGroup, poseDouble, pose };
   const rowHandlers = useMemo<RowHandlers>(() => ({
     lanePress: (event, layer) => latestRef.current.beginLanePress(event, layer),
-    laneDoubleClick: (event, layer) => (isGroupRow(layer.id) ? latestRef.current.onEnterGroup?.(layer.id) : latestRef.current.selectLayerSpan(event, layer)),
+    laneDoubleClick: (event, layer) => ((layer as TimelineLayer).poseRow ? latestRef.current.poseDouble(event, layer) : isGroupRow(layer.id) ? latestRef.current.onEnterGroup?.(layer.id) : latestRef.current.selectLayerSpan(event, layer)),
     contextMenu: (event, layer) => latestRef.current.openMenu(event, layer),
     selectLayer: (id, how) => latestRef.current.clickLayerName(id, how),
     deleteLayer: (id) => latestRef.current.onDeleteLayer?.(id),
@@ -911,14 +1146,18 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     startRename: (id) => setRenaming(id),
     finishRename: (id, value) => latestRef.current.finishRename(id, value),
     setEase: (layerId, keyframeId, easeIn, easeOut) => latestRef.current.onSetTweenEase?.(layerId, keyframeId, easeIn, easeOut),
+    fold: (id) => latestRef.current.pose?.onFold(id),
+    restore: (id) => latestRef.current.pose?.onRestore(id),
+    poseEase: (id, frame, value) => latestRef.current.pose?.onEase(id, frame, value),
   }), []);
   const selectedFrameLayers = useMemo(() => new Set(selectionLayerIds(frameSelection)), [frameSelection]);
   const fillerCount = Math.max(1, Math.ceil((viewHeight - RULER_HEIGHT) / ROW_HEIGHT) - timelineLayers.length);
   const playheadX = layerPanelWidth + playheadFrame * cell + cell / 2 - 1;
   // The line where a dragged layer (or frames going to a new layer) would land.
   const dropGap = layerDrag?.active ? layerDrag.gap : frameDrop?.gap ?? null;
-  const dropLineFor = (index: number): "above" | "below" | null =>
-    dropGap == null ? null : dropGap === index ? "above" : dropGap === timelineLayers.length && index === timelineLayers.length - 1 ? "below" : null;
+  const dropLineFor = (index: number): "above" | "below" | "into" | null =>
+    layerDrag?.active && layerDrag.into && timelineLayers[index]?.id === layerDrag.into ? "into"
+      : dropGap == null ? null : dropGap === index ? "above" : dropGap === timelineLayers.length && index === timelineLayers.length - 1 ? "below" : null;
 
   const [sceneMenuOpen, setSceneMenuOpen] = useState(false);
   const sceneMenuRef = useRef<HTMLDivElement | null>(null);
@@ -934,8 +1173,19 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
 
   return (
     <section className="cb-timeline cb-frame-timeline" style={{ ["--cb-layer-panel-width" as string]: `${layerPanelWidth}px`, ["--cb-cell" as string]: `${cell}px`, ["--cb-lane-width" as string]: `${laneWidth}px` }}>
-      <div className="cb-timeline-toolbar">
-        <div className="cb-timeline-left-title"><strong>Layers</strong><span>{FPS.toFixed(2)}FPS</span></div>
+      <div className={`cb-timeline-toolbar cb-head ${crumbs ? "has-crumbs" : ""}`}>
+        {crumbs ? (
+          <nav className="cb-symbol-crumbs cb-timeline-crumbs" aria-label="Where you are">
+            {crumbs.items.map((crumb, index) => (
+              <span key={`${index}-${crumb}`}>
+                {index > 0 && <i aria-hidden="true">›</i>}
+                {index < crumbs.items.length - 1
+                  ? <button type="button" onClick={() => crumbs.onCrumb(index)} title={index === 0 ? "Back to the scene (Esc steps out one level)" : `Back to ${crumb}`}>{crumb}</button>
+                  : <b title={crumbs.title ?? crumb}>{crumb}</b>}
+              </span>
+            ))}
+          </nav>
+        ) : (
         <div className="cb-scene-menu" ref={sceneMenuRef}>
           <button type="button" className="cb-scene-menu-btn" aria-haspopup="menu" aria-expanded={sceneMenuOpen} title="Scenes" onClick={() => setSceneMenuOpen((open) => !open)}>
             {activeScene?.name ?? "Scene"}<i aria-hidden="true">▾</i>
@@ -952,16 +1202,16 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
             </div>
           )}
         </div>
-        <FrameViewControl zoom={timelineZoom} setZoom={setTimelineZoom} />
-        <div className="cb-transport">
-          <div className="cb-transport-core">
-            <button className="icon" onClick={() => goToFrame(0)} title="First frame" aria-label="First frame"><TransportIcon kind="first" /></button>
-            <button className="icon" onClick={() => goToFrame(playheadFrame - 1)} title="Previous frame (,)" aria-label="Previous frame"><TransportIcon kind="prev" /></button>
-            <button className="play" onClick={() => { clearFrameSelection(); onPlay(); }} title="Play / Stop (Enter)" aria-label={isPlaying ? "Pause" : "Play"}><TransportIcon kind={isPlaying ? "pause" : "play"} /></button>
-            <button className="icon" onClick={() => goToFrame(playheadFrame + 1)} title="Next frame (.)" aria-label="Next frame"><TransportIcon kind="next" /></button>
-            <button className="icon" onClick={() => goToFrame(lastFrame)} title="Last frame" aria-label="Last frame"><TransportIcon kind="last" /></button>
-          </div>
+        )}
+        {headExtra}
+        <i className="cb-head-sep" aria-hidden="true" />
+        <ZoomControl zoom={timelineZoom} setZoom={setTimelineZoom} defaultZoom={DEFAULT_ZOOM} onFit={fitFrames} />
+        <i className="cb-head-sep cb-head-sep-short" aria-hidden="true" />
+        <div className="cb-head-middle">
+          {onHeadChange && <HeadSwitches state={head} onChange={onHeadChange} loopOnly={headLoopOnly} noMulti={headNoMulti} />}
         </div>
+        <TransportControls playing={isPlaying} onFirst={() => goToFrame(0)} onPrev={() => goToFrame(playheadFrame - 1)}
+          onPlay={() => { clearFrameSelection(); onPlay(); }} onNext={() => goToFrame(playheadFrame + 1)} onLast={() => goToFrame(lastFrame)}>{counter}</TransportControls>
       </div>
 
       <div className="cb-layer-panel-resizer" style={{ left: `${layerPanelWidth - 3}px` }} onMouseDown={beginLayerPanelResize} title="Drag left/right to resize Layers panel" />
@@ -969,12 +1219,14 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       <div className="cb-timeline-tracks" ref={tracksRef}>
         <div className="cb-timeline-ruler-grid">
           <div className="cb-layer-tools">
+            {layerTools ?? <>
             <button type="button" title="Layer menu" aria-label="Layer menu"><ToolIcon kind="menu" /></button>
             <button type="button" title="Project files" aria-label="Project files"><ToolIcon kind="folder" /></button>
             <button type="button" title="New layer (empty, with a blank keyframe)" aria-label="New layer" onClick={onAddLayer}><ToolIcon kind="add" /></button>
             <button type="button" className={selectedLayer?.hidden ? "active" : ""} title="Hide / show the selected layer in the editor" aria-label="Hide layer" aria-pressed={Boolean(selectedLayer?.hidden)} disabled={!selectedLayer} onClick={() => selectedLayer && onToggleLayerHidden?.(selectedLayer.id)}><ToolIcon kind="hide" /></button>
             <button type="button" className={selectedLayer?.locked ? "active" : ""} title="Lock / unlock the selected layer" aria-label="Lock layer" aria-pressed={Boolean(selectedLayer?.locked)} disabled={!selectedLayer} onClick={() => selectedLayer && onToggleLayerLocked?.(selectedLayer.id)}><ToolIcon kind="lock" /></button>
             <button type="button" title="Remove the selected layer from the scene (the library keeps it)" aria-label="Remove layer" onClick={() => selectedLayer && onDeleteLayer?.(selectedLayer.id)} disabled={!selectedLayer}><ToolIcon kind="trash" /></button>
+            </>}
           </div>
           <div className="cb-frame-ruler" onPointerDown={beginScrub} onMouseDown={(event) => event.preventDefault()} role="slider" aria-label="Timeline ruler — click or drag to move the playhead" aria-valuemin={1} aria-valuemax={frameCount} aria-valuenow={playheadFrame + 1}>
             {labels.map((label) => (
@@ -994,7 +1246,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
             selected={selectedObjectId === layer.id || selectedFrameLayers.has(layer.id)}
             dragging={Boolean(layerDrag?.active && layerDrag.id === layer.id)}
             dropLine={dropLineFor(displayIndex)}
-            moveGhost={frameDrop?.row === displayIndex ? frameDrop : null}
+            moveGhost={frameDrop?.row === displayIndex ? frameDrop : poseGhost?.ids.includes(layer.id) ? { from: poseGhost.from, to: poseGhost.to, invalid: false } : null}
             selection={selectedFrameLayers.has(layer.id) ? frameSelection : null}
             ghostFrame={keyframeGhost?.layerId === layer.id ? keyframeGhost.frame : null}
             spanEditing={Boolean(drag?.active && drag.mode !== "select" && (drag.mode === "move" ? drag.moves?.some((item) => item.id === layer.id) : drag.layerId === layer.id))}
@@ -1010,7 +1262,31 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         <i className="cb-playhead-line" aria-hidden="true" style={{ height: `${(timelineLayers.length + fillerCount) * ROW_HEIGHT}px`, transform: `translateX(${playheadX}px)` }} />
       </div>
 
-      {menu && (
+      {menu && pose && (() => {
+        const run = (op: FrameOp) => { pose.onOp(op, menu.layerIds, menu.from, menu.to); setMenu(null); };
+        const onKey = menuLayers.some((layer) => layer.poseRow?.spans.some((span) => span.i > 0 && span.i >= menu.from && span.i <= menu.to));
+        return (
+          <div ref={menuRef} className="cb-frame-menu" role="menu" style={{ left: `${menuPosition?.left ?? menu.x}px`, top: `${menuPosition?.top ?? menu.y}px`, visibility: menuPosition ? "visible" : "hidden" }} onPointerDown={(event) => event.stopPropagation()}>
+            <button type="button" role="menuitem" onClick={() => run("insert-frame")}>Insert Frame<kbd>F5</kbd></button>
+            <button type="button" role="menuitem" onClick={() => run("remove-frames")}>Remove Frames<kbd>⇧F5</kbd></button>
+            <span className="cb-frame-menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" onClick={() => run("insert-keyframe")}>Insert Keyframe<kbd>F6</kbd></button>
+            <button type="button" role="menuitem" onClick={() => run("blank-keyframe")}>Insert Blank Keyframe<kbd>F7</kbd></button>
+            <button type="button" role="menuitem" disabled={!onKey} onClick={() => run("clear-keyframe")}>Clear Keyframe<kbd>⇧F6</kbd></button>
+            <span className="cb-frame-menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" onClick={() => run("create-tween")}>Create Classic Tween</button>
+            {pose.shapeTweens && <button type="button" role="menuitem" onClick={() => run("create-shape-tween")}>Create Shape Tween</button>}
+            <button type="button" role="menuitem" onClick={() => run("remove-tween")}>Remove Tween</button>
+            <span className="cb-frame-menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" onClick={() => run("copy")}>Copy Frames<kbd>⌥⌘C</kbd></button>
+            <button type="button" role="menuitem" onClick={() => run("cut")}>Cut Frames<kbd>⌥⌘X</kbd></button>
+            <button type="button" role="menuitem" disabled={!pose.canPaste} onClick={() => run("paste")}>Paste Frames<kbd>⌥⌘V</kbd></button>
+            <span className="cb-frame-menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" onClick={() => run("reverse")} title="Reverse the order of the keyframes in the selected frames (Animate: Modify › Timeline › Reverse Frames)">Reverse Frames</button>
+          </div>
+        );
+      })()}
+      {menu && !pose && (
         <div ref={menuRef} className="cb-frame-menu" role="menu" style={{ left: `${menuPosition?.left ?? menu.x}px`, top: `${menuPosition?.top ?? menu.y}px`, visibility: menuPosition ? "visible" : "hidden" }} onPointerDown={(event) => event.stopPropagation()}>
           <button type="button" role="menuitem" onClick={() => runMenu("keyframe")}>Insert Keyframe<kbd>K / F6</kbd></button>
           <button type="button" role="menuitem" onClick={() => runMenu("blank")}>Insert Blank Keyframe<kbd>F7</kbd></button>

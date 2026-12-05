@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { DrawAnchor, DrawPath, EditorObject } from "@/types";
-import { AI_BLUE, CURSORS, type CursorKind } from "@/lib/drawCursors";
+import { AI_BLUE, CURSORS, type CursorKind, type OverlayInput } from "@/lib/drawCursors";
 import { continuePath, convertAnchor, cornerAnchor, deleteAnchor, dragBox, dragOutHandle, drawingToWorld, fitCurve, hitAnchor, hitSegment, insertAnchor, isEndAnchor, pathD, reshapePath, reversePath, worldToDrawing, type Pt } from "@/lib/drawing";
 
 export type PenMode = "pen" | "add" | "delete" | "convert" | "pencil" | "circle" | "rect" | "direct";
@@ -44,6 +44,9 @@ type Props = {
   brush?: boolean;
   /** ⌘ held: Direct Selection lies over this layer for the moment (the path being drawn is kept). */
   inactive?: boolean;
+  /** Fed from outside (inside a pose): the layer does not catch the pointer; its handlers go here, and its cursor to onCursor. */
+  inputRef?: React.MutableRefObject<OverlayInput | null>;
+  onCursor?: (cursor: string) => void;
 };
 
 type Drag =
@@ -57,7 +60,7 @@ type Drag =
   | { kind: "shape"; start: Pt; box: ShapeBox | null };
 
 /** The Pen tool's layer over the stage: draws the path being made, and edits the points of the selected drawing. */
-export default function PenOverlay({ mode, width, height, zoom, clientToWorld, drawings, selectedId, strokeColor, strokeWidth, smooth = 50, onSelect, onMode, onCreate, onEdit, onLive, shapePaths, onShape, onShapeClick, fillColor, brush = false, inactive = false }: Props) {
+export default function PenOverlay({ mode, width, height, zoom, clientToWorld, drawings, selectedId, strokeColor, strokeWidth, smooth = 50, onSelect, onMode, onCreate, onEdit, onLive, shapePaths, onShape, onShapeClick, fillColor, brush = false, inactive = false, inputRef, onCursor }: Props) {
   const [draft, setDraft] = useState<DrawAnchor[]>([]);
   const draftRef = useRef<DrawAnchor[]>([]);
   const drag = useRef<Drag | null>(null);
@@ -212,7 +215,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     if (commit && current) onEdit(current.id, current.paths);
   };
 
-  const press = (event: React.PointerEvent<SVGSVGElement>) => {
+  const press = (event: React.PointerEvent<Element>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
@@ -364,7 +367,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   };
   useEffect(() => { setHover(null); }, [mode]);
 
-  const move = (event: React.PointerEvent<SVGSVGElement>) => {
+  const move = (event: React.PointerEvent<Element>) => {
     const world = clientToWorld(event.clientX, event.clientY);
     const current = drag.current;
     if (!current) { const next = hoverAt(world, event.altKey, event.metaKey || event.ctrlKey); if (next !== hover) setHover(next); return; }
@@ -420,7 +423,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     setLive(item.id, paths);
   };
 
-  const release = (event: React.PointerEvent<SVGSVGElement>) => {
+  const release = (event: React.PointerEvent<Element>) => {
     (event.currentTarget as Element).releasePointerCapture?.(event.pointerId);
     const current = drag.current;
     drag.current = null;
@@ -468,8 +471,13 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   };
 
   const doubleClick = (event: React.MouseEvent) => {
-    if (mode === "pen" && draftRef.current.length) { event.preventDefault(); event.stopPropagation(); finish(false); }
+    if (mode === "pen" && draftRef.current.length) { event.preventDefault(); event.stopPropagation(); finish(false); return true; }
+    return false;
   };
+  // This layer's own handlers (latest each render); on unmount it lets go only of its own (a tool that replaced it keeps the input).
+  const ownInput = useRef<OverlayInput | null>(null);
+  ownInput.current = { press, move, release, doubleClick, leave: () => setHover(null) };
+  if (inputRef) inputRef.current = ownInput.current;
 
   const showing = target ? livePaths(target) : [];
   const toWorld = (p: Pt) => (target ? drawingToWorld(target, p) : p);
@@ -481,10 +489,13 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   const handle = (x: number, y: number, hx: number, hy: number) => <><line x1={x} y1={y} x2={hx} y2={hy} stroke={AI_BLUE} strokeWidth={line} /><circle cx={hx} cy={hy} r={dot} fill={AI_BLUE} /></>;
   const lastIndex = draft.length - 1;
   const cursorKind: CursorKind = hover ?? (isShapeMode(mode) ? "crosshair" : mode === "pencil" ? (brush ? "crosshair" : "pencil-new") : mode === "add" ? "pen-add" : mode === "delete" ? "pen-delete" : mode === "convert" ? "pen-convert" : draft.length ? "pen" : "pen-new");
+  const cursorCss = CURSORS[cursorKind];
+  useEffect(() => { onCursor?.(cursorCss); }, [cursorCss, onCursor]);
+  useEffect(() => () => { if (inputRef && inputRef.current === ownInput.current) inputRef.current = null; }, [inputRef]);
 
   return (
-    <svg className="cb-pen-overlay" data-pen-mode={mode} data-cursor={cursorKind} style={{ position: "absolute", left: 0, top: 0, width, height, overflow: "visible", zIndex: 5000, cursor: CURSORS[cursorKind], touchAction: "none", pointerEvents: inactive ? "none" : undefined }}
-      onPointerDown={press} onPointerMove={move} onPointerUp={release} onPointerCancel={release} onDoubleClick={doubleClick} onPointerLeave={() => setHover(null)}>
+    <svg className="cb-pen-overlay" data-pen-mode={mode} data-cursor={cursorKind} style={{ position: "absolute", left: 0, top: 0, width, height, overflow: "visible", zIndex: 5000, cursor: CURSORS[cursorKind], touchAction: "none", pointerEvents: inactive || inputRef ? "none" : undefined }}
+      {...(inputRef ? {} : { onPointerDown: press, onPointerMove: move, onPointerUp: release, onPointerCancel: release, onDoubleClick: doubleClick, onPointerLeave: () => setHover(null) })}>
       <rect x={-6000} y={-6000} width={width + 12000} height={height + 12000} fill="transparent" />
       {draft.length > 0 && (
         // The path being made (Illustrator, no rubber band): its own stroke traced in blue, the points placed so far

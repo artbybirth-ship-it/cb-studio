@@ -1,4 +1,4 @@
-import type { FlaLayer, FlaSymbol } from "@/components/SymbolTimeline";
+import type { FlaLayer, FlaSymbol } from "@/components/poseTimelineParts";
 import type { PoseForeign, SymbolLayerEdit } from "@/types";
 
 /**

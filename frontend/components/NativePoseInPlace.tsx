@@ -12,14 +12,15 @@ import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool } from ".
 import type { NativeLibrary } from "./LibraryPanel";
 import { loadNativeDoc, type NativeLoaded } from "../lib/native/loadDoc";
 import { registerLibrary } from "../lib/native/library";
-import { editsOf, type NativeEdits } from "../lib/native/store";
-import { convertLegacy, symbolOfClass, type LegacyFields } from "../lib/native/legacy";
-import { buildClones, numberingFor, numberingOfDocument, pastedClassMap } from "../lib/native/legacyClones";
-import type { PieceNumbering } from "../lib/native/pieces";
+import type { NativeEdits } from "../lib/native/store";
+import type { LegacyFields } from "../lib/native/legacy";
+import { convertLegacyEdits } from "../lib/native/legacyConvert";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint }: {
+  /** The scene engine paints the pose in the character's place (Stage C4d-3); see NativePoseEditor. */
+  enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
   flaUrl: string; item: string; poseName: string;
   /** The pose's class in the player (what old edits and colour rules call it). */
   js: string;
@@ -52,6 +53,8 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   placement?: () => { box: HTMLElement; fit: Fit | null } | null;
   /** The scene canvas's zoom and pan, for the wheel, the Zoom tool and Space-drag over the pose. */
   onViewZoom?: (factor: number, clientX: number, clientY: number) => void;
+  onViewZoomRect?: (x0: number, y0: number, x1: number, y1: number) => void;
+  onViewZoomStep?: (out: boolean, clientX: number, clientY: number) => void;
   onViewPan?: (dx: number, dy: number) => void;
   zoomTool?: boolean;
   /** A scene drawing tool is on: it works inside the character (NativePoseEditor). */
@@ -80,27 +83,11 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
       if (!alive) return;
       if (!result.doc.symbols.has(item)) { setError(`This pose ("${item}") is not in the character's Animate file.`); return; }
       if (!start && legacy) {
-        // Pictures, library symbols and parts of other characters the old editor placed as layers are built first (they load files).
-        const prepared: Record<string, Awaited<ReturnType<typeof buildClones>>> = {};
-        for (const [cls, edit] of Object.entries(legacy.layers || {})) {
-          if (!edit.clones?.some((c) => c.symbol || c.image)) continue;
-          // The symbol this class names: the pose itself, or one nested in it (its clones are built in that symbol's own space).
-          const at = cls === js ? item : symbolOfClass(result.doc.symbols.keys(), cls, { [js]: item });
-          if (at) prepared[cls] = await buildClones(result, edit, item, result.doc.symbols.get(at)?.timeline.length || 1, at);
-        }
+        const made = await convertLegacyEdits(result, legacy, flaUrl, item, js);
         if (!alive) return;
-        // Edits made inside a part pasted from another character name its copy in this library ("<tag>~<class>").
-        const classes = [...new Set([...Object.keys(legacy.keys || {}), ...Object.keys(legacy.eases || {}), ...Object.keys(legacy.values || {}), ...Object.keys(legacy.layers || {})])];
-        const pasted = await pastedClassMap(result, legacy.layers || {}, classes.filter((c) => c.includes("~")));
-        // Drawn pieces edited on their own are found by the export's numbering of them (pieces.ts): this file's, and each pasted part's source's.
-        const own = classes.some((c) => !c.includes("~")) ? await numberingOfDocument(result.doc, flaUrl.replace(/\.fla(\?.*)?$/i, ".js")) : null;
-        const numbering: Record<string, PieceNumbering | null> = { ...pasted.numbering };
-        for (const c of classes) if (!c.includes("~")) numbering[c] = numberingFor(own, c);
-        if (!alive) return;
-        const made = convertLegacy(result.doc.symbols, legacy, { [js]: item, ...pasted.known }, prepared, numbering);
         // The native drawing replaces the player for the whole character, so it is only taken over when every old edit converted.
-        if (Object.keys(made.symbols).length && !made.left.length) {
-          setSeed(editsOf(result.doc, new Map(Object.entries(made.symbols))));
+        if (made.edits) {
+          setSeed(made.edits);
           setConverted(`Older edits on this character were converted (${made.converted.join(", ")}); they are kept once you change something.`);
         } else if (made.left.length) setConverted(`Older edits were not converted, so this character keeps using them as they are: ${made.left.join("; ")}.`);
       }
@@ -156,7 +143,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
       uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }
