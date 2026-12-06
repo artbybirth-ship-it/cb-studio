@@ -5,7 +5,7 @@ import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
 
 /**
- * File › Export (⌘E): choose MP4, GIF, JPEG or PNG, then Export. A JPEG / PNG is the frame at the
+ * File › Export (⇧⌘E): choose MP4, GIF, JPEG or PNG, then Export. A JPEG / PNG is the frame at the
  * playhead of the scene being edited; MP4 and GIF are the whole project. Dragged by its header
  * (DialogDragManager); the last format is remembered in this browser.
  */

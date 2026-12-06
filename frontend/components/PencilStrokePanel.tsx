@@ -111,7 +111,7 @@ type Props = {
  *  works yet; the others are drawn as designed (their ticks are the design's defaults) and say "coming soon". */
 const SHOW_OPTIONS: { id: string; label: string; key?: string; tick?: boolean }[] = [
   { id: "join", label: "Join Strokes", key: "⌘J" },
-  { id: "expand", label: "Expand…", key: "⌥⌘E" },
+  { id: "expand", label: "Expand…", key: "⌘E" },
   { id: "wireframes", label: "Wireframes", key: "⌘Y" },
   { id: "guides", label: "Smart Guides", key: "⌘U", tick: true },
   { id: "grid", label: "Snap to Grid", key: "⌘⇧'", tick: true },

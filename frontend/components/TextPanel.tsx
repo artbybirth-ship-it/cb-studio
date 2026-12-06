@@ -161,7 +161,7 @@ export default function TextPanel({ values, installed, textToolActive, onTextToo
         {onExpand && (
           <button type="button" className="cb-text-select cb-text-expand" disabled={!canExpand} onClick={onExpand}
             title={canExpand ? "Create Outlines (Illustrator's Expand): the selected text becomes the shapes of its letters, ready to edit point by point" : "Select a text layer to turn it into outlines"}>
-            <span>Create Outlines (Expand… ⌥⌘E)</span>
+            <span>Create Outlines (Expand… ⌘E)</span>
           </button>
         )}
       </div>

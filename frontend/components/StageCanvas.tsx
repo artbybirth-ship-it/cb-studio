@@ -4793,7 +4793,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       {shapeMenu && (
         <div className="cb-frame-menu cb-symbol-menu cb-shape-menu" role="menu" style={{ left: shapeMenu.x, top: shapeMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
           <button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onExpand?.(); }}
-            title="Expand (Illustrator): lines become filled shapes that look the same, a fill a shape of its own, text the outlines of its letters">Expand…<kbd>⌥⌘E</kbd></button>
+            title="Expand (Illustrator): lines become filled shapes that look the same, a fill a shape of its own, text the outlines of its letters">Expand…<kbd>⌘E</kbd></button>
         </div>
       )}
       {symbolMenu && (

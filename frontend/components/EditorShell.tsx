@@ -2962,7 +2962,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         void fileActionsRef.current.open();
         return;
       }
-      // File menu: ⌘R / ⌘I import to stage, ⇧⌘O external library, ⌘E export, ⌘N new file (⌥⌘N in the
+      // File menu: ⌘R / ⌘I import to stage, ⇧⌘O external library, ⇧⌘E export, ⌘N new file (⌥⌘N in the
       // browser: Chrome keeps ⌘N for a new window). ⌘R is taken from the browser's reload here.
       if (commandOrControl && !event.altKey && !event.shiftKey && event.code === "KeyR") {
         event.preventDefault();
@@ -2979,13 +2979,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         fileActionsRef.current.importFile();
         return;
       }
-      if (commandOrControl && !event.altKey && !event.shiftKey && event.code === "KeyE") {
+      if (commandOrControl && !event.altKey && event.shiftKey && event.code === "KeyE") {
         event.preventDefault();
         fileActionsRef.current.exportVideo();
         return;
       }
-      // Expand… (⌥⌘E): the selected drawings' lines and text, as Object › Expand (⌘E stays Export). Not while typing.
-      if (commandOrControl && event.altKey && !event.shiftKey && event.code === "KeyE" && !isEditableTarget(event.target)
+      // Expand… (⌘E): the selected drawings' lines and text, as Object › Expand (Export is ⇧⌘E). Not while typing.
+      if (commandOrControl && !event.shiftKey && !event.altKey && event.code === "KeyE" && !isEditableTarget(event.target)
         && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -7306,7 +7306,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setExportOpen(false);
     void startRender(format, resolution);
   };
-  // File › Export (⌘E): the Export panel picks MP4, GIF, JPEG or PNG.
+  // File › Export (⇧⌘E): the Export panel picks MP4, GIF, JPEG or PNG.
   const exportVideo = () => {
     if (render?.status === "queued" || render?.status === "running") { showNotice("An export is already running"); return; }
     setExportOpen(true);
@@ -7727,7 +7727,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                   { id: "external", label: "Open External Library…", shortcut: "⇧⌘O", disabled: true, note: "Coming soon", onSelect: () => comingSoon("Open External Library") },
                   { id: "video", label: "Import Video…", disabled: true, note: "Coming soon", onSelect: () => comingSoon("Import Video") },
                 ] },
-              { id: "export", label: render?.status === "running" ? `Exporting ${render.progress}%` : render?.status === "queued" ? "Queued…" : "Export", shortcut: render?.status === "running" || render?.status === "queued" ? undefined : "⌘ E", icon: <ExportIcon />, disabled: render?.status === "queued" || render?.status === "running", title: "Export as MP4, GIF, JPEG or PNG", onSelect: exportVideo },
+              { id: "export", label: render?.status === "running" ? `Exporting ${render.progress}%` : render?.status === "queued" ? "Queued…" : "Export", shortcut: render?.status === "running" || render?.status === "queued" ? undefined : "⌘ ⇧ E", icon: <ExportIcon />, disabled: render?.status === "queued" || render?.status === "running", title: "Export as MP4, GIF, JPEG or PNG", onSelect: exportVideo },
               { id: "save-as", label: "Save As", shortcut: "⌘ ⇧ S", icon: <SaveAsIcon />, title: "Save to a new .cb file", onSelect: () => void save(true) },
               { id: "open", label: "Open file", shortcut: "⌘ O", icon: <OpenFileIcon />, title: "Recent projects, or open a .cb file from this device", onSelect: () => { if (!openPanel) toggleOpenPanel(); } },
               { id: "new", label: "New file", shortcut: transformShortcut === "⌘T" ? "⌘ N" : "⌥ ⌘ N", icon: <NewFileIcon />, title: "Start a new project", onSelect: newFile },
