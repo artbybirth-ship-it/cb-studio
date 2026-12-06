@@ -19,6 +19,9 @@ export type OnionSkin = {
   plain?: boolean;
   /** The objects skinned (unlocked, shown, on the layers chosen). */
   ids: ReadonlySet<string>;
+  /** The playhead's frame, and each skinned object's own keyframes: what is already on screen is not drawn again (heldOnScreen). */
+  current: number;
+  keys: ReadonlyMap<string, number[]>;
   /** Changes whenever what the skins show changes (the editor draws again). */
   key: string;
 };
@@ -28,14 +31,28 @@ function skinnedRows(objects: EditorObject[], enteredGroup: string | null | unde
   const rows = timelineRows(objects, enteredGroup).filter((row) => row.type !== "background" && row.type !== "audio");
   const frames = new Set<number>();
   const ids = new Set<string>();
+  const keys = new Map<string, number[]>();
   for (const row of rows) {
     const members = rowMembersOf(objects, row.id).filter((item) => !item.locked && !item.hidden && item.type !== "background" && item.type !== "audio");
     if (!members.length) continue;
     if (picked && !rowMembersOf(objects, row.id).some((item) => picked.has(item.id))) continue;
-    members.forEach((item) => ids.add(item.id));
+    members.forEach((item) => { ids.add(item.id); keys.set(item.id, [...rowKeyframes(row, [item])].sort((a, b) => a - b)); });
     rowKeyframes(row, members).forEach((frame) => frames.add(frame));
   }
-  return { frames, ids };
+  return { frames, ids, keys };
+}
+
+/**
+ * Whether the object at frame `frame` is the very keyframe already on screen at the playhead (Animate skins only the other
+ * keyframes): no keyframe of its own lies between the two, and none follows for it to be tweening towards. A copy drawn there
+ * would sit unseen under the object and show itself, left behind, while the object is dragged.
+ */
+function heldOnScreen(skin: OnionSkin, element: { id: string; source: EditorObject }, frame: number) {
+  if (!inLayerSpan(element.source, skin.current / FPS)) return false;
+  const keys = skin.keys.get(element.id) ?? [];
+  const under = (at: number) => { let k = 0; while (k < keys.length && keys[k] <= at) k += 1; return k; };
+  const segment = under(skin.current);
+  return under(frame) === segment && segment >= keys.length;
 }
 
 /** Edit multiple frames shows at most this many other keyframes (the nearest), so a long scene stays quick to draw. */
@@ -45,7 +62,7 @@ const MULTI_MAX = 40;
  * unlocked, shown layer. Null when there is none besides the current frame.
  */
 export function multiFrameSkinAt(objects: EditorObject[], options: { playhead: number; from: number; to: number; enteredGroup?: string | null }): OnionSkin | null {
-  const { frames, ids } = skinnedRows(objects, options.enteredGroup, null);
+  const { frames, ids, keys } = skinnedRows(objects, options.enteredGroup, null);
   if (!ids.size) return null;
   const current = Math.floor(options.playhead * FPS + 1e-4);
   const shown = [...frames].filter((frame) => frame !== current && frame >= options.from && frame <= options.to)
@@ -53,7 +70,7 @@ export function multiFrameSkinAt(objects: EditorObject[], options: { playhead: n
     .sort((a, b) => Math.abs(b - current) - Math.abs(a - current));
   if (!shown.length) return null;
   const ghosts = shown.map((frame) => ({ frame, color: "", alpha: 1 }));
-  return { ghosts, outline: false, plain: true, ids, key: `multi|${shown.join(",")}|${[...ids].join(",")}` };
+  return { ghosts, outline: false, plain: true, ids, current, keys, key: `multi|${current}|${shown.join(",")}|${[...ids].join(",")}` };
 }
 
 /** Frames that hold a keyframe on a row: where each object starts, the row's motion keys, and its characters' part keys. */
@@ -98,13 +115,13 @@ export function onionSkinAt(objects: EditorObject[], options: {
 }): OnionSkin | null {
   const reach = Math.max(0, Math.floor((options.range - 1) / 2));
   if (!reach || options.opacity <= 0) return null;
-  const { frames, ids } = skinnedRows(objects, options.enteredGroup, options.selectedIds ? new Set(options.selectedIds) : null);
+  const { frames, ids, keys } = skinnedRows(objects, options.enteredGroup, options.selectedIds ? new Set(options.selectedIds) : null);
   if (!ids.size) return null;
   const current = Math.floor(options.playhead * FPS + 1e-4);
   const ghosts = ghostsAround(frames, current, options);
   if (!ghosts.length) return null;
-  const key = `${ghosts.map((ghost) => `${ghost.frame}:${ghost.color}:${ghost.alpha}`).join(",")}|${options.outline}|${[...ids].join(",")}`;
-  return { ghosts, outline: options.outline, ids, key };
+  const key = `${ghosts.map((ghost) => `${ghost.frame}:${ghost.color}:${ghost.alpha}`).join(",")}|${options.outline}|${current}|${[...ids].join(",")}`;
+  return { ghosts, outline: options.outline, ids, current, keys, key };
 }
 
 const canvases: HTMLCanvasElement[] = [];
@@ -134,7 +151,7 @@ export function drawOnionSkin(ctx: CanvasRenderingContext2D, prepared: PreparedS
     const { canvas, ctx: g } = canvasAt(0, width, height);
     drawSceneWith(g, prepared, stage, {
       seconds, base: view.base, hideHidden: true, fillStage: false, contentOnly: true, skip: view.skip,
-      shows: (element) => skin.ids.has(element.id) && inLayerSpan(element.source, seconds),
+      shows: (element) => skin.ids.has(element.id) && inLayerSpan(element.source, seconds) && !heldOnScreen(skin, element, ghost.frame),
     });
     laySkin(ctx, canvas, g, ghost, skin, view.line);
   }

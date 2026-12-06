@@ -5,6 +5,7 @@ import PanelClose from "@/components/PanelClose";
 import { NumField } from "@/components/PencilStrokePanel";
 import { RECT_DEFAULTS, rectPaths, pathD } from "@/lib/drawing";
 import { drawingShapes } from "@/lib/drawStroke";
+import DontShowAgain from "./DontShowAgain";
 
 /** The rectangle as the options make it, in the panel's colours (a 120 × 88 rectangle shown at half size). */
 function RectPreview({ options, fillColor, strokeColor }: { options: RectOptions; fillColor: string | null; strokeColor: string | null }) {
@@ -78,6 +79,7 @@ export default function RectanglePanel({ left, top, onClose, options, onChange, 
         <span className="cb-cp-hint">Shift: square · Option: from centre</span>
         <button type="button" className="cb-cp-reset" disabled={isDefault} title="Back to square corners" onClick={() => onChange({ ...RECT_DEFAULTS, radii: [0, 0, 0, 0] })}>Reset</button>
       </div>
+      <DontShowAgain id="rect" />
     </div>
   );
 }

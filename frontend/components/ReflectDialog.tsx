@@ -5,6 +5,7 @@ import { axisAngle, type ReflectAxis } from "@/lib/reflect";
 import { scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
+import DontShowAgain from "./DontShowAgain";
 
 /**
  * Adobe Illustrator "Reflect" (Reflect tool O, then Enter): Horizontal, Vertical or an Angle axis
@@ -146,6 +147,7 @@ export default function ReflectDialog({ target, canCopy, onPreview, onApply, onC
             <button type="button" ref={okRef} className="cb-rf-ok" disabled={!valid} onClick={(event) => finish(event.altKey && canCopy)}
               title={canCopy ? "Hold Option/Alt to reflect a copy" : undefined}>{copying ? "Copy" : "OK"}</button>
           </div>
+          <DontShowAgain id="reflect" />
         </div>
       </div>
     </div>

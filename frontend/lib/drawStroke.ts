@@ -14,9 +14,9 @@ import { hasHandles, pathD } from "./drawing";
 
 export const STROKE_PROFILES: { id: StrokeProfile; label: string }[] = [
   { id: "uniform", label: "Uniform" },
-  { id: "taperBoth", label: "Tapered both ends" },
-  { id: "taperStart", label: "Tapered start" },
-  { id: "taperEnd", label: "Tapered end" },
+  { id: "taperBoth", label: "Pointy both ends" },
+  { id: "taperStart", label: "Pointy start" },
+  { id: "taperEnd", label: "Pointy end" },
 ];
 /** Round edge each stroke starts with ("pen.pdf": 0, 0, 0, 10 %). */
 export const DEFAULT_ROUNDS: Record<StrokeProfile, number> = { uniform: 0, taperBoth: 0, taperStart: 0, taperEnd: 10 };
@@ -43,6 +43,7 @@ export type StrokeStyle = {
   strokeColor?: string;
   strokeWidth?: number;
   strokeCap?: "butt" | "round" | "square";
+  strokeJoin?: "miter" | "round";
   strokeDash?: number;
   strokeGap?: number;
   strokeDash2?: number;
@@ -55,7 +56,9 @@ export type StrokeStyle = {
   brushTip?: BrushTip;
 };
 /** One SVG <path>: filled, or (stroke set) an ordinary stroke; brushes also use opacity. */
-export type DrawShape = { d: string; fill: string; stroke?: string; strokeWidth?: number; dash?: string; cap?: "butt" | "round"; opacity?: number };
+export type DrawShape = { d: string; fill: string; stroke?: string; strokeWidth?: number; dash?: string; cap?: "butt" | "round"; join?: "miter" | "round"; opacity?: number };
+/** Illustrator's miter limit: a corner sharper than about 11° is cut square instead of running out to a long spike. */
+export const MITER_LIMIT = 10;
 
 /** Round edge as drawn: the saved value; lines from before the panel keep their cap (round = 50 %). */
 export const roundOf = (style: StrokeStyle) =>
@@ -420,7 +423,7 @@ export function drawingShapes(style: StrokeStyle, paths: DrawPath[]): { shapes: 
     if (!colour || weight <= 0 || path.anchors.length < 2) continue;
     if (style.brushKind) { shapes.push(...brushShapes(path, weight, colour, style.brushKind, style.brushTip || "round")); continue; }
     if (profile === "uniform" && (round === 0 || round === ROUND_MAX)) {
-      shapes.push({ d, fill: "none", stroke: colour, strokeWidth: weight, dash: dashes ? dashes.map(num).join(" ") : undefined, cap: round ? "round" : "butt" });
+      shapes.push({ d, fill: "none", stroke: colour, strokeWidth: weight, dash: dashes ? dashes.map(num).join(" ") : undefined, cap: round ? "round" : "butt", join: style.strokeJoin === "miter" ? "miter" : "round" });
     } else {
       const outline = lineOutline(path, weight, profile, round, dashes);
       if (outline) shapes.push({ d: outline, fill: colour });

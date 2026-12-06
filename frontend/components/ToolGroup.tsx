@@ -23,6 +23,8 @@ export type ToolGroupItem = {
   keepOpen?: boolean;
   /** A list that opens beside the panel (Animate's File › Import). */
   submenu?: ToolGroupSubItem[];
+  /** A double-click on the item (Illustrator: double-click a tool for its options). The first click still picks it. */
+  onDoubleClick?: () => void;
 };
 export type ToolGroupSubItem = {
   id: string;
@@ -75,6 +77,9 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
   useEffect(() => { if (!open) setSubmenu(null); }, [open]);
   const pressTimer = useRef(0);
   const longPressed = useRef(false);
+  // An item with a double-click: after its first click the panel stays open a moment for the second.
+  const itemClick = useRef<{ id: string; timer: number } | null>(null);
+  useEffect(() => () => { if (itemClick.current) window.clearTimeout(itemClick.current.timer); }, []);
   const hasPanel = items.length > 1 || Boolean(children) || Boolean(onOpenPanel);
   const openPanel = () => (onOpenPanel ? onOpenPanel() : setOpen(true));
 
@@ -130,6 +135,15 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
                     if (item.submenu) {
                       const top = event.currentTarget.offsetTop;
                       setSubmenu((current) => (current?.id === item.id ? null : { id: item.id, top }));
+                      return;
+                    }
+                    if (item.onDoubleClick) {
+                      const pending = itemClick.current;
+                      if (pending) window.clearTimeout(pending.timer);
+                      itemClick.current = null;
+                      if (pending?.id === item.id) { setOpen(false); item.onDoubleClick(); return; }
+                      item.onSelect?.();
+                      if (!item.keepOpen) itemClick.current = { id: item.id, timer: window.setTimeout(() => { itemClick.current = null; setOpen(false); }, 350) };
                       return;
                     }
                     if (!item.keepOpen) setOpen(false);

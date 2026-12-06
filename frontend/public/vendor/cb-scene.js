@@ -14,6 +14,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.prepareScene = prepareScene;
 exports.loadCharacter = loadCharacter;
 exports.pickAt = pickAt;
+exports.paintsWithin = paintsWithin;
 exports.drawSceneWith = drawSceneWith;
 exports.drawScene = drawScene;
 const document_1 = require("lib/scene/document");
@@ -147,7 +148,8 @@ function drawDrawing(ctx, element, base, seconds, live) {
         ctx.save();
         if (shape.opacity != null)
             ctx.globalAlpha *= shape.opacity;
-        ctx.lineJoin = "round";
+        ctx.lineJoin = shape.join || "round";
+        ctx.miterLimit = drawStroke_1.MITER_LIMIT;
         if (shape.fill && shape.fill !== "none") {
             ctx.fillStyle = shape.fill;
             ctx.fill(path);
@@ -404,6 +406,31 @@ function pickAt(prepared, stage, options) {
             }
     }
     return null;
+}
+/**
+ * Whether the element `id` paints anything inside the canvas rectangle (x0, y0)-(x1, y1) of a canvas drawn with `options`: a
+ * marquee takes a drawn line only where it touches its line or fill, not its box (Illustrator).
+ */
+function paintsWithin(prepared, stage, options, id) {
+    const { seconds, base, live, x0, y0, x1, y1 } = options;
+    const element = shownElements(prepared, options).find((item) => item.id === id);
+    if (!element)
+        return false;
+    // A big marquee is looked at smaller (its longer side at most 1600 pixels).
+    const k = Math.min(1, 1600 / Math.max(1, x1 - x0, y1 - y0));
+    const w = Math.max(1, Math.ceil((x1 - x0) * k)), h = Math.max(1, Math.ceil((y1 - y0) * k));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
+    drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } }, shifted, seconds, stage, false, live?.get(id));
+    const data = ctx.getImageData(0, 0, w, h).data;
+    // Any ink at all: a thin line looked at small is faint.
+    for (let i = 3; i < data.length; i += 4)
+        if (data[i] > 0)
+            return true;
+    return false;
 }
 function drawSceneWith(ctx, prepared, stage, options) {
     const { doc } = prepared;
@@ -1230,7 +1257,7 @@ exports.partEditMatrix = partEditMatrix;
 defs["lib/drawStroke"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.profileAt = exports.dashPattern = exports.roundOf = exports.ARROWHEADS = exports.ROUND_MAX = exports.DEFAULT_ROUNDS = exports.STROKE_PROFILES = void 0;
+exports.profileAt = exports.dashPattern = exports.roundOf = exports.MITER_LIMIT = exports.ARROWHEADS = exports.ROUND_MAX = exports.DEFAULT_ROUNDS = exports.STROKE_PROFILES = void 0;
 exports.drawingShapes = drawingShapes;
 const drawing_1 = require("lib/drawing");
 /**
@@ -1265,6 +1292,8 @@ exports.ARROWHEADS = [
     { id: "diamond", label: "Diamond" },
     { id: "bar", label: "Bar" },
 ];
+/** Illustrator's miter limit: a corner sharper than about 11° is cut square instead of running out to a long spike. */
+exports.MITER_LIMIT = 10;
 /** Round edge as drawn: the saved value; lines from before the panel keep their cap (round = 50 %). */
 const roundOf = (style) => Math.max(0, Math.min(exports.ROUND_MAX, style.strokeRound ?? (style.strokeCap === "butt" || style.strokeCap === "square" ? 0 : exports.ROUND_MAX)));
 exports.roundOf = roundOf;
@@ -1665,7 +1694,7 @@ function drawingShapes(style, paths) {
             continue;
         }
         if (profile === "uniform" && (round === 0 || round === exports.ROUND_MAX)) {
-            shapes.push({ d, fill: "none", stroke: colour, strokeWidth: weight, dash: dashes ? dashes.map(num).join(" ") : undefined, cap: round ? "round" : "butt" });
+            shapes.push({ d, fill: "none", stroke: colour, strokeWidth: weight, dash: dashes ? dashes.map(num).join(" ") : undefined, cap: round ? "round" : "butt", join: style.strokeJoin === "miter" ? "miter" : "round" });
         }
         else {
             const outline = lineOutline(path, weight, profile, round, dashes);
@@ -1688,7 +1717,7 @@ function drawingShapes(style, paths) {
 defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
 const hasHandles = (a) => a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y;
@@ -1893,54 +1922,514 @@ const maxErr = (pts, b, u) => {
     }
     return { worst, split };
 };
-const fitCubic = (pts, t1, t2, err, out) => {
-    if (pts.length === 2) {
-        const d = vLen(vSub(pts[1], pts[0])) / 3;
-        out.push([pts[0], vAdd(pts[0], vMul(t1, d)), vAdd(pts[1], vMul(t2, d)), pts[1]]);
+/** Running length along a stroke at each of its points. */
+const lengthsOf = (pts) => {
+    const s = [0];
+    for (let i = 1; i < pts.length; i += 1)
+        s.push(s[i - 1] + vLen(vSub(pts[i], pts[i - 1])));
+    return s;
+};
+/** The point `d` along the stroke (clamped to its ends). */
+const atLength = (pts, s, d) => {
+    const last = pts.length - 1;
+    if (d <= 0)
+        return pts[0];
+    if (d >= s[last])
+        return pts[last];
+    let lo = 0, hi = last;
+    while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (s[mid] <= d)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    const k = (d - s[lo]) / (s[hi] - s[lo] || 1);
+    return { x: pts[lo].x + (pts[hi].x - pts[lo].x) * k, y: pts[lo].y + (pts[hi].y - pts[lo].y) * k };
+};
+/** The stroke again with a point every `step` or so along it (its two ends exactly where they were). */
+const resample = (pts, step) => {
+    const s = lengthsOf(pts), total = s[s.length - 1];
+    const n = Math.max(1, Math.round(total / step));
+    const out = [];
+    for (let k = 0; k <= n; k += 1)
+        out.push(atLength(pts, s, (total * k) / n));
+    out[0] = pts[0];
+    out[n] = pts[pts.length - 1];
+    return out;
+};
+/** How far the stroke turns at point i, looking `back` behind and `ahead` in front (radians, 0 = straight on, π = straight back). */
+const turnAt = (pts, s, i, back, ahead) => {
+    const u = vUnit(vSub(pts[i], atLength(pts, s, s[i] - back))), v = vUnit(vSub(atLength(pts, s, s[i] + ahead), pts[i]));
+    if (!vLen(u) || !vLen(v))
+        return 0;
+    return Math.acos(Math.max(-1, Math.min(1, vDot(u, v))));
+};
+/** A turn this sharp (seen about 10 screen pixels either side) is a corner. */
+const CORNER_TURN = (60 * Math.PI) / 180;
+/**
+ * How nearly straight the stroke runs from s[i] for `reach` (forward, or back when `reach` < 0): the straight distance over
+ * the distance along it (1 = straight; a curl that wraps round is far below).
+ */
+const straightness = (pts, s, i, reach) => {
+    const len = Math.abs(reach);
+    if (len < 1e-9)
+        return 1;
+    return vLen(vSub(atLength(pts, s, s[i] + reach), pts[i])) / len;
+};
+/**
+ * The stroke's direction at each of its (evenly spaced) points, on a lightly ironed copy, wound on rather than wrapped
+ * round: a curl that goes round twice has turned 4π, so a tight curl reads as the turning it is.
+ */
+const headings = (pts) => {
+    const soft = smoothRun(pts, 1), n = soft.length, out = [];
+    for (let i = 0; i < n; i += 1) {
+        const a = soft[Math.max(0, i - 1)], b = soft[Math.min(n - 1, i + 1)];
+        let h = Math.atan2(b.y - a.y, b.x - a.x);
+        if (i) {
+            const prev = out[i - 1];
+            while (h - prev > Math.PI)
+                h -= 2 * Math.PI;
+            while (h - prev < -Math.PI)
+                h += 2 * Math.PI;
+        }
+        out.push(h);
+    }
+    return out;
+};
+/** A corner's sides go on turning (the same way) at most this fraction as fast as the corner turns. */
+const ARM_RATE = 0.4;
+/** More turn than this in one spot is a loop, not a corner (a corner turns back on itself at most). */
+const LOOP_TURN = (200 * Math.PI) / 180;
+/**
+ * The points where the hand made a corner (Illustrator's Pencil keeps them sharp), even one the hand rounded off a little,
+ * at any size. Looked at on the stroke's direction as it winds on (headings):
+ * - the corner does most (three quarters) of its turning, at least CORNER_TURN, in one short spot, no rounder than a bend
+ *   of radius `r` (a soft bend of a C or an ellipse's end is rounder);
+ * - its sides beyond it, looked at over up to 2.5 `r` (so a shaky hand's wobble evens out), go on turning the same way at
+ *   most ARM_RATE as fast: a bend however tight (a small curl, a spiral, the top of a small s) turns on at its own rate;
+ * - it turns less than LOOP_TURN (the knot of a tiny loop turns more), and each side is long enough to judge.
+ * One corner per sharp spot that passes (at its sharpest point), none within `r` of the ends. `pts` are evenly spaced, `step` apart.
+ */
+const findCorners = (pts, s, r, step) => {
+    const n = pts.length, heading = headings(pts);
+    const reach = Math.max(1, Math.round(r / step)), side = Math.round((r * 2.5) / step);
+    const turnOver = (k, w) => heading[Math.min(n - 1, k + w)] - heading[Math.max(0, k - w)];
+    const sharp = (k) => (k < reach || n - 1 - k < reach ? 0 : Math.abs(turnOver(k, reach)));
+    const corners = [];
+    let i = 0;
+    while (i < n) {
+        if (sharp(i) < CORNER_TURN) {
+            i += 1;
+            continue;
+        }
+        let j = i;
+        while (j + 1 < n && sharp(j + 1) >= CORNER_TURN)
+            j += 1;
+        const prev = corners.length ? s[corners[corners.length - 1]] : -Infinity;
+        let corner = false;
+        for (let k = i; k <= j; k += 1) {
+            if (s[k] - prev < r)
+                continue;
+            const whole = turnOver(k, reach), sign = Math.sign(whole);
+            // the corner itself: the shortest stretch round k that holds three quarters of its turning
+            let w = 1;
+            while (w < reach && Math.abs(turnOver(k, w)) < Math.abs(whole) * 0.75)
+                w += 1;
+            const turn = Math.abs(turnOver(k, w));
+            if (turn < CORNER_TURN || turn > LOOP_TURN || (2 * w * step) / turn > r)
+                continue;
+            // each side beyond it, as far as the stroke goes (up to 2.5 r): how fast it goes on turning the same way
+            const before = Math.min(side, k - w), after = Math.min(side, n - 1 - k - w);
+            if (Math.min(before, after) < Math.max(2, w * 1.5))
+                continue;
+            const rate = turn / (2 * w);
+            const beforeRate = Math.max(0, sign * (heading[k - w] - heading[k - w - before])) / before;
+            const afterRate = Math.max(0, sign * (heading[k + w + after] - heading[k + w])) / after;
+            if (beforeRate <= rate * ARM_RATE && afterRate <= rate * ARM_RATE) {
+                corner = true;
+                break;
+            }
+        }
+        if (corner) {
+            // the corner point is the middle of the hand's rounding: where the line r either side turns most
+            let best = -1, bestTurn = 0;
+            for (let k = i; k <= j; k += 1) {
+                const t = s[k] - prev < r ? 0 : turnAt(pts, s, k, r, r);
+                if (t > bestTurn) {
+                    best = k;
+                    bestTurn = t;
+                }
+            }
+            if (best >= 0)
+                corners.push(best);
+        }
+        i = j + 1;
+    }
+    return corners;
+};
+/**
+ * A flick where the pen landed or lifted (a sharp turn in the first or last `hook` of the stroke) is cut off, as Illustrator's
+ * Pencil does. A flick is a sharp point with a short straight tail; a small curl the hand meant to end on turns gradually,
+ * so it is kept.
+ */
+const trimHooks = (pts, r, hook, unit, keepStart) => {
+    const s = lengthsOf(pts), total = s[s.length - 1];
+    if (total < hook * 4)
+        return pts;
+    const n = pts.length, heading = headings(pts), step = total / (n - 1);
+    const w = Math.max(1, Math.round((unit * 3) / step)), side = Math.max(2, Math.round((unit * 6) / step));
+    const at = (k) => heading[Math.max(0, Math.min(n - 1, k))];
+    // A flick: a sharp turn (most of it within 3 screen px), a nearly straight tail after it, and the stroke just before it
+    // (6 screen px) not already turning that way at that rate (the tight end of a spiral or a small curl turns on evenly).
+    const flick = (i, tail, toEnd) => {
+        const t = toEnd ? turnAt(pts, s, i, r, tail) : turnAt(pts, s, i, tail, r);
+        if (t <= CORNER_TURN)
+            return 0;
+        const turn = at(i + w) - at(i - w), sign = Math.sign(turn), rate = Math.abs(turn) / (2 * w);
+        const tailTurn = toEnd ? at(n - 1) - at(i + w) : at(i - w) - at(0);
+        const len = Math.max(1, Math.min(side, toEnd ? i - w : n - 1 - i - w));
+        const lead = toEnd ? at(i - w) - at(i - w - len) : at(i + w + len) - at(i + w);
+        const sharpSpot = Math.abs(turn) >= t * 0.6, straightTail = Math.abs(tailTurn) <= Math.PI / 6;
+        return sharpSpot && straightTail && Math.max(0, sign * lead) / len <= rate * ARM_RATE ? t : 0;
+    };
+    let start = 0, end = pts.length - 1, bestStart = CORNER_TURN, bestEnd = CORNER_TURN;
+    for (let i = 1; !keepStart && i < pts.length - 1 && s[i] <= hook; i += 1) {
+        if (s[i] < unit * 2)
+            continue;
+        const t = flick(i, s[i], false);
+        if (t > bestStart) {
+            bestStart = t;
+            start = i;
+        }
+    }
+    for (let i = pts.length - 2; i > 0 && total - s[i] <= hook; i -= 1) {
+        if (total - s[i] < unit * 2)
+            continue;
+        const t = flick(i, total - s[i], true);
+        if (t > bestEnd) {
+            bestEnd = t;
+            end = i;
+        }
+    }
+    return pts.slice(start, end + 1);
+};
+/**
+ * The hand's wobble ironed out: each point moves to the average of the points within `span` either side (a number, or one
+ * per point), twice; the ends stay put.
+ */
+const smoothRun = (pts, span) => {
+    let work = pts;
+    for (let pass = 0; pass < 2; pass += 1) {
+        const prev = work, n = prev.length;
+        work = prev.map((p, i) => {
+            const k = Math.min(typeof span === "number" ? span : span[i], i, n - 1 - i);
+            if (!k)
+                return p;
+            let x = 0, y = 0;
+            for (let j = i - k; j <= i + k; j += 1) {
+                x += prev[j].x;
+                y += prev[j].y;
+            }
+            return { x: x / (2 * k + 1), y: y / (2 * k + 1) };
+        });
+    }
+    return work;
+};
+/**
+ * The direction a stretch of stroke sets off in from its start (or, `fromEnd`, back from its end): seen from further along,
+ * past the hand's rounding at a corner. A chord turns half as fast as a curve, so the turn between a near and a far chord is
+ * carried back to the end.
+ */
+const endDirection = (pts, s, fromEnd, r) => {
+    const total = s[s.length - 1];
+    const origin = fromEnd ? pts[pts.length - 1] : pts[0];
+    const at = (d) => atLength(pts, s, fromEnd ? total - d : d);
+    const d1 = Math.min(total / 3, r * 1.5), d2 = Math.min((total * 2) / 3, r * 3);
+    const a1 = vSub(at(d1), origin), a2 = vSub(at(d2), origin);
+    if (!vLen(a1))
+        return vUnit(vSub(fromEnd ? pts[0] : pts[pts.length - 1], origin));
+    const ang1 = Math.atan2(a1.y, a1.x);
+    let turn = Math.atan2(a2.y, a2.x) - ang1;
+    while (turn > Math.PI)
+        turn -= 2 * Math.PI;
+    while (turn < -Math.PI)
+        turn += 2 * Math.PI;
+    const back = d2 > d1 ? Math.max(-0.35, Math.min(0.35, (turn * d1) / (d2 - d1))) : 0;
+    return { x: Math.cos(ang1 - back), y: Math.sin(ang1 - back) };
+};
+/**
+ * How far one curve may turn. A single curve can bend through a whole C within the tolerance, but not keep its roundness
+ * (Illustrator puts a C on three or four points, a circle on four or five), so a stretch that turns further is split.
+ */
+const MAX_TURN = (120 * Math.PI) / 180;
+/** How far the stroke turns between pts[from] and pts[to] (radians, both ways counted: an S turns twice), seen in steps of `step` on the ironed line. */
+const netTurn = (pts, s, from, to, step) => {
+    let total = 0, prev = null;
+    for (let at = s[from]; at < s[to]; at += step) {
+        const a = atLength(pts, s, at), b = atLength(pts, s, Math.min(s[to], at + step));
+        if (vLen(vSub(b, a)) < 1e-9)
+            continue;
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        if (prev != null) {
+            let d = ang - prev;
+            while (d > Math.PI)
+                d -= 2 * Math.PI;
+            while (d < -Math.PI)
+                d += 2 * Math.PI;
+            total += Math.abs(d);
+        }
+        prev = ang;
+    }
+    return total;
+};
+/** One curve for pts[from..to] with the given end directions, tried hard (re-parameterised) before giving up. */
+const tryCubic = (pts, from, to, t1, t2, err) => {
+    const part = pts.slice(from, to + 1);
+    let u = chordParams(part), b = genBezier(part, u, t1, t2), m = maxErr(part, b, u);
+    if (m.worst >= err && m.worst < err * 64) {
+        let best = { b, m };
+        for (let k = 0; k < 24 && best.m.worst >= err; k += 1) {
+            u = reparam(b, part, u);
+            b = genBezier(part, u, t1, t2);
+            m = maxErr(part, b, u);
+            if (m.worst < best.m.worst)
+                best = { b, m };
+        }
+        ({ b, m } = best);
+    }
+    return { b, worst: m.worst, split: from + m.split };
+};
+const allowed = (allow, from, to) => (typeof allow === "number" ? allow : allow(from, to));
+const fitRange = (pts, s, from, to, t1, t2, allow, r, out) => {
+    if (to - from === 1) {
+        const d = vLen(vSub(pts[to], pts[from])) / 3;
+        out.push({ b: [pts[from], vAdd(pts[from], vMul(t1, d)), vAdd(pts[to], vMul(t2, d)), pts[to]], from, to });
         return;
     }
-    let u = chordParams(pts), b = genBezier(pts, u, t1, t2), m = maxErr(pts, b, u);
-    if (m.worst < err) {
-        out.push(b);
+    const err = allowed(allow, from, to);
+    const fit = tryCubic(pts, from, to, t1, t2, err);
+    const bends = netTurn(pts, s, from, to, r * 2) > MAX_TURN;
+    if (fit.worst < err && !bends) {
+        out.push({ b: fit.b, from, to });
         return;
     }
-    if (m.worst < err * 16) {
-        for (let k = 0; k < 20; k += 1) {
-            u = reparam(b, pts, u);
-            b = genBezier(pts, u, t1, t2);
-            m = maxErr(pts, b, u);
-            if (m.worst < err) {
-                out.push(b);
-                return;
+    // too far from the stroke: split where it is furthest; too much of a bend for one curve: split halfway along
+    let half = from;
+    while (half < to && s[half] < (s[from] + s[to]) / 2)
+        half += 1;
+    const split = Math.min(to - 1, Math.max(from + 1, fit.worst < err ? half : fit.split));
+    // the direction through the split point, seen a little either side (steadier than its two neighbours on a shaky line)
+    const reach = Math.max(1e-6, Math.min(r, (s[split] - s[from]) / 2, (s[to] - s[split]) / 2));
+    let centre = vUnit(vSub(atLength(pts, s, s[split] - reach), atLength(pts, s, s[split] + reach)));
+    if (!vLen(centre))
+        centre = vUnit(vSub(pts[split - 1], pts[split + 1]));
+    fitRange(pts, s, from, split, t1, centre, allow, r, out);
+    fitRange(pts, s, split, to, vMul(centre, -1), t2, allow, r, out);
+};
+/** Fewer points: two neighbouring curves become one wherever one curve still follows the stroke closely enough. */
+const mergeFitted = (pts, s, list, allow, r) => {
+    let merged = true;
+    while (merged && list.length > 1) {
+        merged = false;
+        for (let i = 0; i + 1 < list.length; i += 1) {
+            const a = list[i], c = list[i + 1];
+            const t1 = vUnit(vSub(a.b[1], a.b[0])), t2 = vUnit(vSub(c.b[2], c.b[3]));
+            if (!vLen(t1) || !vLen(t2))
+                continue;
+            const err = allowed(allow, a.from, c.to);
+            const fit = tryCubic(pts, a.from, c.to, t1, t2, err);
+            if (fit.worst < err && netTurn(pts, s, a.from, c.to, r * 2) <= MAX_TURN) {
+                list.splice(i, 2, { b: fit.b, from: a.from, to: c.to });
+                merged = true;
             }
         }
     }
-    const centre = vUnit(vSub(pts[m.split - 1], pts[m.split + 1]));
-    fitCubic(pts.slice(0, m.split + 1), t1, centre, err, out);
-    fitCubic(pts.slice(m.split), vMul(centre, -1), t2, err, out);
+    return list;
 };
-/** Anchors (with handles) of smooth curves through a freehand stroke; `tolerance` is how far, in layer units, the curve may stray. */
-const fitCurve = (points, tolerance) => {
-    const pts = [];
+/** Is the stretch a straight line (within the tolerance)? */
+const isStraight = (pts, tolerance) => {
+    const a = pts[0], d = vSub(pts[pts.length - 1], a), len = vLen(d);
+    if (!len)
+        return false;
+    for (let i = 1; i < pts.length - 1; i += 1)
+        if (Math.abs((pts[i].x - a.x) * d.y - (pts[i].y - a.y) * d.x) / len > tolerance)
+            return false;
+    return true;
+};
+const turned = (v, a) => ({ x: v.x * Math.cos(a) - v.y * Math.sin(a), y: v.x * Math.sin(a) + v.y * Math.cos(a) });
+/** How well one curve with these end directions follows the stretch: the sum of its squared misses, and the worst one. */
+const missOf = (pts, u0, t1, t2) => {
+    let u = u0, b = genBezier(pts, u, t1, t2);
+    for (let k = 0; k < 4; k += 1) {
+        u = reparam(b, pts, u);
+        b = genBezier(pts, u, t1, t2);
+    }
+    let sum = 0, worst = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+        const d = vSub(bzAt(b, u[i]), pts[i]), e = vDot(d, d);
+        sum += e;
+        worst = Math.max(worst, e);
+    }
+    return { b, sum, worst };
+};
+/**
+ * The end directions that let one curve follow the stretch best, searched for around the first guess (`t1`, `t2`): the
+ * hand's rounding at a corner and a shaky start make any one guess a little off, and a little off is a visible bulge.
+ */
+const bestDirections = (pts, t1, t2) => {
+    const u0 = chordParams(pts);
+    let a1 = 0, a2 = 0, best = missOf(pts, u0, t1, t2);
+    for (let step = (10 * Math.PI) / 180; step > (0.4 * Math.PI) / 180; step /= 2) {
+        for (let moved = true, rounds = 0; moved && rounds < 6; rounds += 1) {
+            moved = false;
+            for (const [d1, d2] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
+                if (Math.abs(a1 + d1) > Math.PI / 4 || Math.abs(a2 + d2) > Math.PI / 4)
+                    continue;
+                const next = missOf(pts, u0, turned(t1, a1 + d1), turned(t2, a2 + d2));
+                if (next.sum < best.sum) {
+                    best = next;
+                    a1 += d1;
+                    a2 += d2;
+                    moved = true;
+                }
+            }
+        }
+    }
+    return { t1: turned(t1, a1), t2: turned(t2, a2), b: best.b, worst: best.worst };
+};
+/** Curves through one stretch (no corners in it), as few as stay within the tolerance; `t1` / `t2` the first guess at its end directions. */
+const fitStretch = (pts, t1, t2, allow, r) => {
+    const s = lengthsOf(pts);
+    if (pts.length > 3 && netTurn(pts, s, 0, pts.length - 1, r * 2) <= MAX_TURN) {
+        const best = bestDirections(pts, t1, t2);
+        if (best.worst < allowed(allow, 0, pts.length - 1))
+            return [best.b];
+    }
+    const run = [];
+    fitRange(pts, s, 0, pts.length - 1, t1, t2, allow, r, run);
+    return mergeFitted(pts, s, run, allow, r).map((f) => f.b);
+};
+/**
+ * Anchors (with handles) of curves through a freehand stroke, as Illustrator's Pencil makes them: the hand's wobble is
+ * ironed out, sharp turns stay corner points (their two handles go their own ways), each stretch between them is a
+ * smooth curve with as few points as fit (usually one), a straight stretch is a straight line, and a flick where the pen
+ * landed or lifted is cut off. `tolerance` is how far, in layer units, the curve may stray; `unit` is one screen pixel in
+ * layer units (corners and wobble are judged at screen size). `corners: false` rounds every turn and keeps the points as
+ * given (Smooth); `hooks: false` keeps both ends exactly (a stroke that must start and end on a path), `"end"` trims
+ * only a flick at the end (a stroke carrying a path on from its end).
+ */
+const fitCurve = (points, tolerance, options = {}) => {
+    const unit = options.unit ?? 1;
+    const gap = Math.min(0.5, unit * 0.75);
+    let pts = [];
     for (const p of points)
-        if (!pts.length || Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y) > 0.5)
+        if (!pts.length || Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y) > gap)
             pts.push(p);
+    if (pts.length >= 2 && pts[pts.length - 1] !== points[points.length - 1])
+        pts[pts.length - 1] = points[points.length - 1]; // keep the exact end
     if (pts.length < 2)
         return [];
     if (pts.length === 2)
         return [(0, exports.cornerAnchor)(pts[0].x, pts[0].y), (0, exports.cornerAnchor)(pts[1].x, pts[1].y)];
-    const reach = Math.min(pts.length - 1, 3);
-    const t1 = vUnit(vSub(pts[reach], pts[0])), t2 = vUnit(vSub(pts[pts.length - 1 - reach], pts[pts.length - 1]));
+    const r = Math.max(unit * 10, tolerance * 1.5);
+    const err = Math.max(1e-4, tolerance * tolerance);
     const segs = [];
-    fitCubic(pts, t1, t2, Math.max(0.01, tolerance * tolerance), segs);
-    const anchors = [{ x: segs[0][0].x, y: segs[0][0].y, inX: segs[0][0].x, inY: segs[0][0].y, outX: segs[0][1].x, outY: segs[0][1].y }];
-    segs.forEach((s, i) => {
+    if (options.corners === false) {
+        const s = lengthsOf(pts);
+        segs.push(...fitStretch(pts, endDirection(pts, s, false, unit * 3), endDirection(pts, s, true, unit * 3), err, r));
+    }
+    else {
+        const step = unit * 1.5;
+        pts = resample(pts, step);
+        if (options.hooks !== false)
+            pts = trimHooks(pts, r, unit * 12, unit, options.hooks === "end");
+        if (pts.length < 3)
+            return [(0, exports.cornerAnchor)(pts[0].x, pts[0].y), (0, exports.cornerAnchor)(pts[pts.length - 1].x, pts[pts.length - 1].y)];
+        const s = lengthsOf(pts);
+        const corners = findCorners(pts, s, r, step);
+        const cuts = [0, ...corners, pts.length - 1];
+        const span = Math.max(1, Math.round(Math.max(unit * 6, tolerance * 1.2) / step));
+        for (let k = 0; k + 1 < cuts.length; k += 1) {
+            const from = cuts[k], to = cuts[k + 1];
+            // Everything is judged at the stretch's own size: a small curl may stray only a little (about 6% of its length,
+            // never more than the tolerance), is looked at more closely, and is not ironed flat.
+            const length = s[to] - s[from];
+            const fine = Math.min(tolerance, Math.max(unit * 0.75, length * 0.06));
+            const near = Math.min(r, Math.max(step * 2, length / 8));
+            const raw = pts.slice(from, to + 1), rawS = lengthsOf(raw);
+            // where the line bends tightly (radius R) the wobble is averaged over at most a third of R
+            const look = Math.min(r, length / 4);
+            const spans = raw.map((_, i) => {
+                const bend = turnAt(raw, rawS, i, Math.min(look, rawS[i]), Math.min(look, length - rawS[i]));
+                return bend < 1e-3 ? span : Math.min(span, Math.floor((look / bend / 3) / step));
+            });
+            let run = smoothRun(raw, spans);
+            // the hand's rounding next to a corner is left out of the fit (at most a fifth of a short stretch)
+            const rounding = Math.min(Math.ceil((r * 0.6) / step), Math.floor((to - from) / 5));
+            const cutHead = k > 0 ? rounding : 0, cutTail = k + 2 < cuts.length ? rounding : 0;
+            if (run.length - 2 > cutHead + cutTail + 2)
+                run = [run[0], ...run.slice(1 + cutHead, run.length - 1 - cutTail), run[run.length - 1]];
+            if (isStraight(run, Math.min(fine, unit * 1.5))) {
+                segs.push([run[0], run[0], run[run.length - 1], run[run.length - 1]]);
+                continue;
+            }
+            const rs = lengthsOf(run);
+            // and where it bends tightly (radius R) a curve may stray at most a quarter of R
+            const turning = headings(run), m = 3;
+            const cap = run.map((_, i) => {
+                const a = Math.max(0, i - m), b = Math.min(run.length - 1, i + m), bend = Math.abs(turning[b] - turning[a]);
+                const radius = bend < 1e-6 ? Infinity : (rs[b] - rs[a]) / bend;
+                return Math.max(unit * 0.75, Math.min(fine, radius / 4)) ** 2;
+            });
+            const allow = (a, b) => { let least = fine * fine; for (let i = a; i <= b; i += 1)
+                least = Math.min(least, cap[i]); return Math.max(1e-4, least); };
+            // (a short stretch's turning is followed at half the spacing, so a small hook is not taken for one curve's worth)
+            segs.push(...fitStretch(run, endDirection(run, rs, false, near), endDirection(run, rs, true, near), allow, near < r ? near / 2 : near));
+        }
+    }
+    const first = segs[0];
+    const anchors = [{ x: first[0].x, y: first[0].y, inX: first[0].x, inY: first[0].y, outX: first[1].x, outY: first[1].y }];
+    segs.forEach((b, i) => {
         const next = segs[i + 1];
-        anchors.push({ x: s[3].x, y: s[3].y, inX: s[2].x, inY: s[2].y, outX: next ? next[1].x : s[3].x, outY: next ? next[1].y : s[3].y });
+        anchors.push({ x: b[3].x, y: b[3].y, inX: b[2].x, inY: b[2].y, outX: next ? next[1].x : b[3].x, outY: next ? next[1].y : b[3].y });
     });
+    // A point between two curves that carry on almost in line is a smooth point (Illustrator puts no corner there).
+    for (let i = 1; i < anchors.length - 1; i += 1) {
+        const a = anchors[i], back = { x: a.x - a.inX, y: a.y - a.inY }, on = { x: a.outX - a.x, y: a.outY - a.y };
+        const lb = vLen(back), lo = vLen(on);
+        if (lb < 1e-9 || lo < 1e-9 || Math.acos(Math.max(-1, Math.min(1, vDot(back, on) / (lb * lo)))) >= ALMOST_IN_LINE)
+            continue;
+        const dir = vUnit(vAdd(vMul(back, 1 / lb), vMul(on, 1 / lo)));
+        anchors[i] = { x: a.x, y: a.y, inX: a.x - dir.x * lb, inY: a.y - dir.y * lb, outX: a.x + dir.x * lo, outY: a.y + dir.y * lo };
+    }
     return anchors;
 };
 exports.fitCurve = fitCurve;
+/** Two curves meeting at less than this turn meet smoothly. */
+const ALMOST_IN_LINE = (15 * Math.PI) / 180;
+/**
+ * A fitted stroke that ends where it began, as a closed path: the last anchor (on the first) is folded into the first. Where
+ * the hand carried on round (no sharp turn there, like a circle) that point is a smooth point, its two handles in one line.
+ */
+const closeFitted = (anchors) => {
+    if (anchors.length < 3)
+        return anchors;
+    const list = anchors.slice(0, -1);
+    const end = anchors[anchors.length - 1], a = { ...list[0], inX: end.inX, inY: end.inY };
+    const back = { x: a.x - a.inX, y: a.y - a.inY }, on = { x: a.outX - a.x, y: a.outY - a.y };
+    const lb = vLen(back), lo = vLen(on);
+    if (lb > 1e-9 && lo > 1e-9 && Math.acos(Math.max(-1, Math.min(1, vDot(back, on) / (lb * lo)))) < CORNER_TURN) {
+        const dir = vUnit(vAdd(vMul(back, 1 / lb), vMul(on, 1 / lo)));
+        a.inX = a.x - dir.x * lb;
+        a.inY = a.y - dir.y * lb;
+        a.outX = a.x + dir.x * lo;
+        a.outY = a.y + dir.y * lo;
+    }
+    list[0] = a;
+    return list;
+};
+exports.closeFitted = closeFitted;
 const mirrorAnchor = (a) => ({ x: a.x, y: a.y, inX: a.outX, inY: a.outY, outX: a.inX, outY: a.inY });
 const reversePath = (path) => ({ ...path, anchors: path.anchors.slice().reverse().map(mirrorAnchor) });
 exports.reversePath = reversePath;
@@ -1948,10 +2437,10 @@ exports.reversePath = reversePath;
 const isEndAnchor = (path, index) => !path.closed && path.anchors.length >= 1 && (index === 0 || index === path.anchors.length - 1);
 exports.isEndAnchor = isEndAnchor;
 /** Carry an open path on from the end anchor `index` along a freehand stroke (the stroke is in the path's own units). */
-const continuePath = (path, index, stroke, tolerance) => {
+const continuePath = (path, index, stroke, tolerance, unit = 1) => {
     const base = index === 0 ? (0, exports.reversePath)(path) : path;
     const end = base.anchors[base.anchors.length - 1];
-    const fit = (0, exports.fitCurve)([{ x: end.x, y: end.y }, ...stroke], tolerance);
+    const fit = (0, exports.fitCurve)([{ x: end.x, y: end.y }, ...stroke], tolerance, { unit, hooks: "end" });
     if (fit.length < 2)
         return null;
     const list = base.anchors.slice(0, -1).concat([{ ...end, outX: fit[0].outX, outY: fit[0].outY }], fit.slice(1));
@@ -1965,7 +2454,7 @@ const armLength = (list, from, to) => {
     return sum;
 };
 /** Reshape: the stretch of the path between where the stroke starts and ends is redrawn along the stroke (null: the stroke is not on the path). */
-const reshapePath = (path, stroke, tolerance, reach) => {
+const reshapePath = (path, stroke, tolerance, reach, unit = 1) => {
     if (stroke.length < 2 || path.anchors.length < 2)
         return null;
     const s = (0, exports.hitSegment)(path, stroke[0], reach), e = (0, exports.hitSegment)(path, stroke[stroke.length - 1], reach);
@@ -1994,7 +2483,7 @@ const reshapePath = (path, stroke, tolerance, reach) => {
         pts.reverse();
     pts[0] = { x: from.x, y: from.y };
     pts[pts.length - 1] = { x: to.x, y: to.y };
-    const fit = (0, exports.fitCurve)(pts, tolerance);
+    const fit = (0, exports.fitCurve)(pts, tolerance, { unit, hooks: false });
     if (fit.length < 2)
         return null;
     const middle = fit.slice(1, -1);
@@ -2048,10 +2537,10 @@ const smoothPath = (path, level) => {
     }
     const tolerance = 1 + lv * 1.25;
     if (!path.closed) {
-        const fit = (0, exports.fitCurve)(work, tolerance);
+        const fit = (0, exports.fitCurve)(work, tolerance, { corners: false });
         return fit.length >= 2 ? { ...path, anchors: fit } : path;
     }
-    const fit = (0, exports.fitCurve)(work.concat([work[0]]), tolerance);
+    const fit = (0, exports.fitCurve)(work.concat([work[0]]), tolerance, { corners: false });
     if (fit.length < 3)
         return path;
     const end = fit[fit.length - 1];

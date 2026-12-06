@@ -6,6 +6,7 @@ import PanelClose from "@/components/PanelClose";
 import { scrubProps } from "@/lib/scrub";
 import { cornerAnchor } from "@/lib/drawing";
 import { ARROWHEADS, ROUND_MAX, STROKE_PROFILES, drawingShapes } from "@/lib/drawStroke";
+import DontShowAgain from "./DontShowAgain";
 
 /** Dashed Line: on / off, then dash, gap, dash, gap (pt). The numbers stay when it is turned off. */
 export type DashState = { on: boolean; dash: number; gap: number; dash2: number; gap2: number };
@@ -54,8 +55,10 @@ export function NumField({ value, onChange, min, max, step = 1, decimals = 0, su
   );
 }
 
-/** Smooth Level 0–4: click or drag along it, or use the arrow keys. */
-function LevelSlider({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+/** Smooth Level 0–4: click or drag along it, or use the arrow keys. (Pencil Tool Options shows it as Fidelity.) */
+export function LevelSlider({ value, onChange, label = "Smooth Level", title = "Smooth Level: how smooth new Pencil lines are, and how much Smooth does", className = "" }: {
+  value: number; onChange: (value: number) => void; label?: string; title?: string; className?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const fromX = (clientX: number) => {
     const box = ref.current?.getBoundingClientRect();
@@ -64,8 +67,8 @@ function LevelSlider({ value, onChange }: { value: number; onChange: (value: num
     if (next !== value) onChange(next);
   };
   return (
-    <div className="cb-ps-slider" ref={ref} role="slider" tabIndex={0} aria-label="Smooth Level" aria-valuemin={0} aria-valuemax={4} aria-valuenow={value}
-      title="Smooth Level: how smooth new Pencil lines are, and how much Smooth does"
+    <div className={`cb-ps-slider ${className}`} ref={ref} role="slider" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={4} aria-valuenow={value}
+      title={title}
       onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); fromX(event.clientX); }}
       onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) fromX(event.clientX); }}
       onKeyDown={(event) => {
@@ -93,23 +96,35 @@ type Props = {
   onRound: (profile: StrokeProfile, value: number) => void;
   expanded: boolean;
   onExpanded: (expanded: boolean) => void;
-  smoothLevel: number;
-  onSmoothLevel: (level: number) => void;
-  onSmooth: () => void;
-  canSmooth: boolean;
   weight: number;
   onWeight: (weight: number) => void;
   arrows: { start: ArrowHead; end: ArrowHead };
   onArrow: (which: "start" | "end", kind: ArrowHead) => void;
   dash: DashState;
   onDash: (patch: Partial<DashState>) => void;
+  /** ☰ › Join Strokes (⌘J). */
+  onJoin: () => void;
+  /** ☰ › Expand… (Illustrator's Object › Expand). */
+  onExpand?: () => void;
 };
+/** ☰'s card ("stroke update.svg"): Show options opens Weight, Arrowheads and Dashed Line; below it the drawing aids. Only Join
+ *  works yet; the others are drawn as designed (their ticks are the design's defaults) and say "coming soon". */
+const SHOW_OPTIONS: { id: string; label: string; key?: string; tick?: boolean }[] = [
+  { id: "join", label: "Join Strokes", key: "⌘J" },
+  { id: "expand", label: "Expand…", key: "⌥⌘E" },
+  { id: "wireframes", label: "Wireframes", key: "⌘Y" },
+  { id: "guides", label: "Smart Guides", key: "⌘U", tick: true },
+  { id: "grid", label: "Snap to Grid", key: "⌘⇧'", tick: true },
+  { id: "point", label: "Snap to Point", key: "⌥⇧'" },
+  { id: "pixel", label: "Snap to Pixel", tick: true },
+];
 type Pop = "menu" | "weight" | "start" | "end" | null;
 
 /**
- * The Pencil Stroke dialog ("pen.pdf"): the stroke shapes with their Round edge, and behind the ☰
- * menu's Show options: Smooth, Smooth Level, Weight, Arrowheads and Dashed Line. Every change sets the
- * next lines and the selected drawing (EditorShell). Sizes are the design's, at 1 SVG unit = 1.4646px.
+ * The Stroke dialog (Draw › Stroke, alt+S; first drawn as "pen.pdf"'s Pencil Stroke): the stroke shapes with their
+ * Round edge, and behind the ☰ menu's Show options: Weight, Arrowheads and Dashed Line. Every change sets the next
+ * Pen, Pencil, Circle and Rectangle lines and the selected drawing (EditorShell). It is not tied to a tool; the
+ * Pencil's own settings are in Pencil Tool Options. Sizes are the design's, at 1 SVG unit = 1.4646px.
  */
 export default function PencilStrokePanel(props: Props) {
   const { profile, rounds, expanded, weight, arrows, dash } = props;
@@ -147,16 +162,31 @@ export default function PencilStrokePanel(props: Props) {
   );
 
   return (
-    <div ref={root} className={`cb-light-dark cb-pencil-stroke ${expanded ? "expanded" : ""}`} style={{ left: props.left, top: props.top }} role="dialog" aria-label="Pencil Stroke">
+    <div ref={root} className={`cb-light-dark cb-pencil-stroke cb-stroke-panel ${expanded ? "expanded" : ""}`} style={{ left: props.left, top: props.top }} role="dialog" aria-label="Stroke">
       <header>
-        <PanelClose onClose={props.onClose} label="Close Pencil Stroke" />
-        Pencil Stroke
+        <PanelClose onClose={props.onClose} label="Close Stroke" />
+        Stroke
         <span className="cb-ps-menu" data-ps-pop="menu">
           <button type="button" className="cb-ps-menu-button" aria-haspopup="menu" aria-expanded={pop === "menu"} title="Options" onClick={() => toggle("menu")}>
             <svg viewBox="0 0 13.57 13.57" aria-hidden="true"><rect x="2.87" y="3.3" width="7.82" height=".86" fill="#fff" /><rect x="2.87" y="6.36" width="7.82" height=".86" fill="#fff" /><rect x="2.87" y="9.42" width="7.82" height=".86" fill="#fff" /></svg>
           </button>
           {pop === "menu" && (
-            <button type="button" role="menuitem" className="cb-ps-pill" onClick={() => { props.onExpanded(!expanded); setPop(null); }}>{expanded ? "Hide options" : "Show options"}</button>
+            <span className="cb-ps-showcard" role="menu" aria-label="Stroke options">
+              <button type="button" role="menuitem" className="cb-ps-showcard-head" title={expanded ? "Hide Weight, Arrowheads and Dashed Line" : "Show Weight, Arrowheads and Dashed Line"}
+                onClick={() => { props.onExpanded(!expanded); setPop(null); }}>{expanded ? "Hide options" : "Show options"}</button>
+              {SHOW_OPTIONS.map((item) => {
+                const works = item.id === "join" || (item.id === "expand" && Boolean(props.onExpand));
+                return (
+                  <button key={item.id} type="button" role="menuitem" className={`cb-ps-showcard-item ${works ? "" : "soon"}`} aria-disabled={!works}
+                    title={item.id === "expand" ? "Expand (Illustrator): the selected lines become filled shapes that look the same, text becomes outlines"
+                      : works ? "Join the selected lines at their nearest ends (one open line is closed)" : `${item.label}: coming soon`}
+                    onClick={() => { if (!works) return; setPop(null); if (item.id === "expand") props.onExpand?.(); else props.onJoin(); }}>
+                    {item.tick && <svg viewBox="292.18 106.33 6.74 4.52" aria-hidden="true"><polyline points="298.92 106.33 294.41 110.85 292.18 108.62" fill="none" stroke="#fff" strokeWidth=".63" strokeMiterlimit="10" /></svg>}
+                    {item.label}{item.key ? ` (${item.key})` : ""}
+                  </button>
+                );
+              })}
+            </span>
           )}
         </span>
       </header>
@@ -178,13 +208,6 @@ export default function PencilStrokePanel(props: Props) {
       {expanded && (
         <div className="cb-ps-options">
           <i className="cb-ps-rule" aria-hidden="true" />
-          <span className="cb-ps-label cb-ps-smooth-label">Smooth</span>
-          <button type="button" className="cb-ps-smooth" title={props.canSmooth ? "Smooth the selected line (each click smooths it more)" : "Smooth: select a line first"} onClick={props.onSmooth}>
-            <svg viewBox="196.56 351.94 19.9 2.8" aria-hidden="true"><path fill="#fff" d="M196.56,353.3s.06.04.17.12c.12.08.29.19.52.32.47.24,1.19.57,2.14.76.94.21,2.1.29,3.37.21,1.26-.07,2.61-.31,3.97-.58,1.37-.27,2.63-.53,3.77-.65,1.15-.12,2.19-.09,3.08.02.89.1,1.61.27,2.11.4.5.14.77.23.77.23,0,0-.21-.19-.65-.48-.44-.3-1.11-.69-2.01-1.03-.9-.35-2.05-.62-3.34-.67-1.29-.05-2.69.12-4.08.4-1.39.28-2.66.62-3.82.85-1.15.23-2.2.37-3.09.4-.89.04-1.62-.05-2.12-.13-.26-.04-.45-.09-.59-.12C196.63,353.32,196.56,353.3,196.56,353.3Z" /></svg>
-          </button>
-          <span className="cb-ps-sublabel cb-ps-level-label">Smooth Level</span>
-          <LevelSlider value={props.smoothLevel} onChange={props.onSmoothLevel} />
-
           <span className="cb-ps-label cb-ps-weight-label">Weight</span>
           <div className="cb-ps-weight" data-ps-pop="weight">
             <NumField className="cb-ps-weight-input" label="Stroke weight (pt)" value={weight} suffix="pt" min={0.1} max={200} step={0.1} decimals={2} onChange={props.onWeight} />
@@ -219,6 +242,7 @@ export default function PencilStrokePanel(props: Props) {
           ))}
         </div>
       )}
+      <DontShowAgain id="stroke" className="abs" />
     </div>
   );
 }

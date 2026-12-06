@@ -10,7 +10,7 @@
  */
 import type { Cmd, Fill, Matrix, Path, ShapeElement, Stroke } from "../fla/xfl";
 import type { DrawAnchor, DrawPath, EditorObject } from "@/types";
-import { drawingShapes } from "../drawStroke";
+import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 
 type P = [number, number];
 type Seg = ["L", number, number] | ["C", number, number, number, number, number, number];
@@ -133,7 +133,7 @@ export function shapeFromDrawing(object: EditorObject, tolerance = 0.05): ShapeE
     const alpha = shape.opacity ?? 1;
     if (shape.fill && shape.fill !== "none") fills.push({ style: solidOf(shape.fill, alpha), paths: subs.map((sub) => subToCmds(sub, identity, true, tolerance)) });
     if (shape.stroke && shape.stroke !== "none" && (shape.strokeWidth || 0) > 0) {
-      const style: Stroke = { w: shape.strokeWidth || 1, caps: shape.cap === "butt" ? "none" : "round", joints: "round", miter: 3, scale: "normal", fill: solidOf(shape.stroke, alpha) };
+      const style: Stroke = { w: shape.strokeWidth || 1, caps: shape.cap === "butt" ? "none" : "round", joints: shape.join === "miter" ? "miter" : "round", miter: shape.join === "miter" ? MITER_LIMIT : 3, scale: "normal", fill: solidOf(shape.stroke, alpha) };
       strokes.push({ style, paths: subs.map((sub) => subToCmds(sub, identity, false, tolerance)) });
     }
   }

@@ -33,5 +33,22 @@ node "$here/bridge_tween.test.js"
 cp "$here/legacy.test.js" "$out/legacy.test.js"
 node "$out/legacy.test.js"
 
+# the Pencil: sharp corners kept, few points (lib/drawing.ts fitCurve)
+(cd "$here/../../frontend" && npx tsc lib/drawing.ts --outDir "$out/pencil" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/pencil.test.js" "$out/pencil/pencil.test.js"
+node "$out/pencil/pencil.test.js"
+cp "$here/smooth.test.js" "$out/pencil/smooth.test.js"
+node "$out/pencil/smooth.test.js"
+
+# the Colour Dropper: Illustrator's Eyedropper looks (lib/eyedropper.ts)
+(cd "$here/../../frontend" && npx tsc lib/eyedropper.ts --outDir "$out/eyedropper" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/eyedropper.test.js" "$out/eyedropper/lib/eyedropper.test.js"
+node "$out/eyedropper/lib/eyedropper.test.js"
+
+# Object › Expand: lines as filled shapes covering exactly what they painted (lib/expand.ts)
+(cd "$here/../../frontend" && npx tsc lib/expand.ts --outDir "$out/expand" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/expand.test.js" "$out/expand/expand.test.js"
+node "$out/expand/expand.test.js"
+
 # the renderer's browser bundle must match the sources
 node "$here/build-native-bundle.js" --check

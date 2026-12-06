@@ -10,6 +10,15 @@ export type OvalShape = OvalOptions & { box: { x0: number; y0: number; x1: numbe
 /** Rectangle panel: the corner radii (top-left, top-right, bottom-right, bottom-left; negative scoops the corner inwards, Animate) and whether they move together. */
 export type RectOptions = { radii: [number, number, number, number]; locked: boolean };
 export type RectShape = RectOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
+/** Polygon tool: how many sides (3–100); the polygon fills its box (a flat edge at the bottom, Illustrator). */
+export type PolygonOptions = { sides: number };
+export type PolygonShape = PolygonOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
+/** Star tool: how many points (3–100) and how far in the inner points sit (% of the outer radius, 1–99). */
+export type StarOptions = { points: number; inner: number };
+export type StarShape = StarOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
+/** Rectangle Grid tool (Illustrator's Rectangular Grid): the dividers across (rows) and down (cols) inside the frame. */
+export type GridOptions = { rows: number; cols: number };
+export type GridShape = GridOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
 /** Pencil Stroke panel: the width shape along a drawing's line. */
 export type StrokeProfile = "uniform" | "taperBoth" | "taperStart" | "taperEnd";
 /** Pencil Stroke panel: the shape at a line's start or end (Illustrator's arrowheads). */
@@ -264,6 +273,8 @@ export type EditorObject = {
   strokeColor?: string;
   strokeWidth?: number;
   strokeCap?: "butt" | "round" | "square";
+  /** How the line turns at a corner: "miter" a sharp point (Illustrator's default; Pen and Pencil lines), unset round. */
+  strokeJoin?: "miter" | "round";
   /** Dashed stroke (Dashed Line): dash and gap lengths in px, then an optional second dash / gap pair.
    *  Unset strokeDash: solid. A gap of 0 / unset is as long as its dash; dash 0 with a gap draws dots. */
   strokeDash?: number;
@@ -283,6 +294,10 @@ export type EditorObject = {
   oval?: OvalShape;
   /** Rectangle tool: the rectangle this drawing still is (its box in the layer's own units and its corner radii); unset once its points are edited. */
   rect?: RectShape;
+  /** Polygon, Star and Rectangle Grid tools: the shape this drawing still is (its box and options); unset once its points are edited. */
+  polygon?: PolygonShape;
+  star?: StarShape;
+  grid?: GridShape;
   /** An Illustrator group inside one layer (⌘G on shapes that share a layer): a click selects the whole group; the timeline keeps the layer's row. */
   shapeGroup?: string;
   /** Library: this drawing is part of an instance (its ⌘G group) of this symbol: which of the symbol's drawings it is, and where the instance

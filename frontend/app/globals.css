@@ -2285,7 +2285,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-whole-corner-control .cb-corner-scale-handle,
 .cb-transform-box .cb-transform-handle{width:8px!important;height:8px!important;border-radius:0!important;background:#141414!important;border:1px solid #fff!important;box-shadow:none!important}
 .cb-whole-corner-control .cb-corner-rotate-handle{opacity:0!important;width:22px!important;height:22px!important;background:transparent!important;border:0!important;color:transparent!important;
-  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 12 12,crosshair!important}
+  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 7 7,crosshair!important}
 .cb-transform-box .cb-transform-center-point{background:#fff!important;border:1.5px solid #141414!important;border-radius:50%!important;box-shadow:none!important}
 .cb-transform-box .cb-transform-center-point:after{display:none!important}
 
@@ -2720,6 +2720,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
    right next to the canvas zoom (the free space now sits only before them). */
 .cb-project-tabs .cb-project-tab.active{max-width:300px}
 .cb-tab-save-state{flex:none;font-size:10px;color:rgba(255,255,255,.45);white-space:nowrap;pointer-events:none}
+.cb-tab-save-state{display:inline-grid;justify-items:start}.cb-tab-save-state>*{grid-area:1/1;font:inherit;font-style:normal;font-weight:inherit}.cb-tab-save-state>.cb-tab-save-sizer{visibility:hidden}
 .cb-tab-save-state.saving,.cb-tab-save-state.unsaved{color:rgba(232,206,120,.75)}
 .cb-tab-save-state.error{color:#e89a9a;pointer-events:auto}
 .cb-project-tab-row>.cb-editor-project-actions{margin-left:auto}
@@ -2738,7 +2739,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-character-part-hitbox:hover,.cb-character-part-hitbox-camera:hover{background:transparent!important}
 .cb-character-part-hitbox .cb-part-corner-control .cb-part-scale-handle,.cb-character-part-hitbox-camera .cb-part-corner-control .cb-part-scale-handle{width:9px!important;height:9px!important;border-radius:0!important;background:#141414!important;border:1px solid #fff!important;box-shadow:none!important}
 .cb-character-part-hitbox .cb-part-corner-control .cb-part-rotate-handle,.cb-character-part-hitbox-camera .cb-part-corner-control .cb-part-rotate-handle{opacity:0!important;width:22px!important;height:22px!important;background:transparent!important;border:0!important;box-shadow:none!important;color:transparent!important;
-  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 12 12,crosshair!important}
+  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 7 7,crosshair!important}
 .cb-character-part-hitbox .cb-part-flip-handle,.cb-character-part-hitbox-camera .cb-part-flip-handle{min-width:0!important;width:22px!important;height:16px!important;padding:0!important;border:1px solid #fff!important;border-radius:2px!important;background:#141414!important;color:#fff!important;font-size:11px!important;line-height:14px!important;box-shadow:none!important}
 .cb-part-pivot-point{position:absolute;left:50%;bottom:0;width:9px;height:9px;box-sizing:border-box;border:1.2px solid #141414;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.75);transform:translate(-50%,50%) scale(calc(1 / var(--part-control-zoom,1)));pointer-events:none;z-index:40}
 
@@ -3028,6 +3029,8 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-tool-group-mark{position:absolute;right:1px;bottom:1px;width:7px;height:7px;cursor:pointer}
 .cb-tool-group-mark::after{content:"";position:absolute;right:0;bottom:0;border-style:solid;border-width:0 0 5px 5px;border-color:transparent transparent #e6e6e6 transparent}
 .cb-tool-flyout{min-width:150px;padding:0 0 8px;border-radius:10px;background:#4a4a4a;box-shadow:0 12px 30px rgba(0,0,0,.5),0 0 0 1px rgba(0,0,0,.35);color:#e8e8e8;overflow:visible}
+/* An open tool flyout is a menu: it sits over the floating panels (the Pencil Stroke panel opens right beside the rail). */
+.cb-popover.cb-tool-flyout{z-index:1200}
 .cb-tool-flyout-head{border-radius:10px 10px 0 0}
 .cb-tool-flyout-head{padding:8px 12px;background:#2b2b2b;color:#f1f1f1;font:400 12px/1.2 system-ui,sans-serif;text-align:center}
 .cb-tool-flyout-grid{display:grid;grid-template-columns:repeat(3,74px);gap:10px 0;padding:12px 8px 4px;justify-content:center}
@@ -3483,7 +3486,7 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 .cb-symbol-marquee{z-index:60;pointer-events:none;border:1px dashed #e8e8e8;background:rgba(120,150,255,.12);box-shadow:0 0 0 1px rgba(0,0,0,.5)}
 
 /* Rotate tool (R, Illustrator): the whole stage shows the rotate cursor; a drag turns the selection. */
-.studio-stage-host.cb-rotate-held,.studio-stage-host.cb-rotate-held *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 12 12,crosshair!important}
+.studio-stage-host.cb-rotate-held,.studio-stage-host.cb-rotate-held *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 7 7,crosshair!important}
 
 /* Direct select (A), like Animate's Sub-selection tool: the selection is a thin light-blue outline with no transform handles. */
 .cb-direct-select .cb-transform-handle,.cb-direct-select .cb-rotate-handle,.cb-direct-select .cb-skew-edge,.cb-direct-select .cb-whole-corner-control,.cb-direct-select .cb-part-corner-control,
@@ -3510,6 +3513,12 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 /* Find/Replace colour picker cursors (the user's dropper vectors): outline dropper while hovering, filled tube while the button is down. Hotspot = tip. */
 .studio-stage-host.color-pick-active.pick-pick,.studio-stage-host.color-pick-active.pick-pick *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6 32.5 12.5 12.5'%3E%3Cg%3E%3Crect x=%2211.88%22 y=%2235.55%22 width=%223.69%22 height=%223.08%22 transform=%22translate(30.25 1.16) rotate(45)%22/%3E%3Cpath d=%22M15.67,36.86l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M11.97,37.52l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
 .studio-stage-host.color-pick-active.pick-pick:active,.studio-stage-host.color-pick-active.pick-pick:active *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6.5 53.3 12.5 12.5'%3E%3Cg%3E%3Crect x=%2212.4%22 y=%2256.35%22 width=%223.69%22 height=%223.08%22 transform=%22translate(45.11 6.88) rotate(45)%22/%3E%3Cpath d=%22M16.19,57.65l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93-1.33-1.33Z%22 fill=%22%23fff%22/%3E%3Cpath d=%22M11.17,62.3l-2.27,2.27c-.18.18-.42.28-.66.28s-.48-.1-.67-.28c-.37-.36-.37-.96,0-1.33l1.2-1.2s.06,0,.09,0c.77.08,1.53.16,2.31.25Z%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
+/* Colour Dropper cursors (Illustrator): outline dropper = pick up; filled = put the loaded look on (Option); + = add what is missing (Shift+Option);
+   square = colour only (Shift); crossed circle = nothing to pick up under the tip. Hotspot = the tip, the point sampled. */
+.studio-stage-host.color-pick-active.pick-apply,.studio-stage-host.color-pick-active.pick-apply *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6.5 53.3 12.5 12.5'%3E%3Cg%3E%3Crect x=%2212.4%22 y=%2256.35%22 width=%223.69%22 height=%223.08%22 transform=%22translate(45.11 6.88) rotate(45)%22/%3E%3Cpath d=%22M16.19,57.65l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93-1.33-1.33Z%22 fill=%22%23fff%22/%3E%3Cpath d=%22M11.17,62.3l-2.27,2.27c-.18.18-.42.28-.66.28s-.48-.1-.67-.28c-.37-.36-.37-.96,0-1.33l1.2-1.2s.06,0,.09,0c.77.08,1.53.16,2.31.25Z%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
+.studio-stage-host.color-pick-active.pick-colour,.studio-stage-host.color-pick-active.pick-colour *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6 32.5 12.5 12.5'%3E%3Cg%3E%3Crect x=%2211.88%22 y=%2235.55%22 width=%223.69%22 height=%223.08%22 transform=%22translate(30.25 1.16) rotate(45)%22/%3E%3Cpath d=%22M15.67,36.86l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M11.97,37.52l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3Crect x=%2214.60%22 y=%2240.70%22 width=%223.2%22 height=%223.2%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.4%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
+.studio-stage-host.color-pick-active.pick-add,.studio-stage-host.color-pick-active.pick-add *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6.5 53.3 12.5 12.5'%3E%3Cg%3E%3Crect x=%2212.4%22 y=%2256.35%22 width=%223.69%22 height=%223.08%22 transform=%22translate(45.11 6.88) rotate(45)%22/%3E%3Cpath d=%22M16.19,57.65l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93-1.33-1.33Z%22 fill=%22%23fff%22/%3E%3Cpath d=%22M11.17,62.3l-2.27,2.27c-.18.18-.42.28-.66.28s-.48-.1-.67-.28c-.37-.36-.37-.96,0-1.33l1.2-1.2s.06,0,.09,0c.77.08,1.53.16,2.31.25Z%22/%3E%3Cpath d=%22M12.49,58.32l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3Ccircle cx=%2216.70%22 cy=%2263.10%22 r=%222%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.35%22/%3E%3Cpath d=%22M16.70 62.00v2.2M15.60 63.10h2.2%22 stroke=%22%23000%22 stroke-width=%22.5%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
+.studio-stage-host.color-pick-active.pick-empty,.studio-stage-host.color-pick-active.pick-empty *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='6 32.5 12.5 12.5'%3E%3Cg%3E%3Crect x=%2211.88%22 y=%2235.55%22 width=%223.69%22 height=%223.08%22 transform=%22translate(30.25 1.16) rotate(45)%22/%3E%3Cpath d=%22M15.67,36.86l1.47-1.5c.47-.47.47-1.24,0-1.71h0c-.47-.47-1.24-.47-1.71,0l-1.47,1.5%22/%3E%3Cpath d=%22M11.97,37.52l-4.93,4.93c-.37.37-.37.96,0,1.33h0c.37.37.96.37,1.33,0l4.93-4.93%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.35%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3Ccircle cx=%2216.20%22 cy=%2242.30%22 r=%221.9%22 fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22.45%22/%3E%3Cpath d=%22M14.86 43.64l2.68-2.68%22 stroke=%22%23000%22 stroke-width=%22.45%22/%3E%3C/g%3E%3C/svg%3E") 2 22,crosshair!important}
 
 /* Find/Replace picking: the colour under the pointer, beside the cursor (swatch + code, as in Fill / Stroke). */
 .cb-fr-hover{position:fixed;z-index:100000;display:flex;align-items:center;gap:6px;pointer-events:none}
@@ -3654,6 +3663,12 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 .cb-ps-menu-button:hover,.cb-ps-menu-button[aria-expanded="true"]{background:#6b6b6b}
 .cb-ps-pill{position:absolute;left:26.9px;top:-7.4px;z-index:6;width:126.5px;height:34.7px;padding:0 0 0 14.3px;border:1.46px solid #606060;border-radius:11.6px;background:#535353;color:#fff;font:300 18px/1 system-ui,sans-serif;letter-spacing:-.027em;text-align:left;white-space:nowrap;cursor:pointer;padding-bottom:3.2px}
 .cb-ps-pill:hover{background:#5b5b5b}
+/* The ☰ menu's list (Show options, Pencil Tool Options…, Record strokes, Save recorded strokes): the pills stacked, the first where the single pill was. */
+.cb-ps-pills{position:absolute;left:26.9px;top:-7.4px;z-index:6;display:flex;flex-direction:column;align-items:stretch;gap:4px}
+.cb-ps-pills .cb-ps-pill{position:relative;left:auto;top:auto;width:auto;min-width:126.5px;padding-right:16px}
+.cb-ps-pill.on{color:#ff8a80}
+.cb-ps-menu-button.rec{position:relative}
+.cb-ps-menu-button.rec::after{content:"";position:absolute;right:-3px;top:-3px;width:7px;height:7px;border-radius:50%;background:#ff5a4f}
 .cb-pencil-stroke .cb-ps-round-label{position:absolute;left:237.4px;top:56.35px;color:#a8a8a9;font:300 13.7px/1 system-ui,sans-serif;letter-spacing:-.049em;white-space:nowrap}
 .cb-ps-row{position:absolute;left:0;width:100%;height:45.6px}
 .cb-ps-check{position:absolute;left:22.6px;top:11.6px;width:21.3px;height:14px;overflow:visible}
@@ -3720,12 +3735,10 @@ body.cb-dragging-layer{cursor:grabbing;-webkit-user-select:none;user-select:none
 .cb-dob-group{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
 .cb-dob-group>span{color:#eee;font:400 10.5px/1 system-ui,sans-serif}
 .cb-dob-box{height:22px;border:0;border-radius:5px;background:#3f3f3f;color:#fff;font:300 11px/1 system-ui,sans-serif}
-.cb-dob-smooth{width:30px;display:grid;place-items:center;cursor:pointer;padding:0}
-.cb-dob-smooth svg{width:20px;height:7px}
 .cb-dob-weight{width:36px;padding:0 3px;text-align:center;cursor:ew-resize;outline:none}
 .cb-dob-chev{flex:none;width:22px;height:22px;margin-left:-3px;padding:0;border:0;border-radius:5px;background:#3f3f3f;display:grid;place-items:center;cursor:pointer}
 .cb-dob-chev svg{width:11px;height:7px}
-.cb-dob-chev:hover,.cb-dob-smooth:hover{background:#4a4a4a}
+.cb-dob-chev:hover{background:#4a4a4a}
 .cb-dob-preview{flex:0 1 auto;width:110px;min-width:36px;height:22px;border-radius:5px 0 0 5px;overflow:hidden;display:grid;place-items:center}
 .cb-dob-preview+.cb-dob-chev{margin-left:-7px;border-radius:0 5px 5px 0}
 .cb-dob-preview i{display:block}
@@ -3809,6 +3822,22 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .cb-cp-link.on{color:#fff;background:#444343}
 .cb-cp-link svg{display:block;width:12px;height:20px;margin:auto}
 .cb-circle-size .cb-cp-foot{justify-content:flex-end}
+/* Pencil Tool Options (Illustrator's dialog, in the Circle size box's style). */
+.cb-light-dark.cb-pencil-stroke.cb-circle-size.cb-pencil-options{width:360px}
+.cb-po-body{display:grid;gap:10px;padding:18px 26px 4px}
+.cb-po-head{color:#a8a8a9;font:300 13.3px/1 system-ui,sans-serif;letter-spacing:-.027em}
+.cb-po-fidelity{position:relative;height:56px;margin-bottom:4px}
+.cb-po-fidelity .cb-ps-slider.cb-po-slider{left:8px;top:4px;width:292px}
+.cb-po-fidelity .cb-ps-slider.cb-po-slider .cb-ps-ruler{width:292px}
+.cb-po-ends{position:absolute;left:0;right:0;top:44px;display:flex;justify-content:space-between;color:#fff;font:300 13px/1 system-ui,sans-serif;letter-spacing:-.02em}
+.cb-po-row{display:flex;align-items:center;gap:10px;min-height:26px;color:#fff;font:300 14.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-po-row .cb-po-words{cursor:pointer}
+.cb-po-row.off .cb-po-words,.cb-po-row.off .cb-po-box{opacity:.45}
+.cb-po-sub{padding-left:32px}
+.cb-po-sub .cb-po-words{cursor:default}
+.cb-po-row .cb-ps-box.cb-cp-box.cb-po-box{position:static;flex:none;width:58px;margin-left:auto}
+.cb-po-gap{flex:1}
+.cb-pencil-options .cb-cp-foot{justify-content:flex-start}
 /* Rectangle panel (CB's own, in the Circle panel's style): the four corner radii where their corners are, the lock between them. */
 .cb-rp-fields{display:grid;gap:10px;flex:1;min-width:0;justify-items:center}
 .cb-rp-title{color:#fff;font:300 14.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
@@ -3846,8 +3875,15 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .studio-stage-host .cb-group-corner .cb-group-rotate,
 .studio-stage-host .cb-group-corner:hover .cb-group-rotate,
 .studio-stage-host .cb-group-rotate:active{opacity:0!important;
-  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 12 12,crosshair!important}
+  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M18.5 9.5A7 7 0 1 0 19 15' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M21 4v6h-6' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") 7 7,crosshair!important}
 .studio-stage-host .cb-transform-box.cb-no-centre > .cb-transform-center-point{opacity:0!important}
+/* Scale and Reflect on a drawing (Illustrator): no box, only the registration point they work about. */
+.studio-stage-host .cb-transform-box.cb-box-pivot-only{border-color:transparent!important;box-shadow:none!important;filter:none!important;pointer-events:none}
+.studio-stage-host .cb-transform-box.cb-box-pivot-only > :not(.cb-transform-center-point){display:none!important}
+.studio-stage-host .cb-transform-box.cb-box-pivot-only::before,.studio-stage-host .cb-transform-box.cb-box-pivot-only::after{display:none!important}
+/* ...and what is not shown does not take clicks: a click there is a click on empty space (Illustrator). The Scale and
+   Rotate tools still drag it. */
+.studio-stage-host:not(.scale-tool-active):not(.rotation-tool-active):not(.cb-rotate-held) .cb-transform-box.cb-no-centre > .cb-transform-center-point{pointer-events:none!important}
 /* The corner's hover area lets presses through to what is under it (a rectangle's live corner knob); its scale
    handle and invisible rotate zone still take them. */
 .studio-stage-host .cb-transform-box .cb-whole-corner-control{pointer-events:none!important}
@@ -4051,3 +4087,132 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .cb-pose-mark{position:absolute;top:2px;z-index:5;max-width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:10px system-ui;color:#e8cf86;pointer-events:none}
 .cb-native-timeline-host>.cb-timeline{height:100%;box-sizing:border-box}
 .cb-pose-swatch{flex:none;width:9px;height:9px;margin-right:3px;border:2px solid;border-radius:2px;box-sizing:border-box;align-self:center}
+
+/* Draw flyout, from "Draw flyout.svg" (6 Dec; 1 SVG unit = 1.4646px): a 218.6 × 169.8 card, 26.8 header, three columns of
+   65 units; plain icons in 31.6 tiles, the dark tile only on the tool (or Stroke dialog) that is on; no close cross. */
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout{width:320.2px;min-width:320.2px;padding:0 0 38.3px;border-radius:18.5px;background:#535353;box-shadow:0 0 26px rgba(0,0,0,.75)}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-head{box-sizing:border-box;height:39.2px;padding:5px 0 0;border-radius:18.5px 18.5px 0 0;background:#262626;color:#fff;font:400 19.3px/34.2px system-ui,sans-serif}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-head>.cb-panel-close{display:none}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-grid{grid-template-columns:repeat(3,95.2px);gap:20.2px 0;padding:20.6px 0 0;justify-content:center}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item{gap:6.2px}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item svg{width:46.3px;height:46.3px;padding:0;border-radius:4.35px;background:transparent;box-shadow:none;color:#fff}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item:hover:not(:disabled) svg,.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item:focus-visible svg{background:#5f5f5f}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item.active svg{background:#3a3a3a}
+.cb-tool-flyout.cb-colour-flyout.cb-draw-flyout .cb-tool-flyout-item span{max-width:none;font:300 10.6px/1.2 system-ui,sans-serif;color:#a8a7a7;white-space:nowrap;overflow:visible}
+
+/* Stroke dialog (Draw › Stroke): the Pencil Stroke frame without the Smooth row, so Weight, Arrowheads and Dashed Line move up 62.15px. */
+.cb-light-dark.cb-pencil-stroke.cb-stroke-panel.expanded{height:419.35px}
+.cb-stroke-panel .cb-ps-weight-label{top:288.55px}
+.cb-stroke-panel .cb-ps-weight{top:307.75px}
+.cb-stroke-panel .cb-ps-arrows-label{top:289.1px}
+.cb-stroke-panel .cb-ps-arrow{top:307.75px}
+.cb-stroke-panel .cb-ps-dash-check{top:357.15px}
+.cb-stroke-panel .cb-ps-dash-label{top:360.55px}
+.cb-stroke-panel .cb-ps-dash-field{top:356.15px}
+
+/* Selection box, 2026-12-06 (user's annotated screenshot): squares 20% smaller (6 → 5 px), the line and the squares' edge one
+   real screen pixel (half a CSS px on Retina), and the registration point is Adobe Animate's hollow ring (lib/boxLook
+   pivotRingStyle draws the same ring inside poses). The box line itself is set inline (StageCanvas, hairline()). */
+.studio-stage-host{--cb-hair:1px}
+@media (min-resolution:1.5dppx){.studio-stage-host{--cb-hair:.667px}}
+@media (min-resolution:2dppx){.studio-stage-host{--cb-hair:.5px}}
+.studio-stage-host .cb-transform-box .cb-transform-handle,
+.studio-stage-host .cb-transform-box .cb-whole-corner-control .cb-corner-scale-handle,
+/* Handles: a full 1px blue outline at every zoom (a hairline washed them out to pale blue on Retina, 6 Dec). Drawn as an inset shadow: a border is rounded down inside the zoomed stage and thins to half a pixel. */
+.studio-stage-host .cb-transform-box-character .cb-transform-handle{width:5px!important;height:5px!important;border-width:0!important;box-shadow:inset 0 0 0 1px #4f80ff!important}
+.studio-stage-host .cb-group-box .cb-group-scale{width:calc(5px / var(--cb-gz,1))!important;height:calc(5px / var(--cb-gz,1))!important;border-width:0!important;box-shadow:inset 0 0 0 calc(1px / var(--cb-gz,1)) #4f80ff!important}
+.studio-stage-host .cb-transform-box > .cb-transform-center-point,
+.studio-stage-host .cb-transform-box-character .cb-transform-center-point{width:10px!important;height:10px!important;box-sizing:border-box!important;background:transparent!important;border:1px solid #1a1a1a!important;border-radius:50%!important;box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 calc(1px + var(--cb-hair)) #1a1a1a!important}
+.studio-stage-host .cb-group-pivot{width:calc(10px / var(--cb-gz,1));height:calc(10px / var(--cb-gz,1));box-sizing:border-box;background:transparent;border:calc(1px / var(--cb-gz,1)) solid #1a1a1a;border-radius:50%;box-shadow:inset 0 0 0 calc(1px / var(--cb-gz,1)) #fff,inset 0 0 0 calc((1px + var(--cb-hair)) / var(--cb-gz,1)) #1a1a1a}
+
+/* "Don't show again" (user's Stroke sample, 6 Dec 2026; 1 sample px = 1/3.64 CSS px): bottom left of every dialog a shortcut
+   opens: a rounded square with a white tick and grey words, as the Stroke dialog's "Round edge". components/DontShowAgain. */
+.cb-dont-show{display:flex;align-items:center;gap:9px;width:max-content;margin:0;padding:12px 0 16px 24px;border:0;background:none;color:#a8a8a9;font:300 13.7px/1 system-ui,sans-serif;letter-spacing:-.02em;text-align:left;white-space:nowrap;cursor:pointer}
+.cb-dont-show-box{box-sizing:border-box;flex:0 0 auto;display:grid;place-items:center;width:15px;height:15px;border:1.1px solid #f2f2f2;border-radius:3.3px}
+.cb-dont-show-box svg{display:block;width:9.5px;height:7.2px}
+.cb-dont-show:hover .cb-dont-show-label,.cb-dont-show:focus-visible .cb-dont-show-label{color:#d6d6d6}
+.cb-dont-show:focus-visible{outline:none}
+.cb-dont-show:focus-visible .cb-dont-show-box{box-shadow:0 0 0 2px rgba(255,255,255,.35)}
+/* Dialogs drawn to a fixed size (Stroke, Brush Stroke): the box sits 35px in and the dialog grows 30px to hold it. */
+.cb-dont-show.abs{position:absolute;left:35px;bottom:17px;padding:0}
+.cb-light-dark.cb-pencil-stroke.cb-stroke-panel{height:324px}
+.cb-light-dark.cb-pencil-stroke.cb-stroke-panel.expanded{height:449.35px}
+.cb-light-dark.cb-pencil-stroke.cb-brush-stroke{height:458.7px}
+.cb-symbol-library{height:392px}
+.cb-symbol-library>.cb-dont-show{flex:0 0 auto;padding:10px 0 11px 20px}
+/* Dialogs with their own inner padding: the box lines up with their content. */
+.cb-fr-dialog .cb-dont-show,.cb-rf-dialog .cb-dont-show,.cb-adjust-dialog .cb-dont-show{padding:14px 0 0}
+.cb-scale-rotate-dialog .cb-dont-show{grid-column:1 / -1;padding:4px 0 0}
+.cb-transform-panel .cb-dont-show{padding:10px 0 2px}
+.cb-rf-dialog .cb-dont-show{gap:12px;font-size:17px}
+.cb-rf-dialog .cb-dont-show-box{width:17px;height:17px}
+.cb-pen-panel .cb-pen-panel-grid{padding-bottom:20px}
+.cb-pen-panel .cb-dont-show{padding:4px 0 20px 24px}
+
+/* Strokes card under the header bar's Strokes arrow ("stroke update.svg", left; 1 SVG unit = 1.4646px): 227.6 × 154.7 card,
+   a tick by the stroke in use, 93 × 24.9 tiles 25.9 apart, the names to their right. */
+.cb-dob-stroke-card{position:absolute;top:30px;left:0;z-index:1300;box-sizing:border-box;width:333.4px;margin:0;padding:36.06px 0 40.4px;list-style:none;display:flex;flex-direction:column;gap:1.43px;border:.73px solid #a7a7a8;border-radius:25px;background:#606060;box-shadow:0 0 29px rgba(0,0,0,.5)}
+.cb-dob-stroke-card li{margin:0;padding:0}
+.cb-dob-stroke-card button{position:relative;display:flex;align-items:center;width:100%;height:36.47px;padding:0 0 0 50.16px;border:0;background:transparent;cursor:pointer}
+.cb-dob-stroke-tick{position:absolute;left:21.24px;top:9.26px;width:17.06px;height:11.17px;overflow:visible}
+.cb-dob-stroke-tile{flex:0 0 136.15px;height:36.47px;background:#ababab}
+.cb-dob-stroke-tile svg{display:block;width:100%;height:100%}
+.cb-dob-stroke-card li.active .cb-dob-stroke-tile{outline:1.17px solid #fff;outline-offset:-.58px}
+.cb-dob-stroke-card button:hover .cb-dob-stroke-tile{background:#b9b9b9}
+.cb-dob-stroke-name{margin-left:10.77px;color:#fff;font:300 13.36px/1 system-ui,sans-serif;white-space:nowrap}
+
+/* The Stroke panel's ☰ card ("stroke update.svg", right): Show options above a rule, then the drawing aids; only Join works yet. */
+.cb-ps-showcard{position:absolute;left:26.9px;top:-7.4px;z-index:6;box-sizing:border-box;display:flex;flex-direction:column;width:160.2px;padding:0 0 15.1px;border:1.46px solid #606060;border-radius:11.6px;background:#535353;overflow:hidden}
+.cb-ps-showcard-head{height:34.7px;padding:0;border:0;border-bottom:.73px solid #a7a7a8;background:transparent;color:#fff;font:300 17.4px/34.7px system-ui,sans-serif;letter-spacing:-.01em;text-align:center;white-space:nowrap;cursor:pointer;margin-bottom:9.2px}
+.cb-ps-showcard-head:hover{background:#5b5b5b}
+.cb-ps-showcard-item{position:relative;height:29.4px;padding:0 6px 0 34.9px;border:0;background:transparent;color:#fff;font:300 12px/29.4px system-ui,sans-serif;text-align:left;white-space:nowrap;cursor:pointer}
+.cb-ps-showcard-item svg{position:absolute;left:16.1px;top:50%;width:9.9px;height:6.6px;margin-top:-3.3px;overflow:visible}
+.cb-ps-showcard-item:hover:not(.soon){background:#5e5e5e}
+.cb-ps-showcard-item.soon{opacity:.5;cursor:default}
+
+
+/* Eyedropper Options: Picks Up and Applies side by side, each a tree of check boxes. */
+.cb-light-dark.cb-pencil-stroke.cb-circle-size.cb-pencil-options.cb-eyedropper-options{width:520px}
+.cb-eo-sides{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.cb-eo-side{display:grid;gap:8px;align-content:start}
+.cb-eo-tree{display:grid;gap:2px;max-height:330px;overflow:auto;padding:6px 4px;border-radius:6px;background:rgba(0,0,0,.18)}
+.cb-eo-row{display:flex;align-items:center;gap:7px;min-height:24px;color:#fff;font:300 13.6px/1 system-ui,sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.cb-eo-row .cb-po-words{cursor:pointer}
+.cb-eo-twist{display:grid;place-items:center;flex:none;width:14px;height:14px;padding:0;border:0;background:none;color:#bdbdbd;cursor:pointer}
+span.cb-eo-twist{cursor:default}
+.cb-eo-twist svg{width:8px;height:8px;transition:transform .12s}
+.cb-eo-twist.open svg{transform:rotate(90deg)}
+.cb-eo-sample{margin-top:6px}
+.cb-eo-select{margin-left:auto;height:26px;padding:0 8px;border:1px solid #5a5a5a;border-radius:5px;background:#2b2b2b;color:#fff;font:300 13px/1 system-ui,sans-serif}
+.cb-eo-screen{flex:none}
+
+/* Shapes dialog (Draw › Shapes, "Shapes.svg" 6 Dec 2026, drawn ×1.673 like the Pen panel): six tiles, the tool in use on a dark square */
+.cb-light-dark.cb-shapes-dialog{width:366px;border-radius:21px;background:#606060;box-shadow:0 0 29px rgba(0,0,0,.6)}
+.cb-light-dark.cb-shapes-dialog>header{height:45px;background:#444343;font:400 20.5px/1 system-ui,sans-serif;padding-top:2px}
+.cb-light-dark.cb-shapes-dialog>header .cb-panel-close{left:20px;color:#9e9e9f}
+.cb-light-dark.cb-shapes-dialog>header .cb-panel-close svg{width:13.3px;height:13.3px}
+.cb-shapes-grid{display:grid;grid-template-columns:repeat(3,110px);grid-auto-rows:97px;padding:24px 0 6px 20px}
+.cb-shapes-grid button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:7px;border:0;padding:0;background:transparent;color:#a7a6a6;font:300 12.3px/1.2 system-ui,sans-serif;letter-spacing:-.02em;cursor:pointer}
+.cb-shapes-tile{display:block;width:53px;height:53px;border-radius:5px;color:#fff}
+.cb-shapes-tile svg{display:block;width:100%;height:100%;overflow:visible}
+.cb-shapes-grid button:hover .cb-shapes-tile{background:#6e6e6e}
+.cb-shapes-grid button.active .cb-shapes-tile{background:#3a3a3a}
+.cb-shapes-grid button:focus-visible{outline:none}
+.cb-shapes-grid button:focus-visible .cb-shapes-tile{box-shadow:0 0 0 1.5px #fff}
+.cb-shapes-label{white-space:nowrap}
+
+/* Direct Selection (A) on text: Illustrator's point-type marks (components/TextBaselines). The copy is laid out as the text is
+   (it inherits the layer's font, size, spacing, alignment and white-space) but paints nothing; only its marks are read. */
+.cb-text-baselines{position:absolute;inset:0;pointer-events:none;z-index:2}
+.cb-text-baselines-copy{position:absolute;left:0;top:0;width:100%;color:transparent!important;text-shadow:none!important;-webkit-text-stroke:0 transparent!important;opacity:1!important}
+.cb-text-baselines-copy i{display:inline-block;width:0;height:0;vertical-align:baseline;font-style:normal}
+.cb-text-baseline,.cb-text-anchor{position:absolute;display:block}
+
+/* Expand… (Illustrator's Object › Expand): three tick boxes in the Circle-size dialog's look */
+.cb-light-dark.cb-pencil-stroke.cb-circle-size.cb-expand-dialog{width:260px}
+.cb-expand-body{display:grid;gap:2px;padding:18px 24px 6px}
+.cb-expand-title{color:#d6d6d6;font:400 13.7px/1 system-ui,sans-serif;margin-bottom:8px}
+.cb-dont-show.cb-expand-row{padding:7px 0 7px 4px;color:#e2e2e2}
+.cb-dont-show.cb-expand-row:disabled{opacity:.4;cursor:not-allowed}
+.cb-text-select.cb-text-expand{justify-content:center;margin:6px 0 0;padding:0}
+.cb-text-select.cb-text-expand:disabled{opacity:.45;cursor:not-allowed}

@@ -15,7 +15,7 @@ import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from ".
 import type { Ease, FlaDocument, FlaElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../lib/fla/xfl";
 import type { NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
-import { addAnchor, bendEdge, convertAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
+import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
 import { deleteLibraryItems, duplicateLibraryItems, folderOf, leafOf, libraryFolders, libraryItems, libraryUses, lockLibraryItems, newLibraryItem, renameLibraryItems, setLibraryFolders } from "../lib/native/libraryOps";
@@ -38,11 +38,12 @@ import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
 import { AI_BLUE } from "../lib/drawCursors";
-import { BOX_BLUE, BOX_CENTRE_DOT, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, ROTATE_CURSOR, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
-import PenOverlay, { type PenMode, type ShapeBox } from "./PenOverlay";
+import { BOX_BLUE, BOX_CENTRE_DOT, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTATE_CURSOR, hairline, pivotRingStyle, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
+import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay from "./DirectOverlay";
 import { useTimelineHead } from "./TimelineHead";
+import { CURSORS } from "../lib/drawCursors";
 import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
 import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
@@ -54,7 +55,7 @@ const ROW = 24;
 type Working = ReadonlyMap<string, Timeline>;
 type Pose = { item: string; name: string };
 type Sel = { layer: number; el: number };
-type Drag = { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
+type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
   | { kind: "handle"; handle: Handle; frame: Matrix; box: Box; pivot: [number, number]; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> }
   | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> };
 
@@ -173,19 +174,33 @@ export type NativeColourFrame = { getBoundingClientRect: () => DOMRect; contentW
  */
 export type NativeDrawTool = {
   mode: PenMode;
-  penStyle: { strokeColor: string; strokeWidth: number; smooth?: number; fillColor?: string; brush?: boolean };
+  penStyle: { strokeColor: string; strokeWidth: number; smooth?: number; fillColor?: string; brush?: boolean; pencil?: import("@/lib/pencilOptions").PencilReach };
   shapePaths?: (box: ShapeBox) => DrawPath[];
+  /** How a Shapes-tool drag makes its box (Line, Polygon, Star have their own). */
+  shapeDrag?: ShapeDrag;
   /** The finished drawing as the scene makes it (the panels' stroke, brush and colours), in the open level's units. */
   build: (input: { anchors: DrawAnchor[]; closed: boolean } | { box: ShapeBox }) => EditorObject | null;
   onMode: (mode: PenMode) => void;
 };
 
-/** A drawn shape's outline as Direct Selection sees it: `nshape:<layer>:<element>:<f|s>:<style>:<path>`. */
-type ShapeRef = { layer: number; el: number; kind: "f" | "s"; style: number; path: number };
+/**
+ * A drawn shape's outline as Direct Selection sees it: `nshape:<layer>:<element>:<f|s>:<style>:<path>` on the open level, or
+ * `nsub:<part>:<layer>:<element>:<f|s>:<style>:<path>` inside a part (Illustrator's Direct Selection reaches through groups; `part`
+ * indexes the open level's DeepPart list: which symbol, at which of its frames, placed by which matrix).
+ */
+type ShapeRef = { ctx: number; layer: number; el: number; kind: "f" | "s"; style: number; path: number };
 const shapeRefOf = (id: string): ShapeRef | null => {
-  const [tag, layer, el, kind, style, path] = id.split(":");
-  return tag === "nshape" ? { layer: Number(layer), el: Number(el), kind: kind === "s" ? "s" : "f", style: Number(style), path: Number(path) } : null;
+  const bits = id.split(":");
+  const tag = bits[0];
+  const rest = tag === "nsub" ? bits.slice(2) : bits.slice(1);
+  if (tag !== "nshape" && tag !== "nsub") return null;
+  const [layer, el, kind, style, path] = rest;
+  return { ctx: tag === "nsub" ? Number(bits[1]) : -1, layer: Number(layer), el: Number(el), kind: kind === "s" ? "s" : "f", style: Number(style), path: Number(path) };
 };
+/** A part reached by Direct Selection: its symbol, the frame of it on screen, and its symbol space -> the open level's space. */
+type DeepPart = { item: string; frame: number; m: Matrix };
+/** A drawn shape Direct Selection can reach, top first: its part (-1 = the open level), layer, element, and element space -> level space. */
+type DeepShape = { ctx: number; layer: number; el: number; m: Matrix; shape: ShapeElement };
 const NEAR_PT = 1e-3;
 
 export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary, enginePaint = null }: {
@@ -300,6 +315,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   useEffect(() => { if (pointTool !== undefined) setPointMode(pointTool); }, [pointTool]);
   // A scene drawing tool (Open Select among them) does the point editing now: the older point tool stays off.
   useEffect(() => { if (drawTool) setPointMode(false); }, [drawTool]);
+  /** The Pen's anchor tools (+, −, Shift+C) inside a pose: they work on the drawn shapes with the pose's own point operations. */
+  const anchorTool = drawTool && (drawTool.mode === "add" || drawTool.mode === "delete" || drawTool.mode === "convert") ? drawTool.mode : null;
+  const showsPoints = pointMode || Boolean(anchorTool);
   const [playing, setPlaying] = useState(false);
   const [playSeen, setPlaySeen] = useState(playToggle);
   if (playSeen !== playToggle) { setPlaySeen(playToggle); setPlaying((p) => !p); }
@@ -383,23 +401,38 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
    * The layers with these outlines changed (level-space CB paths, null = gone). A point that moves takes every copy of it with it, and a
    * curve that bends bends wherever the shape has it again (the fill outline, its stroke, the next fill sharing the edge), as in Animate.
    */
-  const buildChanged = (changes: Record<string, DrawPath[] | null>): Map<number, Layer> => {
-    const out = new Map<number, Layer>();
-    if (!base) return out;
+  const buildChanged = (changes: Record<string, DrawPath[] | null>): Map<string, Map<number, Layer>> => {
+    const result = new Map<string, Map<number, Layer>>();
+    if (!base) return result;
     const byElement = new Map<string, Array<[ShapeRef, DrawPath[] | null]>>();
+    /** A symbol used twice is edited through the first of its places only (its other places follow, being the same symbol). */
+    const ownerOf = new Map<string, number>();
     for (const [id, paths] of Object.entries(changes)) {
       const ref = shapeRefOf(id);
       if (!ref) continue;
-      const key = `${ref.layer}:${ref.el}`;
+      const part = ref.ctx >= 0 ? deep.parts[ref.ctx] : null;
+      if (ref.ctx >= 0 && !part) continue;
+      const name = part ? part.item : symbol;
+      if (!ownerOf.has(name)) ownerOf.set(name, ref.ctx);
+      if (ownerOf.get(name) !== ref.ctx) continue;
+      const key = `${ref.ctx}:${ref.layer}:${ref.el}`;
       byElement.set(key, [...(byElement.get(key) || []), [ref, paths]]);
     }
     for (const list of byElement.values()) {
-      const { layer, el } = list[0][0];
-      const now = out.get(layer) ?? base.layers[layer];
-      const element = now && resolveElements(now, frame)[el];
+      const { ctx, layer, el } = list[0][0];
+      const part = ctx >= 0 ? deep.parts[ctx] : null;
+      const name = part ? part.item : symbol;
+      const timeline = part ? working.get(part.item) ?? doc.symbols.get(part.item)?.timeline : base;
+      if (!timeline) continue;
+      const at = part ? part.frame : frame;
+      if (!result.has(name)) result.set(name, new Map());
+      const out = result.get(name)!;
+      const now = out.get(layer) ?? timeline.layers[layer];
+      const element = now && resolveElements(now, at)[el];
       if (!element || element.k !== "shape") continue;
-      const back = invertMatrix(element.m);
-      const all = { f: element.fills.map((f) => f.paths.map((c) => drawPathOf(c, element.m))), s: element.strokes.map((st) => st.paths.map((c) => drawPathOf(c, element.m))) };
+      const em = part ? mulM(part.m, element.m) : element.m;
+      const back = invertMatrix(em);
+      const all = { f: element.fills.map((f) => f.paths.map((c) => drawPathOf(c, em))), s: element.strokes.map((st) => st.paths.map((c) => drawPathOf(c, em))) };
       const edited = new Set(list.map(([ref]) => `${ref.kind}:${ref.style}:${ref.path}`));
       const touched = new Set<string>();
       /** Other outlines that lost points (a point deleted is deleted from every copy of it): what is left of each. */
@@ -465,32 +498,93 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         strokes: element.strokes.map((st, si) => ({ ...st, paths: st.paths.flatMap((c, pi) => rebuild("s", si, pi, c)) })),
       };
       const empty = next.fills.every((f) => !f.paths.length) && next.strokes.every((st) => !st.paths.length);
-      out.set(layer, empty ? setKeyElements(now, frame, (els) => els.filter((_, i) => i !== el)) : setElement(now, frame, el, () => next));
+      out.set(layer, empty ? setKeyElements(now, at, (els) => els.filter((_, i) => i !== el)) : setElement(now, at, el, () => next));
     }
-    return out;
+    return result;
   };
+  /**
+   * The drawn shapes Direct Selection reaches from the open level: its own, and (Illustrator: Direct Selection goes through groups) those
+   * inside every part on it, however deep, at the frame each part shows and placed where it is drawn. Hidden and locked layers are left
+   * out at every depth, and so are guide and mask layers inside parts and parts locked in the Library. One CB path per fill outline and
+   * stroke line, in level units; `shapes` lists them top first for a click inside a fill.
+   */
+  const deep = useMemo((): { drawings: EditorObject[]; parts: DeepPart[]; shapes: DeepShape[] } => {
+    const drawings: EditorObject[] = [], parts: DeepPart[] = [], shapes: DeepShape[] = [];
+    if (drawTool?.mode !== "direct" || !base) return { drawings, parts, shapes };
+    const locked = new Set(libraryStateOf(working).locked || []);
+    const walk = (timeline: Timeline, at: number, m: Matrix | null, ctx: number, depth: number) => {
+      timeline.layers.forEach((layer, li) => {
+        if (layer.type === "folder" || layer.off || layer.locked) return;
+        if (ctx >= 0 && (layer.type === "guide" || layer.type === "mask")) return;
+        const els = resolveElements(layer, at);
+        const offset = layerStateAt(layer, at)?.offset ?? 0;
+        for (let ei = els.length - 1; ei >= 0; ei -= 1) {
+          const el = els[ei];
+          const full = m ? mulM(m, el.m) : el.m;
+          if (el.k === "shape") {
+            shapes.push({ ctx, layer: li, el: ei, m: full, shape: el });
+            const prefix = ctx >= 0 ? `nsub:${ctx}:${li}:${ei}` : `nshape:${li}:${ei}`;
+            const add = (kind: "f" | "s", si: number, pi: number, cmds: (typeof el.fills)[number]["paths"][number]) => {
+              const path = drawPathOf(cmds, full);
+              if (path.anchors.length < 2) return;
+              drawings.push({ id: `${prefix}:${kind}:${si}:${pi}`, type: "drawing", name: "Shape", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths: [path] });
+            };
+            el.fills.forEach((f, si) => f.paths.forEach((c, pi) => add("f", si, pi, c)));
+            el.strokes.forEach((st, si) => st.paths.forEach((c, pi) => add("s", si, pi, c)));
+          } else if (el.k === "instance" && depth < 16 && !locked.has(el.item)) {
+            const inner = working.get(el.item) ?? doc.symbols.get(el.item)?.timeline;
+            if (!inner) continue;
+            const innerAt = innerFrame(el, offset, inner.length);
+            const part = parts.push({ item: el.item, frame: innerAt, m: full }) - 1;
+            walk(inner, innerAt, full, part, depth + 1);
+          }
+        }
+      });
+    };
+    walk(base, frame, null, -1, 0);
+    return { drawings, parts, shapes };
+  }, [drawTool?.mode, base, frame, working, doc]);
+  const nativeDrawings = deep.drawings;
   const drawPreview = useMemo(() => (directLive && base ? buildChanged(directLive) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [directLive, base, frame]);
-  /** The open level's drawn shapes as Direct Selection sees them: one CB path per fill outline and stroke line, in level units. */
-  const nativeDrawings = useMemo((): EditorObject[] => {
-    if (drawTool?.mode !== "direct" || !base) return [];
-    const list: EditorObject[] = [];
-    base.layers.forEach((layer, li) => {
-      if (layer.type === "folder" || layer.off || layer.locked) return;
-      resolveElements(layer, frame).forEach((el, ei) => {
-        if (el.k !== "shape") return;
-        const add = (kind: "f" | "s", si: number, pi: number, cmds: (typeof el.fills)[number]["paths"][number]) => {
-          const path = drawPathOf(cmds, el.m);
-          if (path.anchors.length < 2) return;
-          list.push({ id: `nshape:${li}:${ei}:${kind}:${si}:${pi}`, type: "drawing", name: "Shape", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths: [path] });
-        };
-        el.fills.forEach((f, si) => f.paths.forEach((c, pi) => add("f", si, pi, c)));
-        el.strokes.forEach((st, si) => st.paths.forEach((c, pi) => add("s", si, pi, c)));
-      });
-    });
+    [directLive, base, frame, deep]);
+  /** Parts being edited by a Direct Selection drag: their timelines with the drag laid over them (painted in place of the saved ones). */
+  const deepPreview = useMemo((): Array<[string, Timeline]> => {
+    if (!drawPreview) return [];
+    const list: Array<[string, Timeline]> = [];
+    for (const [name, layers] of drawPreview) {
+      if (name === symbol) continue;
+      const timeline = working.get(name) ?? doc.symbols.get(name)?.timeline;
+      if (timeline) list.push([name, { ...timeline, layers: timeline.layers.map((l, i) => layers.get(i) ?? l) }]);
+    }
     return list;
-  }, [drawTool?.mode, base, frame]);
+  }, [drawPreview, symbol, working, doc]);
+  /**
+   * Alt with the Pencil or the Brush (Illustrator's Smooth tool) smooths the drawn shape picked on the open level: handed to the drawing
+   * layer as one drawing whose paths are the shape's fill outlines and stroke lines, each written back to its own outline (`refs`).
+   */
+  const smoothTarget = useMemo((): { item: EditorObject; refs: string[] } | null => {
+    if (drawTool?.mode !== "pencil" || !base || elIndex == null) return null;
+    const layer = base.layers[layerIndex];
+    if (!layer || layer.type === "folder" || layer.locked || layer.off) return null;
+    const el = resolveElements(layer, frame)[elIndex];
+    if (!el || el.k !== "shape") return null;
+    const refs: string[] = [], paths: DrawPath[] = [];
+    const add = (kind: "f" | "s", si: number, pi: number, cmds: (typeof el.fills)[number]["paths"][number]) => {
+      const path = drawPathOf(cmds, el.m);
+      if (path.anchors.length < 2) return;
+      refs.push(`nshape:${layerIndex}:${elIndex}:${kind}:${si}:${pi}`);
+      paths.push(path);
+    };
+    el.fills.forEach((f, si) => f.paths.forEach((c, pi) => add("f", si, pi, c)));
+    el.strokes.forEach((st, si) => st.paths.forEach((c, pi) => add("s", si, pi, c)));
+    if (!paths.length) return null;
+    return { item: { id: `nsmooth:${layerIndex}:${elIndex}`, type: "drawing", name: "Shape", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths }, refs };
+  }, [drawTool?.mode, base, frame, layerIndex, elIndex]);
+  const smoothSplit = (id: string, paths: DrawPath[] | null): Record<string, DrawPath[]> | null => {
+    if (!smoothTarget || id !== smoothTarget.item.id || !paths || paths.length !== smoothTarget.refs.length) return null;
+    return Object.fromEntries(smoothTarget.refs.map((ref, i) => [ref, [paths[i]]]));
+  };
   /** Several outline edits from one action are one undo step. */
   const pendingEdits = useRef<Record<string, DrawPath[] | null> | null>(null);
   const flushRef = useRef<() => void>(() => {});
@@ -500,9 +594,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!changes || !base) return;
     const changed = buildChanged(changes);
     if (!changed.size) return;
-    const layers = base.layers.map((l, i) => changed.get(i) ?? l);
+    // The open level and every part edited through it: one undo step.
     const map = new Map(working);
-    map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+    for (const [name, edited] of changed) {
+      const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline;
+      if (!timeline || !edited.size) continue;
+      const layers = timeline.layers.map((l, i) => edited.get(i) ?? l);
+      map.set(name, { ...timeline, layers, length: lengthOf(layers) });
+    }
     setHist((h) => commit(h, map));
     setDirectLive(null);
   };
@@ -517,17 +616,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!probeCtx.current) probeCtx.current = new OffscreenCanvas(4, 4).getContext("2d");
     const ctx = probeCtx.current;
     if (!ctx) return null;
-    for (let li = 0; li < base.layers.length; li += 1) {
-      const layer = base.layers[li];
-      if (layer.type === "folder" || layer.off || layer.locked) continue;
-      const els = resolveElements(layer, frame);
-      for (let ei = els.length - 1; ei >= 0; ei -= 1) {
-        const el = els[ei];
-        if (el.k !== "shape") continue;
-        const inFill = el.fills.some((f) => { const p = new Path2D(f.paths.map((c) => pathD(drawPathOf(c, el.m))).join(" ")); return ctx.isPointInPath(p, world.x, world.y, "evenodd"); });
-        if (!inFill) continue;
-        return nativeDrawings.filter((d) => d.id.startsWith(`nshape:${li}:${ei}:`)).map((d) => d.id);
-      }
+    // Top first, through the parts (deep.shapes).
+    for (const { ctx: part, layer, el: ei, m, shape } of deep.shapes) {
+      const inFill = shape.fills.some((f) => { const p = new Path2D(f.paths.map((c) => pathD(drawPathOf(c, m))).join(" ")); return ctx.isPointInPath(p, world.x, world.y, "evenodd"); });
+      if (!inFill) continue;
+      const prefix = part >= 0 ? `nsub:${part}:${layer}:${ei}:` : `nshape:${layer}:${ei}:`;
+      return nativeDrawings.filter((d) => d.id.startsWith(prefix)).map((d) => d.id);
     }
     return null;
   };
@@ -553,8 +647,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // The timeline on screen: the working copy with a drag in progress laid over it.
   const shown: Timeline | undefined = useMemo(() => {
     if (!base) return undefined;
-    if (drawPreview) return { ...base, layers: base.layers.map((l, i) => drawPreview.get(i) ?? l) };
-    if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) return { ...base, layers: base.layers.map((l, i) => drag.preview!.get(i) ?? l) };
+    const ownPreview = drawPreview?.get(symbol);
+    if (ownPreview) return { ...base, layers: base.layers.map((l, i) => ownPreview.get(i) ?? l) };
+    if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "pull" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) return { ...base, layers: base.layers.map((l, i) => drag.preview!.get(i) ?? l) };
     if (panelPreview) return { ...base, layers: base.layers.map((l, i) => panelPreview.get(i) ?? l) };
     if (easePreview) return { ...base, layers: base.layers.map((l, i) => (i === easePreview.layer ? setEase(l, easePreview.at, easeOfNumber(easePreview.value)) : l)) };
     if (valuePreview) return { ...base, layers: base.layers.map((l, i) => (i === valuePreview.layer ? valuePreview.next : l)) };
@@ -1219,6 +1314,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!shown) return;
     renderer.overrides.clear();
     for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
+    for (const [name, timeline] of deepPreview) renderer.overrides.set(name, timeline);
     renderer.overrides.set(symbol, shown);
     // Inside a part (Animate's Edit in Place): the rest of the pose stays in view, dimmed, as it stood when the part was stepped into, and the
     // part keeps its place in it: what lies below it is drawn dimmed, then the part in full, then what lies above it dimmed again. Each side is
@@ -1308,12 +1404,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     else { paintPose(ctx, v, el.width, el.height); if (enginePaints) enginePaintRef.current?.redraw(); }
     renderer.overrides.clear();
     for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
+    for (const [name, timeline] of deepPreview) renderer.overrides.set(name, timeline);
     renderer.overrides.set(symbol, shown);
-    // No per-part registration crosshairs: the single-part pink transformation point (handle-pivot) is the only marker.
+    // No per-part registration crosshairs: the single-part transformation point ring (handle-pivot) is the only marker.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     // Point editing: the main selected part, when it is a drawn shape, shows its anchors (squares) and curve control points (dots).
     let pointsShown = false;
-    if (pointMode && elIndex != null) {
+    if (showsPoints && elIndex != null) {
       const shape = shown.layers[layerIndex] && resolveElements(shown.layers[layerIndex], frame)[elIndex];
       if (shape?.k === "shape") {
         const toScreen = (p: Pt): Pt => onCanvas(v, applyM(shape.m, p));
@@ -1344,13 +1441,32 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       }
     }
     if (!pointsShown) { delete el.dataset.points; delete el.dataset.pointCount; delete el.dataset.pointSel; }
+    // With the Pencil, Brush, Pen, Circle or Rectangle: the picked drawn shape (the one just drawn) shows its path in blue and its
+    // points as solid squares, no box (Illustrator; as on the scene). Direct Selection has its own layer.
+    delete el.dataset.traced;
+    if (!pointsShown && drawTool && drawTool.mode !== "direct" && elIndex != null) {
+      const shape = shown.layers[layerIndex] && resolveElements(shown.layers[layerIndex], frame)[elIndex];
+      if (shape?.k === "shape") {
+        const toScreen = (p: Pt): Pt => onCanvas(v, applyM(shape.m, p));
+        const { anchors } = shapePoints(shape);
+        ctx.lineWidth = density; ctx.strokeStyle = AI_BLUE; ctx.fillStyle = AI_BLUE;
+        ctx.beginPath();
+        for (const path of shapeOutlines(shape)) for (const cmd of path) {
+          if (cmd[0] === "Q") { const [qx, qy] = toScreen([cmd[1], cmd[2]]), [x, y] = toScreen([cmd[3], cmd[4]]); ctx.quadraticCurveTo(qx, qy, x, y); }
+          else { const [x, y] = toScreen([cmd[1], cmd[2]]); if (cmd[0] === "M") ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+        }
+        ctx.stroke();
+        for (const a of anchors) { const [x, y] = toScreen(a); ctx.fillRect(x - 2.5 * density, y - 2.5 * density, 5 * density, 5 * density); }
+        el.dataset.traced = String(anchors.length);
+      }
+    }
     if (drag?.kind === "box") {
       // The scene's selection marquee (.cb-selection-marquee).
       ctx.strokeStyle = "#2b9bff"; ctx.fillStyle = "rgba(43,155,255,0.08)"; ctx.lineWidth = density;
       const x = Math.min(drag.from[0], drag.to[0]), y = Math.min(drag.from[1], drag.to[1]), w = Math.abs(drag.to[0] - drag.from[0]), h = Math.abs(drag.to[1] - drag.from[1]);
       ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
     }
-  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion]);
+  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion, drawTool?.mode, deepPreview]);
   // The selected points belong to one shape at one frame.
   useEffect(() => { setSelPts([]); }, [symbol, frame, layerIndex, elIndex, pointMode]);
   // After Undo / Redo (or any change to the shape), only the selected points the shape still has stay selected.
@@ -1476,7 +1592,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   /** The drawn shape being point-edited (the main selected part, when point editing is on and it is a drawn shape on an unlocked layer), in `timeline`. */
   function pointShape(timeline: Timeline | undefined) {
-    if (!pointMode || elIndex == null || !timeline || !canvas.current || timeline.layers[layerIndex]?.locked) return null;
+    if (!showsPoints || elIndex == null || !timeline || !canvas.current || timeline.layers[layerIndex]?.locked) return null;
     const shape = timeline.layers[layerIndex] && resolveElements(timeline.layers[layerIndex], frame)[elIndex];
     if (!shape || shape.k !== "shape") return null;
     const v = viewOf(canvas.current.width, canvas.current.height), s = v.s;
@@ -1513,7 +1629,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   /** The anchor or control point of the selected drawn shape under the pointer (canvas pixels), when point editing is on. */
   function pointAt(cx: number, cy: number): { ref: PointRef; layer: number; el: number } | null {
-    if (!pointMode || elIndex == null || !shown || !canvas.current || shown.layers[layerIndex]?.locked) return null;
+    if (!showsPoints || elIndex == null || !shown || !canvas.current || shown.layers[layerIndex]?.locked) return null;
     const shape = shown.layers[layerIndex] && resolveElements(shown.layers[layerIndex], frame)[elIndex];
     if (!shape || shape.k !== "shape") return null;
     const v = viewOf(canvas.current.width, canvas.current.height);
@@ -1537,6 +1653,41 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (hit && !selected().some((o) => same(o, hit))) { setLayerIndex(hit.layer); setElIndex(hit.el); setOthers([]); }
     setPartMenu({ x: e.clientX, y: e.clientY, hasPart: Boolean(hit) });
   };
+  /** A press with Add, Delete or Convert Anchor: on the picked shape, or at once on another one painted there (Illustrator). */
+  const pressAnchorTool = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!base || !canvas.current) return;
+    const [cx, cy] = toCanvas(e);
+    const picked = elIndex != null ? { layer: layerIndex, el: elIndex } : null;
+    const other = pick(cx, cy);
+    for (const sel of [picked, other]) {
+      if (!sel || base.layers[sel.layer]?.locked) continue;
+      const shape = base.layers[sel.layer] && resolveElements(base.layers[sel.layer], frame)[sel.el];
+      if (!shape || shape.k !== "shape") continue;
+      const v = viewOf(canvas.current.width, canvas.current.height), back = invert(shape.m);
+      const screen = (p: Pt): Pt => onCanvas(v, applyM(shape.m, p));
+      const local: Pt = applyM(back, toLevel(v, cx, cy));
+      const scale = v.s * Math.sqrt(Math.abs(shape.m[0] * shape.m[3] - shape.m[1] * shape.m[2])) || v.s;
+      const R = 9 * ui, { anchors, controls } = shapePoints(shape);
+      const nearest = <T,>(list: T[], at: (item: T) => Pt) => {
+        let best: T | null = null, bd = R;
+        for (const item of list) { const [x, y] = screen(at(item)), d = Math.hypot(x - cx, y - cy); if (d <= bd) { best = item; bd = d; } }
+        return best;
+      };
+      const anchor = nearest(anchors, (a) => a), edge = edgeAt(shape, local, R / scale);
+      // A curve's control dot: shown on the picked shape only.
+      const control = anchorTool === "convert" && sel === picked ? nearest(controls, (c) => c.at) : null;
+      if (!anchor && !control && !edge) continue;
+      if (sel !== picked) { setLayerIndex(sel.layer); setElIndex(sel.el); setOthers([]); }
+      const grab = () => e.currentTarget.setPointerCapture(e.pointerId);
+      if (anchorTool === "delete") { if (anchor) { editShape(sel.layer, sel.el, (s) => deleteAnchors(s, [anchor])); setSelPts([]); } }
+      else if (anchorTool === "add") { if (!anchor && edge) { const made = addAnchor(shape, edge.edge, edge.t); editShape(sel.layer, sel.el, () => made.shape); setSelPts([made.point]); } }
+      else if (anchor) { grab(); setSelPts([anchor]); setDrag({ kind: "pull", layer: sel.layer, el: sel.el, shape, at: anchor, start: [cx, cy] }); }
+      else if (control) { grab(); setDrag({ kind: "point", layer: sel.layer, el: sel.el, ref: control }); }
+      else if (edge) { grab(); setDrag({ kind: "bend", layer: sel.layer, el: sel.el, shape, edge: edge.edge, t: edge.t }); }
+      return;
+    }
+    if (other) { setLayerIndex(other.layer); setElIndex(other.el); setOthers([]); }
+  };
   const onStageDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 2) return; // the right button opens the part menu (onStageContext)
     // In place: Space-drag or the middle button moves the scene's canvas; the Zoom tool's click zooms it in there (⌥: out).
@@ -1555,6 +1706,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return;
     }
     focusRef.current = "stage";
+    if (anchorTool) { pressAnchorTool(e); return; }
     if (drawTool && toolInput.current) { toolInput.current.press(e); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
     const [cx, cy] = toCanvas(e);
@@ -1642,10 +1794,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setDrag({ ...drag, to, preview: new Map([[drag.layer, moved]]) });
       return;
     }
+    if (drag.kind === "pull") {
+      if (!drag.preview && Math.hypot(cx - drag.start[0], cy - drag.start[1]) < 3 * ui) return;
+      const to: Pt = applyM(invert(drag.shape.m), toLevel(viewOf(canvas.current.width, canvas.current.height), cx, cy));
+      const pulled = pullAnchor(drag.shape, drag.at, to);
+      setDrag({ ...drag, preview: new Map([[drag.layer, setElement(base!.layers[drag.layer], frame, drag.el, (el) => (el.k === "shape" ? pulled : el))]]) });
+      return;
+    }
     if (drag.kind === "bend") {
-      const ps = pointShape(base);
-      if (!ps) return;
-      const bent = bendEdge(drag.shape, drag.edge, drag.t, ps.local(cx, cy));
+      const v = viewOf(canvas.current.width, canvas.current.height);
+      const bent = bendEdge(drag.shape, drag.edge, drag.t, applyM(invert(drag.shape.m), toLevel(v, cx, cy)));
       setDrag({ ...drag, preview: new Map([[drag.layer, setElement(base!.layers[drag.layer], frame, drag.el, (el) => (el.k === "shape" ? bent : el))]]) });
       return;
     }
@@ -1699,7 +1857,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setDrag(null);
       return;
     }
-    if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) {
+    // Convert Anchor: a click (no drag) on a curve point makes it a corner; on a corner it changes nothing.
+    if (drag?.kind === "pull" && !drag.preview && curvedAt(drag.shape, drag.at)) editShape(drag.layer, drag.el, (shape) => convertAnchor(shape, drag.at));
+    if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "pull" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) {
       const preview = drag.preview;
       const layers = base!.layers.map((l, i) => preview.get(i) ?? l);
       const map = new Map(working);
@@ -1973,11 +2133,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const edge = embedded ? 0 : 1;
   const stageEl = (
         <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }}>
-        <canvas data-testid="stage" data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : drawTool && toolCursor ? toolCursor : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
+        <canvas data-testid="stage" data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
           onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext}
           onPointerLeave={() => toolInput.current?.leave()} />
         {zoomBox && typeof document !== "undefined" && createPortal(<div className="cb-selection-marquee" data-testid="zoom-box" style={{ position: "fixed", ...zoomBox }} aria-hidden="true" />, document.body)}
-        {drawTool && canvas.current && base && (() => {
+        {drawTool && !anchorTool && canvas.current && base && (() => {
           // The scene's drawing tools over the open level: their layer is drawn in level units, placed as the canvas draws the level.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width, m = v.m;
           const toWorld = (cx: number, cy: number) => { const p = levelPoint(cx, cy) || [0, 0]; return { x: p[0], y: p[1] }; };
@@ -1989,9 +2149,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                       onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape} inputRef={toolInput} onCursor={setToolCursor}
                       onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
                   : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
-                      strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth}
-                      onSelect={() => undefined} onMode={drawTool.onMode} onCreate={(anchors, closed) => addDrawn(drawTool.build({ anchors, closed }))} onEdit={() => undefined} onLive={() => undefined}
-                      shapePaths={drawTool.shapePaths} onShape={(box) => addDrawn(drawTool.build({ box }))} onShapeClick={() => undefined} fillColor={drawTool.penStyle.fillColor} brush={drawTool.penStyle.brush} inputRef={toolInput} onCursor={setToolCursor} />}
+                      strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth} pencil={drawTool.penStyle.pencil}
+                      onSelect={() => undefined} onMode={drawTool.onMode} onCreate={(anchors, closed) => addDrawn(drawTool.build({ anchors, closed }))}
+                      smoothTarget={smoothTarget?.item ?? null}
+                      onEdit={(id, paths) => { const split = smoothSplit(id, paths); if (split) Object.entries(split).forEach(([ref, list]) => queueEdit(ref, list)); }}
+                      onLive={(next) => setDirectLive(next ? smoothSplit(next.id, next.paths) : null)}
+                      shapePaths={drawTool.shapePaths} shapeDrag={drawTool.shapeDrag} onShape={(box) => addDrawn(drawTool.build({ box }))} onShapeClick={() => undefined} fillColor={drawTool.penStyle.fillColor} brush={drawTool.penStyle.brush} inputRef={toolInput} onCursor={setToolCursor} />}
               </div>
             </div>
           );
@@ -2008,14 +2171,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           const pivotNow = drag?.kind === "pivot" && drag.preview ? (() => { const e2 = resolveElements(drag.preview!.get(drag.layer)!, frame)[drag.el]; return e2?.k === "instance" ? toCss(applyM(e2.m, e2.pivot)) : null; })() : null;
           const pivot = pivotNow ?? toCss(G ? applyM(G, handleModel.pivot) : handleModel.pivot);
           // The scene's Illustrator box (lib/boxLook): a thin blue line, small white squares, the curved-arrow rotate zone round each corner,
-          // skew strips along the edges, every cursor turned with the box as it lies on screen; one part keeps the pink transformation point.
-          const square: React.CSSProperties = { position: "absolute", width: BOX_SQUARE, height: BOX_SQUARE, marginLeft: -BOX_SQUARE / 2, marginTop: -BOX_SQUARE / 2, background: "#fff", border: `1px solid ${BOX_BLUE}`, boxSizing: "border-box", touchAction: "none" };
+          // skew strips along the edges, every cursor turned with the box as it lies on screen; one part shows Animate's hollow transformation point.
+          // One real screen pixel for the line and the squares' edge; squares and line land on whole screen pixels so they stay sharp.
+          const hair = hairline(density), snapLine = (n: number) => (Math.round(n * density - 0.5) + 0.5) / density;
+          const snapSquare = (n: number) => Math.round((n - BOX_SQUARE / 2) * density) / density;
+          const square: React.CSSProperties = { position: "absolute", width: BOX_SQUARE, height: BOX_SQUARE, background: "#fff", border: `${hair}px solid ${BOX_BLUE}`, boxSizing: "border-box", touchAction: "none" };
           const edges: Array<[Handle, number, number]> = [["skew-n", 0, 1], ["skew-e", 1, 2], ["skew-s", 2, 3], ["skew-w", 3, 0]];
           const degreesTo = (x: number, y: number) => (Math.atan2(y - centre[1], x - centre[0]) * 180) / Math.PI;
           return (
             <div data-testid="handles" className="cb-pose-box" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
               <svg width={stageCss.w + 2} height={stageCss.h + 2} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden="true">
-                <polygon points={corners.map((p) => p.join(",")).join(" ")} fill="none" stroke={BOX_BLUE} strokeWidth={1} />
+                <polygon points={corners.map((p) => `${snapLine(p[0])},${snapLine(p[1])}`).join(" ")} fill="none" stroke={BOX_BLUE} strokeWidth={hair} />
               </svg>
               {edges.map(([name, a, b]) => {
                 const [x0, y0] = corners[a], [x1, y1] = corners[b], len = Math.hypot(x1 - x0, y1 - y0), along = Math.atan2(y1 - y0, x1 - x0);
@@ -2030,11 +2196,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               {(Object.keys(HANDLE_AT) as Handle[]).map((name) => {
                 const [x, y] = at(HANDLE_AT[name]);
                 return <i key={name} data-testid={`handle-${name}`} title="Scale (Shift on a corner: keep the shape; Alt: from the transformation point)" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
-                  style={{ ...square, left: x, top: y, pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
+                  style={{ ...square, left: snapSquare(x), top: snapSquare(y), pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
               })}
               {!handleModel.single && <i data-testid="handle-centre" aria-hidden="true" style={{ position: "absolute", left: centre[0], top: centre[1], width: BOX_CENTRE_DOT, height: BOX_CENTRE_DOT, marginLeft: -BOX_CENTRE_DOT / 2, marginTop: -BOX_CENTRE_DOT / 2, borderRadius: "50%", background: BOX_BLUE, pointerEvents: "none" }} />}
               {handleModel.single && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
-                style={{ position: "absolute", left: pivot[0], top: pivot[1], width: 14, height: 14, marginLeft: -7, marginTop: -7, borderRadius: 7, border: "2px solid #e5007d", background: "rgba(255,255,255,.6)", boxSizing: "border-box", pointerEvents: "auto", touchAction: "none", cursor: "move" }} />}
+                style={{ position: "absolute", left: pivot[0], top: pivot[1], width: PIVOT_GRAB, height: PIVOT_GRAB, marginLeft: -PIVOT_GRAB / 2, marginTop: -PIVOT_GRAB / 2, display: "grid", placeItems: "center", pointerEvents: "auto", touchAction: "none", cursor: "move" }}>
+                {/* Adobe Animate's transformation point: a small hollow ring; the wider invisible square round it takes the drag. */}
+                <i style={{ display: "block", ...pivotRingStyle(density), pointerEvents: "none" }} />
+              </i>}
             </div>
           );
         })()}
@@ -2075,7 +2244,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               {part.k === "instance" && <><br /><PropField id="alpha" label="Opacity" unit="%" value={(part.alpha ?? 1) * 100} decimals={0} min={0} max={100} onChange={(v) => setPartValue({ alpha: Math.round(v * 10) / 1000 })} /></>}
             </div>
           )}
-          {embedded ? <details style={{ marginTop: 8, color: "#555" }}><summary style={{ cursor: "pointer" }}>How to…</summary>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the pink transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</details> : <div style={{ marginTop: 6, color: "#666" }}>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the pink transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</div>}
+          {embedded ? <details style={{ marginTop: 8, color: "#555" }}><summary style={{ cursor: "pointer" }}>How to…</summary>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the round transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</details> : <div style={{ marginTop: 6, color: "#666" }}>Click a part on the stage, drag to move (or drag a number in its Properties left / right, or click it and type); its box scales from the squares (Shift on a corner keeps the shape, Alt scales from the transformation point), rotates just outside a corner (Shift: 15° steps), skews along an edge; drag the round transformation point to move it (double-click: back to the middle); arrow keys nudge 1 (Shift 10); A (or Edit points, or Direct select on the tool rail) shows the anchor points of a drawn shape (double-click a symbol to step into it first): drag one, or a curve handle, to reshape it; ⇧-click or drag a box to select several (they move together, arrow keys nudge them, Delete removes them); double-click an edge to add a point; ⌥-click a point to switch it between corner and curve; Delete removes its layer, the dot beside a layer hides it, the padlock locks it, double-click a layer's name to rename it; ⇧-click adds or removes a part, drag a box on empty stage to select every part it touches (they move together); double-click a symbol to step into it (double-click empty stage steps out). drag a keyframe in the timeline to move it, ⌥-drag to drop a copy (onto any layer); Copy / Cut / Paste frames (⌥⌘C / ⌥⌘X / ⌥⌘V, ⌘⇧V back in place) work on the selected frames; click inside a tween to change its Ease (drag the number, or double-click to type). ⇧-click extends the frame selection. , and . step frames.</div>}
         </div>
         );
   const libMenuEl = () => (

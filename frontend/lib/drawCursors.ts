@@ -3,7 +3,7 @@ export const AI_BLUE = "#4f80ff";
 
 // ---- Illustrator's tool cursors, drawn from its screenshots: the pen nib (tip = the hot spot) with a sign beside it,
 // the pencil, and the black arrow shown over a point or handle that a drag moves.
-export type CursorKind = "direct" | "direct-point" | "direct-path" | "pen" | "pen-new" | "pen-close" | "pen-add" | "pen-delete" | "pen-convert" | "pen-continue" | "pencil-new" | "pencil" | "arrow" | "crosshair";
+export type CursorKind = "direct" | "direct-point" | "direct-path" | "pen" | "pen-new" | "pen-close" | "pen-add" | "pen-delete" | "pen-convert" | "pen-continue" | "pencil-new" | "pencil" | "smooth" | "arrow" | "crosshair";
 const halo = `stroke="#fff" stroke-width="1.2" paint-order="stroke" stroke-linejoin="round"`;
 const SIGNS: Record<string, string> = {
   new: `<g stroke="#fff" stroke-width="3.2" stroke-linecap="round"><path d="M0 -3.3V3.3M-2.9 -1.65L2.9 1.65M-2.9 1.65L2.9 -1.65"/></g><g stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M0 -3.3V3.3M-2.9 -1.65L2.9 1.65M-2.9 1.65L2.9 -1.65"/></g>`,
@@ -35,6 +35,8 @@ export const CURSORS: Record<CursorKind, string> = {
   "pen-continue": svgCursor(withSign(NIB, "continue"), 2, 2),
   "pencil-new": svgCursor(withSign(PENCIL, "new", "21 20"), 2, 22),
   pencil: svgCursor(PENCIL, 2, 22),
+  // Illustrator's Smooth tool (Alt with the Pencil or the Brush): the pencil with a small wave beside it.
+  smooth: svgCursor(PENCIL + `<g transform="translate(19 18)"><path d="M-4.5 0.5C-3 -2.5 -1.5 -2.5 0 0.5S3 3.5 4.5 0.5" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M-4.5 0.5C-3 -2.5 -1.5 -2.5 0 0.5S3 3.5 4.5 0.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></g>`, 2, 22),
   arrow: svgCursor(ARROW, 1, 1),
   crosshair: "crosshair",
 };

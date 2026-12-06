@@ -55,6 +55,17 @@ const googleFamily = (font: (typeof BUILTIN)[number]) => {
 };
 export const GOOGLE_FONTS_HREF = `https://fonts.googleapis.com/css2?${BUILTIN.filter((font) => font.google).map(googleFamily).join("&")}&display=swap`;
 
+/** One style of a built-in Google font: its css2 address (its @font-face rules list the font files, one per alphabet), or null. */
+export const googleFaceCssUrl = (name: string, weight: number, italic: boolean) => {
+  const font = BUILTIN.find((item) => item.name === name && item.google);
+  if (!font) return null;
+  const face = closestFace(font.faces, weight, italic);
+  const family = font.name.replace(/ /g, "+");
+  return font.faces.some((item) => item.italic)
+    ? `https://fonts.googleapis.com/css2?family=${family}:ital,wght@${face.italic ? 1 : 0},${face.weight}`
+    : `https://fonts.googleapis.com/css2?family=${family}:wght@${face.weight}`;
+};
+
 const WEIGHT_NAMES: Record<number, string> = { 100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black" };
 
 /** "Light Italic", "Regular", "Italic", "Bold"… (Illustrator's style names). */

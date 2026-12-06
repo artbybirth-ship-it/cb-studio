@@ -5,6 +5,7 @@ import { ADJUST_CHANNELS, type AdjustMode, type AdjustSettings } from "@/lib/adj
 import { scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
+import DontShowAgain from "./DontShowAgain";
 
 /**
  * Adjust colour balance (Colour palette, ⌘J; mockup): Colour Mode (RGB / HSB / Greyscale) with
@@ -122,6 +123,7 @@ export default function AdjustColourDialog({ hasShadow, targetLabel, onPreview, 
             <button type="button" className="cb-fs-cancel" onClick={onCancel}>Cancel</button>
             <button type="button" className="cb-fs-create" disabled={!somethingChanges} onClick={() => createRef.current()}>Create</button>
           </div>
+          <DontShowAgain id="adjust" />
         </div>
       </div>
     </div>

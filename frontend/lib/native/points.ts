@@ -227,5 +227,33 @@ export function convertAnchor(el: ShapeElement, p: Pt): ShapeElement {
 }
 
 
+/** Is any edge meeting at the anchor p curved (a curve point, as far as Convert Anchor goes)? */
+export function curvedAt(el: ShapeElement, p: Pt): boolean {
+  for (const path of every(el)) for (const run of runsOf(path)) if (run.segs.some((s) => s.c && (near(s.from, p) || near(s.to, p)))) return true;
+  return false;
+}
+
+/**
+ * Convert Anchor's drag from the anchor p to `to` (Illustrator): the two edges meeting there bend into a smooth curve through p,
+ * their control points opposite each other along the drag (the one after p at `to`). Every copy of an edge bends together.
+ */
+export function pullAnchor(el: ShapeElement, p: Pt, to: Pt): ShapeElement {
+  const after: Pt = [to[0], to[1]], before: Pt = [2 * p[0] - to[0], 2 * p[1] - to[1]];
+  // The neighbours of p along the first outline through it: which side each edge is on.
+  let prev: Pt | null = null, next: Pt | null = null;
+  for (const path of every(el)) for (const run of runsOf(path)) {
+    for (const s of run.segs) { if (!prev && near(s.to, p)) prev = s.from; if (!next && near(s.from, p)) next = s.to; }
+    if (prev || next) break;
+  }
+  const bend = (s: Seg): Seg => {
+    const other = near(s.from, p) ? s.to : near(s.to, p) ? s.from : null;
+    if (!other) return s;
+    if (next && near(other, next)) return { ...s, c: after };
+    if (prev && near(other, prev)) return { ...s, c: before };
+    return s;
+  };
+  return mapPaths(el, (path) => pathOf(runsOf(path).map((run) => ({ segs: run.segs.map(bend) }))));
+}
+
 /** The same anchor (points within the editing tolerance). */
 export const samePoint = near;

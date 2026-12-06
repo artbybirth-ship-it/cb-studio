@@ -55,10 +55,33 @@ function useStageScene() {
   return { sceneRef, state };
 }
 
-/** The colour at a point on the stage, read from the scene drawn at the playhead (Colour Dropper). */
-export async function sampleStageColour(clientX: number, clientY: number): Promise<string | null> {
-  const canvas = await getStageRenderer()?.(1);
-  return canvas ? sampleAt({ canvas }, clientX, clientY) : null;
+/**
+ * The colour at a point on the stage, read from the scene drawn at the playhead (Colour Dropper): never the selection box, handles,
+ * guides or other marks over the canvas. `size` 3 or 5: the average of 3 × 3 / 5 × 5 screen pixels around the point (Eyedropper
+ * Options › Raster Sample Size); the scene is then drawn at about the screen's own resolution so a pixel is a screen pixel.
+ */
+export async function sampleStageColour(clientX: number, clientY: number, size: 1 | 3 | 5 = 1): Promise<string | null> {
+  const stage = document.querySelector(".cb-stage-world")?.getBoundingClientRect();
+  const render = getStageRenderer();
+  if (!render || !stage) return null;
+  if (size === 1) { const canvas = await render(1); return canvas ? sampleAt({ canvas }, clientX, clientY) : null; }
+  const first = await render(1);
+  if (!first || !stage.width) return null;
+  // Device pixels per project pixel at this zoom (at most 4× the project size is drawn).
+  const scale = Math.max(1, Math.min(4, (stage.width / first.width) * (window.devicePixelRatio || 1)));
+  const canvas = scale > 1.01 ? await render(scale) : first;
+  const at = canvas ? sceneAt({ canvas }, clientX, clientY) : null;
+  const context = canvas?.getContext("2d", { willReadFrequently: true });
+  if (!canvas || !at || !context) return null;
+  const half = (size - 1) / 2;
+  const x0 = Math.max(0, Math.floor(at.x) - half), y0 = Math.max(0, Math.floor(at.y) - half);
+  const w = Math.min(size, canvas.width - x0), h = Math.min(size, canvas.height - y0);
+  if (w <= 0 || h <= 0) return null;
+  const data = context.getImageData(x0, y0, w, h).data;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; }
+  const count = data.length / 4;
+  return `#${[r, g, b].map((value) => Math.round(value / count).toString(16).padStart(2, "0")).join("")}`;
 }
 
 function useLoupeDrawing(loupeRef: RefObject<HTMLCanvasElement | null>, sceneRef: MutableRefObject<Scene | null>, pointer: Pointer | null, ready: boolean) {

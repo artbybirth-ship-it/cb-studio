@@ -12,14 +12,14 @@ const WEIGHTS = [0.25, 0.5, 1, 2, 3, 5, 8, 10, 20];
 type Menu = "weight" | "strokes" | "brushes" | null;
 
 /**
- * The options shown at the top while Pen or Pencil is active ("Pen option header.svg"): Smooth, Stroke Weight,
- * Strokes, Brushes. Smooth and Strokes are the Pencil Stroke panel's (the selected line smoothed once more; the stroke shape).
+ * The options shown at the top while a Draw tool is active ("Pen option header.svg"): Stroke Weight, Strokes, Brushes.
+ * Strokes is the Stroke panel's stroke shape. (Smooth was taken out on 6 Dec: Pencil Tool Options' Fidelity covers it.)
  */
-export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile, rounds, onProfile, onSmooth, brushes, brush, brushTip, onBrush }: {
-  /** Circle and Rectangle have no Smooth or Brushes (their shapes are exact, and are not brushed). */
-  tool?: "pen" | "pencil" | "brush" | "circle" | "rect";
+export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile, rounds, onProfile, brushes, brush, brushTip, onBrush }: {
+  /** Circle and Rectangle have no Brushes (their shapes are exact, and are not brushed). */
+  tool?: "pen" | "pencil" | "brush" | "shape";
   weight: number; onWeight: (value: number) => void;
-  profile: StrokeProfile; rounds: Record<StrokeProfile, number>; onProfile: (profile: StrokeProfile) => void; onSmooth: () => void;
+  profile: StrokeProfile; rounds: Record<StrokeProfile, number>; onProfile: (profile: StrokeProfile) => void;
   brushes: BrushDef[]; brush: string; brushTip: BrushTip; onBrush: (id: string) => void;
 }) {
   const currentBrush = brushes.find((item) => item.id === brush) || brushes[0];
@@ -38,12 +38,6 @@ export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile
   );
   return (
     <div className="cb-draw-options" ref={root} role="toolbar" aria-label="Pen options">
-      {tool !== "circle" && tool !== "rect" && <div className="cb-dob-group">
-        <span>Smooth</span>
-        <button type="button" className="cb-dob-box cb-dob-smooth" title="Smooth the selected line (each click smooths it more; Smooth Level is in the Pencil Stroke panel)" onClick={onSmooth}>
-          <svg viewBox="0 0 28 10" aria-hidden="true"><path d="M2 8 C 9 7.5, 14 3.5, 26 2.6 C 15 3.6, 9 7, 2 8 Z" fill="#fff" stroke="#fff" strokeWidth=".6" strokeLinejoin="round" /></svg>
-        </button>
-      </div>}
       <div className="cb-dob-group">
         <span>Stroke Weight</span>
         <input className="cb-dob-box cb-dob-weight" type="text" inputMode="decimal" aria-label="Stroke weight in points" value={`${weight}pt`}
@@ -61,18 +55,21 @@ export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile
         <div className="cb-dob-preview cb-dob-strokes" title={STROKE_PROFILES.find((item) => item.id === profile)?.label}><ProfilePreview profile={profile} round={rounds[profile]} /></div>
         {chevron("strokes", "Strokes")}
         {menu === "strokes" && (
-          <ul className="cb-dob-menu cb-dob-strokes-menu" role="menu">
+          // The Strokes card ("stroke update.svg", 1 SVG unit = 1.4646px): a tick by the stroke in use, its tile outlined, the names beside the tiles.
+          <ul className="cb-dob-stroke-card" role="menu" aria-label="Strokes">
             {STROKE_PROFILES.map((item) => (
-              <li key={item.id}>
-                <button type="button" role="menuitem" className={item.id === profile ? "active" : ""} onClick={() => { onProfile(item.id); setMenu(null); }}>
-                  <ProfilePreview profile={item.id} round={rounds[item.id]} />{item.label}
+              <li key={item.id} className={item.id === profile ? "active" : ""}>
+                <button type="button" role="menuitemradio" aria-checked={item.id === profile} onClick={() => { onProfile(item.id); setMenu(null); }}>
+                  {item.id === profile && <svg className="cb-dob-stroke-tick" viewBox="36.92 63.04 11.65 7.63" aria-hidden="true"><polyline points="48.57 63.04 40.93 70.67 36.92 66.67" fill="none" stroke="#fff" strokeWidth=".8" strokeMiterlimit="10" /></svg>}
+                  <span className="cb-dob-stroke-tile"><ProfilePreview profile={item.id} round={rounds[item.id]} /></span>
+                  <span className="cb-dob-stroke-name">{item.label}</span>
                 </button>
               </li>
             ))}
           </ul>
         )}
       </div>
-      {tool !== "circle" && tool !== "rect" && <div className="cb-dob-group">
+      {tool !== "shape" && <div className="cb-dob-group">
         <span>Brushes</span>
         <div className="cb-dob-preview cb-dob-brushes" title={currentBrush?.name}>{currentBrush ? <BrushPreview kind={currentBrush.kind} tip={brushTip} /> : <i />}</div>
         {chevron("brushes", "Brushes")}

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
+import DontShowAgain from "./DontShowAgain";
 
 /**
  * Illustrator's Transform panel: registration point, X / Y, W / H (linked or not), rotation and
@@ -178,6 +179,7 @@ export default function TransformPanel({ read, reference, onReference, linked, o
             icon={<svg viewBox="0 0 20 20"><g fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 8.5h11l-4 9h-11z" /><path d="M7.5 4.5h9M14.5 2.5l2 2-2 2" /></g></svg>} />
         </div>
         <p className="cb-tf-target">{disabled ? "Select a layer or a part to transform it." : targetLabel}</p>
+        <DontShowAgain id="transform" />
       </div>
     </div>
   );

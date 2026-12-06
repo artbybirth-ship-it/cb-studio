@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
+import DontShowAgain from "./DontShowAgain";
 
 type Props = {
   /** Called with the relative scale (percent) and rotation (degrees) to apply. */
@@ -101,6 +102,7 @@ export default function ScaleRotateDialog({ onApply, onClose, target }: Props) {
             <button type="submit" className="cb-scale-rotate-ok" disabled={!valid}>OK</button>
             <button type="button" className="cb-scale-rotate-cancel" onClick={onClose}>Cancel</button>
           </div>
+          <DontShowAgain id="scale-rotate" />
         </form>
       </div>
     </div>

@@ -6,6 +6,7 @@ import PanelClose from "@/components/PanelClose";
 import { cornerAnchor } from "@/lib/drawing";
 import { drawingShapes } from "@/lib/drawStroke";
 import { BRUSH_LIBRARY, BRUSH_TIPS, type BrushDef } from "@/lib/brushes";
+import DontShowAgain from "./DontShowAgain";
 
 /** A brush on a straight line, painted by the canvas's own code: the design's tile is 172.49 × 22 units, the stroke 165 long. */
 export function BrushPreview({ kind, tip, className, viewBox = "-3.7 -11 172.49 22", length = 165, weight = 2.6 }: { kind: BrushKind; tip: BrushTip; className?: string; viewBox?: string; length?: number; weight?: number }) {
@@ -134,6 +135,7 @@ export default function BrushStrokePanel(props: Props) {
       <button type="button" className="cb-bs-bar-button cb-bs-like" title={isLiked ? `Unlike ${current?.name || "brush"}` : `Like ${current?.name || "brush"} (liked brushes come first in the Brush Library)`} aria-pressed={isLiked} onClick={() => props.onLike(selected)} />
       <button type="button" className="cb-bs-bar-button cb-bs-new" title="Create new brush (a copy of this brush with the chosen tip, double-click its name to rename it)" onClick={props.onCreate} />
       <button type="button" className="cb-bs-bar-button cb-bs-delete" title={brushes.length > 1 ? `Delete ${current?.name || "brush"} from your brushes (the Brush Library still has the built-in ones)` : "The last brush can't be deleted"} disabled={brushes.length < 2} onClick={() => props.onDelete(selected)} />
+      <DontShowAgain id="brush" className="abs" />
     </div>
   );
 }

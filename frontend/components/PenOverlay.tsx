@@ -3,11 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { DrawAnchor, DrawPath, EditorObject } from "@/types";
 import { AI_BLUE, CURSORS, type CursorKind, type OverlayInput } from "@/lib/drawCursors";
-import { continuePath, convertAnchor, cornerAnchor, deleteAnchor, dragBox, dragOutHandle, drawingToWorld, fitCurve, hitAnchor, hitSegment, insertAnchor, isEndAnchor, pathD, reshapePath, reversePath, worldToDrawing, type Pt } from "@/lib/drawing";
+import { PENCIL_DEFAULTS, pencilRecorder, type PencilReach } from "@/lib/pencilOptions";
+import { closeFitted, continuePath, convertAnchor, cornerAnchor, deleteAnchor, dragBox, dragOutHandle, dragSegment, hasHandles, segmentEnds, drawingToWorld, fitCurve, hitAnchor, hitSegment, insertAnchor, isEndAnchor, pathD, reshapePath, reversePath, smoothAdd, smoothResult, smoothStart, worldToDrawing, type Pt, type SmoothDrag } from "@/lib/drawing";
 
-export type PenMode = "pen" | "add" | "delete" | "convert" | "pencil" | "circle" | "rect" | "direct";
-/** Circle and Rectangle: a drag draws a shape in a box. */
-const isShapeMode = (mode: PenMode | null) => mode === "circle" || mode === "rect";
+export type PenMode = "pen" | "add" | "delete" | "convert" | "pencil" | "circle" | "rect" | "polygon" | "star" | "grid" | "line" | "direct";
+/** The Shapes tools (Circle, Rectangle, Polygon, Star, Rectangle Grid, Line): a drag draws a shape in a box. */
+export const isShapeMode = (mode: PenMode | null) => mode === "circle" || mode === "rect" || mode === "polygon" || mode === "star" || mode === "grid" || mode === "line";
+/** How a Shapes-tool drag becomes its box: from the press to the pointer, with Shift and Option held or not. */
+export type ShapeDrag = (start: Pt, world: Pt, shift: boolean, alt: boolean) => ShapeBox;
 export type ShapeBox = { x0: number; y0: number; x1: number; y1: number };
 
 
@@ -25,6 +28,8 @@ type Props = {
   strokeWidth: number;
   /** Pencil smoothness 0-100 (how far the curve may stray from the freehand line). */
   smooth?: number;
+  /** Pencil Tool Options: closing and editing distances (screen px). */
+  pencil?: PencilReach;
   onSelect: (id: string) => void;
   onMode: (mode: PenMode) => void;
   /** The finished path of the Pen tool (stage coordinates): one new drawing layer, one undo step. */
@@ -37,6 +42,8 @@ type Props = {
   shapePaths?: (box: ShapeBox) => DrawPath[];
   /** Circle: the dragged box when let go (one new drawing layer). */
   onShape?: (box: ShapeBox) => void;
+  /** How a drag makes the box (default: Shift = square, Option = from the centre); the Line and Polygon / Star tools have their own. */
+  shapeDrag?: ShapeDrag;
   /** Circle: a click on the empty canvas (no drag) — the size box opens there; Option: centred on it. */
   onShapeClick?: (at: Pt, fromCentre: boolean) => void;
   fillColor?: string;
@@ -47,6 +54,8 @@ type Props = {
   /** Fed from outside (inside a pose): the layer does not catch the pointer; its handlers go here, and its cursor to onCursor. */
   inputRef?: React.MutableRefObject<OverlayInput | null>;
   onCursor?: (cursor: string) => void;
+  /** Inside a pose: the line Alt smooths (the drawn shape picked there), as the Pencil and Brush otherwise smooth the selected drawing. */
+  smoothTarget?: EditorObject | null;
 };
 
 type Drag =
@@ -57,10 +66,23 @@ type Drag =
   | { kind: "anchor"; id: string; pathIndex: number; index: number; start: Pt; origin: DrawAnchor; moved: boolean }
   | { kind: "handle"; id: string; pathIndex: number; index: number; side: "in" | "out" }
   | { kind: "pull"; id: string; pathIndex: number; index: number; start: Pt; moved: boolean }
-  | { kind: "shape"; start: Pt; box: ShapeBox | null };
+  /** Convert Anchor: a drag on the line between two points bends it. */
+  | { kind: "bend"; id: string; pathIndex: number; index: number; t: number; start: Pt; origin: DrawPath; moved: boolean }
+  | { kind: "shape"; start: Pt; box: ShapeBox | null }
+  /** Alt with the Pencil or the Brush: Illustrator's Smooth tool over the selected line (one SmoothDrag per path of it). */
+  | { kind: "smooth"; id: string; item: EditorObject; drags: SmoothDrag[]; last: Pt; frame: number };
+
+/** Samples per piece of the Pencil's live line (see strokeGroup). */
+const LIVE_CHUNK = 128;
+/** The pointer samples behind one move event: all of them where the browser keeps them (a tablet gives several per frame), else the event's own. */
+const samplesOf = (event: React.PointerEvent<Element>): { clientX: number; clientY: number; timeStamp?: number }[] => {
+  const native = event.nativeEvent as PointerEvent | undefined;
+  const list = native?.getCoalescedEvents?.();
+  return list && list.length ? list : [native ?? event];
+};
 
 /** The Pen tool's layer over the stage: draws the path being made, and edits the points of the selected drawing. */
-export default function PenOverlay({ mode, width, height, zoom, clientToWorld, drawings, selectedId, strokeColor, strokeWidth, smooth = 50, onSelect, onMode, onCreate, onEdit, onLive, shapePaths, onShape, onShapeClick, fillColor, brush = false, inactive = false, inputRef, onCursor }: Props) {
+export default function PenOverlay({ mode, width, height, zoom, clientToWorld, drawings, selectedId, strokeColor, strokeWidth, smooth = 50, pencil = PENCIL_DEFAULTS, onSelect, onMode, onCreate, onEdit, onLive, shapePaths, onShape, shapeDrag, onShapeClick, fillColor, brush = false, inactive = false, inputRef, onCursor, smoothTarget = null }: Props) {
   const [draft, setDraft] = useState<DrawAnchor[]>([]);
   const draftRef = useRef<DrawAnchor[]>([]);
   const drag = useRef<Drag | null>(null);
@@ -68,6 +90,8 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   const pxOf = (px: number) => px / Math.max(0.02, zoom);
   // Illustrator's sizes on screen: 5px points (hollow, or filled when selected), 5px handle dots, 1px lines.
   const grip = pxOf(2.5), dot = pxOf(2.6), hitRadius = pxOf(8);
+  // Pencil Tool Options: how near the selected line a Pencil stroke must start to edit it (0 when editing is off).
+  const editRadius = pencil.edit ? pxOf(Math.max(1, pencil.editWithin)) : 0;
   const [hover, setHover] = useState<CursorKind | null>(null);
   /** The press on the first point that closes the path is held: it is drawn closed, with that point's handles. */
   const [closing, setClosing] = useState(false);
@@ -125,13 +149,42 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   }, [mode]);
   // A path carried on from an existing drawing (Pen) is written back into that drawing; otherwise it is a new layer.
   const cont = useRef<{ id: string; pathIndex: number; before: string } | null>(null);
-  const [strokePts, setStrokePts] = useState<Pt[]>([]);
+  // The Pencil's live line, written straight into the page once per frame (no React render per pointer move). It is a run
+  // of short SVG paths of LIVE_CHUNK samples: a finished piece is never touched again, so a long stroke costs no more per
+  // frame than a short one (one path redrawn as a whole would be re-read in full every frame).
+  const strokeGroup = useRef<SVGGElement | null>(null);
+  const strokePiece = useRef<{ el: SVGPathElement; d: string; count: number } | null>(null);
+  const strokeFrame = useRef(0);
+  const paintStroke = () => {
+    strokeFrame.current = 0;
+    const piece = strokePiece.current;
+    if (piece) piece.el.setAttribute("d", piece.d);
+  };
+  const queueStrokePaint = () => { if (!strokeFrame.current) strokeFrame.current = requestAnimationFrame(paintStroke); };
+  const newPiece = (from: Pt) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    strokeGroup.current?.appendChild(el);
+    strokePiece.current = { el, d: `M${from.x} ${from.y}`, count: 1 };
+  };
+  const addToLine = (p: Pt) => {
+    const piece = strokePiece.current;
+    if (!piece) return;
+    piece.d += ` L${p.x} ${p.y}`;
+    piece.count += 1;
+    if (piece.count >= LIVE_CHUNK) { piece.el.setAttribute("d", piece.d); newPiece(p); }
+  };
+  const clearLine = () => {
+    if (strokeFrame.current) { cancelAnimationFrame(strokeFrame.current); strokeFrame.current = 0; }
+    strokePiece.current = null;
+    strokeGroup.current?.replaceChildren();
+  };
+  useEffect(() => () => { if (strokeFrame.current) cancelAnimationFrame(strokeFrame.current); }, []);
   const [shapeBox, setShapeBox] = useState<ShapeBox | null>(null);
   const lastPointer = useRef<{ world: Pt; shift: boolean; alt: boolean } | null>(null);
   /** Circle: the box of the drag so far (nothing until it has moved 3px on screen). */
   const sizeShape = (state: Extract<Drag, { kind: "shape" }>, world: Pt, shift: boolean, alt: boolean) => {
     if (!state.box && Math.hypot(world.x - state.start.x, world.y - state.start.y) < pxOf(3)) return;
-    state.box = dragBox(state.start, world, shift, alt);
+    state.box = (shapeDrag || dragBox)(state.start, world, shift, alt);
     setShapeBox(state.box);
   };
   // Shift / Option pressed or let go while dragging changes the box at once (Animate).
@@ -149,6 +202,8 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
   const strokeRef = useRef<Pt[]>([]);
+  /** Record strokes: when each sample came (ms since the stroke began), beside strokeRef. */
+  const strokeTimes = useRef<{ start: number; list: number[] }>({ start: 0, list: [] });
   const commit = (anchors: DrawAnchor[], closed: boolean) => {
     const carry = cont.current;
     cont.current = null;
@@ -215,6 +270,117 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     if (commit && current) onEdit(current.id, current.paths);
   };
 
+  // ---- Alt with the Pencil or the Brush: Illustrator's Smooth tool. A drag along the selected line smooths the stretch it passes
+  // over (12px either side on screen, fading out), as strongly as Pencil Tool Options' Fidelity says; the rest keeps its points.
+  // Nothing selected: nothing happens (no new line). One undo step per drag.
+  const [altHeld, setAltHeld] = useState(false);
+  useEffect(() => {
+    if (mode !== "pencil") { setAltHeld(false); return; }
+    const key = (event: KeyboardEvent) => { if (event.key === "Alt") setAltHeld(event.type === "keydown"); };
+    const lost = () => setAltHeld(false);
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    window.addEventListener("blur", lost);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", lost); };
+  }, [mode]);
+  const smoothLevel = () => Math.round(Math.max(0, Math.min(100, smooth)) / 25);
+  const smoothRadius = (item: EditorObject) => pxOf(12) / (item.scale || 1);
+  const paintSmooth = () => {
+    const current = drag.current;
+    if (current?.kind !== "smooth") return;
+    current.frame = 0;
+    setLive(current.id, current.drags.map((entry) => smoothResult(entry, smoothRadius(current.item), smoothLevel())));
+  };
+  const pressSmooth = (world: Pt) => {
+    const item = smoothTarget ?? drawings.find((entry) => entry.id === selectedId && !entry.locked) ?? null;
+    if (!item) return;
+    const paths = livePaths(item);
+    if (!paths.length) return;
+    const local = worldToDrawing(item, world);
+    const drags = paths.map((path) => smoothStart(path, pxOf(1) / (item.scale || 1)));
+    drags.forEach((entry) => smoothAdd(entry, local, local));
+    drag.current = { kind: "smooth", id: item.id, item, drags, last: local, frame: 0 };
+    paintSmooth();
+  };
+  const endSmooth = (current: Extract<Drag, { kind: "smooth" }>) => {
+    if (current.frame) cancelAnimationFrame(current.frame);
+    const result = current.drags.map((entry) => smoothResult(entry, smoothRadius(current.item), smoothLevel()));
+    const changed = result.some((path, i) => path !== current.drags[i].path);
+    if (changed) setLive(current.id, result);
+    endLive(changed);
+  };
+
+  const anchorTool = mode === "add" || mode === "delete" || mode === "convert";
+  /**
+   * What an anchor tool would act on at `world` (Illustrator: any line, selected or not, at the first click): a shown handle
+   * (Convert), then a point, then the line between two points; the selected drawing before the others.
+   */
+  const anchorHit = (world: Pt) => {
+    const order = [...(target ? [target] : []), ...drawings.filter((item) => item.id !== target?.id && !item.locked)];
+    const at = (item: EditorObject) => ({ local: worldToDrawing(item, world), radius: hitRadius / (item.scale || 1), paths: livePaths(item) });
+    if (mode === "convert" && target) {
+      const { local, radius, paths } = at(target);
+      for (let pathIndex = 0; pathIndex < paths.length; pathIndex += 1) {
+        const shown = hitShownHandle(target.id, pathIndex, paths[pathIndex], local, radius);
+        if (shown) return { kind: "handle" as const, item: target, pathIndex, ...shown };
+      }
+    }
+    if (mode !== "add") {
+      for (const item of order) {
+        const { local, radius, paths } = at(item);
+        for (let pathIndex = 0; pathIndex < paths.length; pathIndex += 1) {
+          const index = hitAnchor(paths[pathIndex], local, radius);
+          if (index >= 0) return { kind: "point" as const, item, pathIndex, index, local };
+        }
+      }
+    }
+    for (const item of order) {
+      const { local, radius, paths } = at(item);
+      for (let pathIndex = 0; pathIndex < paths.length; pathIndex += 1) {
+        // Add Anchor on a point already there does nothing.
+        if (mode === "add" && hitAnchor(paths[pathIndex], local, radius) >= 0) return null;
+        const spot = hitSegment(paths[pathIndex], local, radius);
+        if (spot) return { kind: "line" as const, item, pathIndex, ...spot, local };
+      }
+    }
+    return null;
+  };
+  /** A press with Add, Delete or Convert Anchor. */
+  const pressAnchorTool = (world: Pt) => {
+    const hit = anchorHit(world);
+    if (!hit) return;
+    const { item, pathIndex } = hit, paths = livePaths(item), path = paths[pathIndex];
+    if (item.id !== selectedId) onSelect(item.id);
+    if (hit.kind === "handle") { drag.current = { kind: "handle", id: item.id, pathIndex, index: hit.index, side: hit.side }; setHover("arrow"); setLive(item.id, paths); return; }
+    if (hit.kind === "point") {
+      if (mode === "delete") {
+        setSelAnchor(null);
+        const next = deleteAnchor(path, hit.index);
+        const left = next ? paths.map((entry, i) => (i === pathIndex ? next : entry)) : paths.filter((_, i) => i !== pathIndex);
+        onEdit(item.id, left.length ? left : null);
+        return;
+      }
+      setSelAnchor({ id: item.id, pathIndex, index: hit.index });
+      drag.current = { kind: "pull", id: item.id, pathIndex, index: hit.index, start: hit.local, moved: false };
+      setLive(item.id, paths);
+      return;
+    }
+    if (mode === "add") { onEdit(item.id, paths.map((entry, i) => (i === pathIndex ? insertAnchor(entry, hit.index, hit.t) : entry))); return; }
+    if (mode === "convert") {
+      // A straight stretch gets handles a third along, so that it can bend.
+      const [i, j] = segmentEnds(path, hit.index);
+      const a = path.anchors[i], b = path.anchors[j], straight = !hasHandles(a) && !hasHandles(b);
+      const anchors = path.anchors.map((entry) => ({ ...entry }));
+      if (straight) {
+        anchors[i] = { ...anchors[i], outX: a.x + (b.x - a.x) / 3, outY: a.y + (b.y - a.y) / 3 };
+        anchors[j] = { ...anchors[j], inX: b.x + (a.x - b.x) / 3, inY: b.y + (a.y - b.y) / 3 };
+      }
+      setSelAnchor({ id: item.id, pathIndex, index: i });
+      drag.current = { kind: "bend", id: item.id, pathIndex, index: hit.index, t: hit.t, start: hit.local, origin: { ...path, anchors }, moved: false };
+      setLive(item.id, paths);
+    }
+  };
+
   const press = (event: React.PointerEvent<Element>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -222,6 +388,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     const world = clientToWorld(event.clientX, event.clientY);
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
     if (isShapeMode(mode)) { drag.current = { kind: "shape", start: world, box: null }; lastPointer.current = { world, shift: event.shiftKey, alt: event.altKey }; return; }
+    if (mode === "pencil" && event.altKey) { pressSmooth(world); return; }
 
     // The path being made: a press on its first point closes it; any other press adds a point (drag pulls its handles).
     if (mode === "pen" && draftRef.current.length) {
@@ -245,31 +412,35 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
       return;
     }
 
+    if (anchorTool) { pressAnchorTool(world); return; }
+
     // The selected drawing: its handles and points first, then its line.
-    if (target) {
+    if (target && (mode !== "pencil" || editRadius)) {
       const local = worldToDrawing(target, world);
       const paths = livePaths(target);
+      // The Pencil edits the selected line from as near as its options say (Edit selected paths within).
+      const reach = (mode === "pencil" ? editRadius : hitRadius) / (target.scale || 1);
       for (let pathIndex = 0; pathIndex < paths.length; pathIndex += 1) {
         const path = paths[pathIndex];
         const shown = penFamily ? hitShownHandle(target.id, pathIndex, path, local, hitRadius / (target.scale || 1)) : null;
         if (shown) { drag.current = { kind: "handle", id: target.id, pathIndex, index: shown.index, side: shown.side }; setHover("arrow"); setLive(target.id, paths); return; }
-        const index = hitAnchor(path, local, hitRadius / (target.scale || 1));
+        const index = hitAnchor(path, local, reach);
         // The Pencil reshapes through a point in the middle of the line (its points are not shown); only an end point carries it on.
         if (index >= 0 && !(mode === "pencil" && !isEndAnchor(path, index))) {
           if (mode === "pencil") { beginStroke({ kind: "stroke", origin: "continue", id: target.id, pathIndex, index }, world); return; }
           // Pen over a point (Illustrator): a click deletes it, except an end point of an open path (the path carries on from it);
           // Option converts it, Command (the Direct Selection tool for a moment) selects and drags it.
           const penDeletes = mode === "pen" && !event.metaKey && !event.ctrlKey && !event.altKey && !isEndAnchor(path, index);
-          if (mode === "delete" || penDeletes) { setSelAnchor(null); const next = deleteAnchor(path, index); onEdit(target.id, next ? paths.map((item, i) => (i === pathIndex ? next : item)) : null); return; }
+          if (penDeletes) { setSelAnchor(null); const next = deleteAnchor(path, index); onEdit(target.id, next ? paths.map((item, i) => (i === pathIndex ? next : item)) : null); return; }
           setSelAnchor({ id: target.id, pathIndex, index });
-          if (mode === "convert" || (mode === "pen" && event.altKey)) { drag.current = { kind: "pull", id: target.id, pathIndex, index, start: local, moved: false }; setLive(target.id, paths); return; }
+          if (mode === "pen" && event.altKey) { drag.current = { kind: "pull", id: target.id, pathIndex, index, start: local, moved: false }; setLive(target.id, paths); return; }
           setHover("arrow");
           drag.current = { kind: "anchor", id: target.id, pathIndex, index, start: local, origin: { ...path.anchors[index] }, moved: false };
           setLive(target.id, paths);
           return;
         }
-        if (mode === "pencil" && hitSegment(path, local, hitRadius / (target.scale || 1))) { beginStroke({ kind: "stroke", origin: "reshape", id: target.id, pathIndex }, world); return; }
-        if (mode === "add" || mode === "pen") {
+        if (mode === "pencil" && hitSegment(path, local, reach)) { beginStroke({ kind: "stroke", origin: "reshape", id: target.id, pathIndex }, world); return; }
+        if (mode === "pen") {
           const spot = hitSegment(path, local, hitRadius / (target.scale || 1));
           if (spot) { onEdit(target.id, paths.map((item, i) => (i === pathIndex ? insertAnchor(item, spot.index, spot.t) : item))); return; }
         }
@@ -298,14 +469,26 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   const beginStroke = (state: Extract<Drag, { kind: "stroke" }>, world: Pt) => {
     drag.current = state;
     strokeRef.current = [world];
-    setStrokePts([world]);
+    strokeTimes.current = { start: performance.now(), list: [0] };
+    clearLine();
+    newPiece(world);
+    queueStrokePaint();
   };
   /** How far the fitted curve may stray from the freehand line: Smooth 0 hugs it, 100 is very smooth. */
   const tolerance = () => pxOf(0.6 + (Math.max(0, Math.min(100, smooth)) / 100) * 9);
   const endStroke = (state: Extract<Drag, { kind: "stroke" }>) => {
-    const pts = strokeRef.current;
+    const pts = strokeRef.current, times = strokeTimes.current.list;
     strokeRef.current = [];
-    setStrokePts([]);
+    strokeTimes.current = { start: 0, list: [] };
+    clearLine();
+    const record = (anchors: DrawAnchor[], closed: boolean) => {
+      if (!pencilRecorder.isOn()) return;
+      const round = (n: number) => Math.round(n * 1000) / 1000;
+      pencilRecorder.add({
+        tool: brush ? "brush" : "pencil", origin: state.origin === "free" || state.origin === "select" ? "new" : state.origin, zoom, level: Math.round(smooth / 25), closed,
+        points: pts.map((p, i) => [round(p.x), round(p.y), Math.round((times[i] ?? 0) * 10) / 10]), anchors, at: new Date().toISOString(),
+      });
+    };
     let length = 0;
     for (let i = 1; i < pts.length; i += 1) length += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     if (length < pxOf(3)) { if (state.origin === "select" && state.id) onSelect(state.id); return; }
@@ -313,20 +496,17 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     if (item && (state.origin === "continue" || state.origin === "reshape") && state.pathIndex != null) {
       const scale = item.scale || 1, paths = item.paths || [], path = paths[state.pathIndex];
       const local = pts.map((p) => worldToDrawing(item, p));
-      const next = path ? (state.origin === "continue" ? continuePath(path, state.index ?? 0, local, tolerance() / scale) : reshapePath(path, local, tolerance() / scale, (hitRadius * 2) / scale)) : null;
-      if (next) { onEdit(item.id, paths.map((entry, i) => (i === state.pathIndex ? next : entry))); return; }
+      const next = path ? (state.origin === "continue" ? continuePath(path, state.index ?? 0, local, tolerance() / scale, pxOf(1) / scale) : reshapePath(path, local, tolerance() / scale, (hitRadius * 2) / scale, pxOf(1) / scale)) : null;
+      if (next) { record([], false); onEdit(item.id, paths.map((entry, i) => (i === state.pathIndex ? next : entry))); return; }
       if (state.origin === "continue") return;
     }
     // A new line; letting go near where it began closes it.
-    const closed = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= hitRadius * 1.5 && length > pxOf(24);
+    const closed = pencil.close && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= pxOf(Math.max(1, pencil.closeWithin)) && length > pxOf(24);
     const fitted = pts.slice();
     if (closed) fitted[fitted.length - 1] = { ...pts[0] };
-    const anchors = fitCurve(fitted, tolerance());
-    if (closed && anchors.length >= 3) {
-      const last = anchors.pop() as DrawAnchor;
-      anchors[0] = { ...anchors[0], inX: last.inX, inY: last.inY };
-      onCreate(anchors, true);
-    } else if (anchors.length >= 2) onCreate(anchors, false);
+    const anchors = fitCurve(fitted, tolerance(), { unit: pxOf(1), hooks: !closed });
+    if (closed && anchors.length >= 3) { const ring = closeFitted(anchors); record(ring, true); onCreate(ring, true); }
+    else if (anchors.length >= 2) { record(anchors, false); onCreate(anchors, false); }
   };
 
   /** Which of Illustrator's cursors the pointer shows here (nothing pressed). */
@@ -335,8 +515,8 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     const near = (a: Pt) => Math.hypot(a.x - world.x, a.y - world.y) <= hitRadius;
     if (mode === "pencil") {
       if (brush) return "crosshair";
-      if (target) {
-        const local = worldToDrawing(target, world), radius = hitRadius / (target.scale || 1);
+      if (target && editRadius) {
+        const local = worldToDrawing(target, world), radius = editRadius / (target.scale || 1);
         // Near the selected line: drawing from an end carries it on, across it reshapes it (no new path: no sign).
         if (livePaths(target).some((path) => { const i = hitAnchor(path, local, radius); return (i >= 0 && isEndAnchor(path, i)) || hitSegment(path, local, radius); })) return "pencil";
       }
@@ -344,7 +524,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     }
     if (mode === "add") return "pen-add";
     if (mode === "delete") return "pen-delete";
-    if (mode === "convert") return "pen-convert";
+    if (mode === "convert") { const hit = anchorHit(world); return hit?.kind === "handle" ? "arrow" : hit?.kind === "line" ? "direct-path" : "pen-convert"; }
     const list = draftRef.current;
     if (list.length) {
       if (list.length >= 2 && near(list[0])) return "pen-close";
@@ -370,13 +550,34 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   const move = (event: React.PointerEvent<Element>) => {
     const world = clientToWorld(event.clientX, event.clientY);
     const current = drag.current;
-    if (!current) { const next = hoverAt(world, event.altKey, event.metaKey || event.ctrlKey); if (next !== hover) setHover(next); return; }
+    if (!current) {
+      if (mode === "pencil" && event.altKey !== altHeld) setAltHeld(event.altKey);
+      const next = hoverAt(world, event.altKey, event.metaKey || event.ctrlKey); if (next !== hover) setHover(next); return;
+    }
+    if (current.kind === "smooth") {
+      for (const sample of samplesOf(event)) {
+        const p = worldToDrawing(current.item, sample === event.nativeEvent ? world : clientToWorld(sample.clientX, sample.clientY));
+        current.drags.forEach((entry) => smoothAdd(entry, current.last, p));
+        current.last = p;
+      }
+      if (!current.frame) current.frame = requestAnimationFrame(paintSmooth);
+      return;
+    }
     if (current.kind === "shape") { lastPointer.current = { world, shift: event.shiftKey, alt: event.altKey }; sizeShape(current, world, event.shiftKey, event.altKey); return; }
     if (current.kind === "stroke") {
-      const last = strokeRef.current[strokeRef.current.length - 1];
-      if (last && Math.hypot(world.x - last.x, world.y - last.y) < pxOf(1.5)) return;
-      strokeRef.current = [...strokeRef.current, world];
-      setStrokePts(strokeRef.current);
+      // Every sample the pen gave since the last event (a tablet gives several per frame), down to a quarter pixel apart.
+      const list = strokeRef.current, near = pxOf(0.25);
+      let added = false;
+      for (const sample of samplesOf(event)) {
+        const p = sample === event.nativeEvent ? world : clientToWorld(sample.clientX, sample.clientY);
+        const last = list[list.length - 1];
+        if (last && Math.hypot(p.x - last.x, p.y - last.y) < near) continue;
+        list.push(p);
+        strokeTimes.current.list.push((sample.timeStamp ?? performance.now()) - strokeTimes.current.start);
+        addToLine(p);
+        added = true;
+      }
+      if (added) queueStrokePaint();
       return;
     }
     if (current.kind === "close") {
@@ -401,6 +602,13 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     const item = drawings.find((entry) => entry.id === current.id);
     if (!item) return;
     const local = worldToDrawing(item, world);
+    if (current.kind === "bend") {
+      const dx = local.x - current.start.x, dy = local.y - current.start.y;
+      if (!current.moved && Math.hypot(dx, dy) * (item.scale || 1) < pxOf(3)) return;
+      current.moved = true;
+      setLive(item.id, (live.current?.paths || item.paths || []).map((entry, i) => (i === current.pathIndex ? dragSegment(current.origin, current.index, current.t, dx, dy) : entry)));
+      return;
+    }
     const paths = (live.current?.paths || item.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => ({ ...a })) }));
     const path = paths[current.pathIndex];
     const anchor = path?.anchors[current.index];
@@ -416,9 +624,11 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
       current.moved = true;
       path.anchors[current.index] = dragOutHandle(cornerAnchor(anchor.x, anchor.y), local.x, local.y);
     } else {
+      // Convert Anchor (and Option) moves one handle alone, breaking the pair.
+      const alone = event.altKey || mode === "convert";
       path.anchors[current.index] = current.side === "out"
-        ? (event.altKey ? { ...anchor, outX: local.x, outY: local.y } : dragOutHandle(anchor, local.x, local.y))
-        : (event.altKey ? { ...anchor, inX: local.x, inY: local.y } : dragOutHandle(anchor, 2 * anchor.x - local.x, 2 * anchor.y - local.y));
+        ? (alone ? { ...anchor, outX: local.x, outY: local.y } : dragOutHandle(anchor, local.x, local.y))
+        : (alone ? { ...anchor, inX: local.x, inY: local.y } : dragOutHandle(anchor, 2 * anchor.x - local.x, 2 * anchor.y - local.y));
     }
     setLive(item.id, paths);
   };
@@ -431,6 +641,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     if (!current || current.kind === "new") return;
     if (current.kind === "close") { setClosing(false); finish(true); return; }
     if (current.kind === "stroke") { endStroke(current); return; }
+    if (current.kind === "smooth") { endSmooth(current); return; }
     if (current.kind === "shape") {
       setShapeBox(null);
       lastPointer.current = null;
@@ -447,7 +658,9 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
       const base = live.current?.paths || item?.paths || [];
       live.current = null;
       onLive(null);
-      if (item) onEdit(item.id, base.map((path, i) => (i === current.pathIndex ? convertAnchor(path, current.index) : path)));
+      // Illustrator: a click makes a smooth point a corner; a click on a corner changes nothing (a drag pulls its handles).
+      const anchor = base[current.pathIndex]?.anchors[current.index];
+      if (item && anchor && hasHandles(anchor)) onEdit(item.id, base.map((path, i) => (i === current.pathIndex ? convertAnchor(path, current.index) : path)));
       return;
     }
     if (current.kind === "anchor" && !current.moved && mode === "pen" && !draftRef.current.length) {
@@ -467,13 +680,27 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
       }
       return;
     }
-    endLive(!(current.kind === "anchor" && !current.moved));
+    endLive(current.kind === "handle" || current.moved);
   };
 
   const doubleClick = (event: React.MouseEvent) => {
     if (mode === "pen" && draftRef.current.length) { event.preventDefault(); event.stopPropagation(); finish(false); return true; }
     return false;
   };
+  // The window losing focus mid-stroke (another app, a system dialog) ends the Pencil line there, kept, as lifting the pen would.
+  const abandon = useRef<() => void>(() => undefined);
+  abandon.current = () => {
+    const current = drag.current;
+    if (current?.kind === "smooth") { drag.current = null; endSmooth(current); return; }
+    if (current?.kind !== "stroke") return;
+    drag.current = null;
+    endStroke(current);
+  };
+  useEffect(() => {
+    const lost = () => abandon.current();
+    window.addEventListener("blur", lost);
+    return () => window.removeEventListener("blur", lost);
+  }, []);
   // This layer's own handlers (latest each render); on unmount it lets go only of its own (a tool that replaced it keeps the input).
   const ownInput = useRef<OverlayInput | null>(null);
   ownInput.current = { press, move, release, doubleClick, leave: () => setHover(null) };
@@ -488,7 +715,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     : <rect x={x - grip + line / 2} y={y - grip + line / 2} width={grip * 2 - line} height={grip * 2 - line} fill="#fff" stroke={AI_BLUE} strokeWidth={line} />);
   const handle = (x: number, y: number, hx: number, hy: number) => <><line x1={x} y1={y} x2={hx} y2={hy} stroke={AI_BLUE} strokeWidth={line} /><circle cx={hx} cy={hy} r={dot} fill={AI_BLUE} /></>;
   const lastIndex = draft.length - 1;
-  const cursorKind: CursorKind = hover ?? (isShapeMode(mode) ? "crosshair" : mode === "pencil" ? (brush ? "crosshair" : "pencil-new") : mode === "add" ? "pen-add" : mode === "delete" ? "pen-delete" : mode === "convert" ? "pen-convert" : draft.length ? "pen" : "pen-new");
+  const cursorKind: CursorKind = mode === "pencil" && altHeld ? "smooth" : hover ?? (isShapeMode(mode) ? "crosshair" : mode === "pencil" ? (brush ? "crosshair" : "pencil-new") : mode === "add" ? "pen-add" : mode === "delete" ? "pen-delete" : mode === "convert" ? "pen-convert" : draft.length ? "pen" : "pen-new");
   const cursorCss = CURSORS[cursorKind];
   useEffect(() => { onCursor?.(cursorCss); }, [cursorCss, onCursor]);
   useEffect(() => () => { if (inputRef && inputRef.current === ownInput.current) inputRef.current = null; }, [inputRef]);
@@ -512,7 +739,8 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
           ))}
         </g>
       )}
-      {strokePts.length > 1 && <polyline points={strokePts.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={strokeColor === "none" ? AI_BLUE : strokeColor} strokeWidth={strokeColor === "none" ? line : strokeWidth} strokeLinecap="round" strokeLinejoin="round" />}
+      {/* the Pencil's live line: its pieces are added here directly (see strokeGroup), React keeps no children in it */}
+      <g ref={strokeGroup} className="cb-pencil-live" fill="none" stroke={strokeColor === "none" ? AI_BLUE : strokeColor} strokeWidth={strokeColor === "none" ? line : strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
       {shapeBox && shapePaths && (
         <g>
           {fillColor && fillColor !== "none" && <path d={shapePaths(shapeBox).map(pathD).join(" ")} fill={fillColor} stroke="none" />}

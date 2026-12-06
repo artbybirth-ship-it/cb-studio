@@ -5,6 +5,7 @@ import { FONT_OPTIONS, fontCss } from "@/lib/fonts";
 import { normalizeHex, type FindContext, type FindKind, type FindRequest } from "@/lib/findReplace";
 import { useEscClose } from "@/lib/escClose";
 import PanelClose from "./PanelClose";
+import DontShowAgain from "./DontShowAgain";
 
 /** Find and Replace dialog (Colour / Text / Font across a context), designed after Adobe Animate's. */
 
@@ -282,6 +283,7 @@ export default function FindReplaceDialog({ onClose, onReplace, onPrepareLibrary
             <button type="button" className="cb-fr-cancel" onClick={onClose}>Cancel</button>
             <button type="button" className="cb-fr-replace" disabled={!valid || busy} onClick={() => void run()}>{busy ? "Replacing…" : "Replace"}</button>
           </div>
+          <DontShowAgain id="find-replace" />
         </div>
       </div>
 

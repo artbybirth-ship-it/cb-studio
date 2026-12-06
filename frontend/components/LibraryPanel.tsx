@@ -4,7 +4,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import type { EditorObject } from "@/types";
 import PanelClose from "@/components/PanelClose";
 import { pathsBounds } from "@/lib/drawing";
-import { drawingShapes } from "@/lib/drawStroke";
+import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
+import DontShowAgain from "./DontShowAgain";
 
 /** A symbol's drawings as one small picture (each drawing where it stands in the symbol). */
 export function SymbolPreview({ children, size = 40 }: { children: EditorObject[]; size?: number }) {
@@ -24,7 +25,7 @@ export function SymbolPreview({ children, size = 40 }: { children: EditorObject[
     <svg width={size} height={size} viewBox={`${x0} ${y0} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       {parts.map(({ child, shapes }, index) => (
         <g key={index} transform={`translate(${child.x || 0} ${child.y || 0}) rotate(${child.rotation || 0}) scale(${(child.scale || 1) * (child.flipX ? -1 : 1)} ${child.scale || 1})`} opacity={child.opacity ?? 1}>
-          {shapes.map((shape, i) => <path key={i} d={shape.d} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} strokeDasharray={shape.dash} strokeLinecap={shape.cap} strokeLinejoin="round" opacity={shape.opacity} />)}
+          {shapes.map((shape, i) => <path key={i} d={shape.d} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} strokeDasharray={shape.dash} strokeLinecap={shape.cap} strokeLinejoin={shape.join || "round"} strokeMiterlimit={MITER_LIMIT} opacity={shape.opacity} />)}
         </g>
       ))}
     </svg>
@@ -497,6 +498,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
           <button type="button" disabled={ro} onClick={newSymbol} title="New Symbol… (⌥N)" aria-label="New Symbol"><PlusGlyph /></button>
           <button type="button" disabled={!canDelete} onClick={run.remove} title="Delete (⌥Delete)" aria-label="Delete"><TrashGlyph /></button>
         </footer>
+        <DontShowAgain id="library" />
       </div>
       {menu && (
         <div ref={menuRef} className="cb-lib-menu" role="menu" style={{ left: menu.left, top: menu.top }}>

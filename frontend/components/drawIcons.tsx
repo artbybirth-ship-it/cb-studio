@@ -1,5 +1,7 @@
 "use client";
 
+import { useId } from "react";
+
 // The Draw tools' icons: the user's vectors ("all draw.svg"), each in its own 31.6 tile.
 
 export const PenToolIcon = () => (
@@ -20,6 +22,26 @@ export const CircleToolIcon = () => (
 
 export const RectangleToolIcon = () => (
   <svg viewBox="120.8 355.69 31.6 31.6" aria-hidden="true"><rect fill="none" stroke="currentColor" strokeMiterlimit="10" x="126.3" y="364.09" width="20.6" height="14.81" /></svg>
+);
+
+/** Shapes ("Draw flyout.svg"): a square tucked under a circle; the circle cuts a small gap in the square's lines, so it reads on any tile colour. */
+export function ShapesToolIcon() {
+  const id = `cb-shapes-gap-${useId().replace(/:/g, "")}`;
+  return (
+    <svg viewBox="69.2 136.95 31.6 31.6" aria-hidden="true">
+      <mask id={id} maskUnits="userSpaceOnUse" x="69.2" y="136.95" width="31.6" height="31.6">
+        <rect x="69.2" y="136.95" width="31.6" height="31.6" fill="#fff" />
+        <circle cx="82.56" cy="150.3" r="6.3" fill="none" stroke="#000" strokeWidth="1.5" />
+      </mask>
+      <rect x="82.56" y="150.3" width="11.2" height="11.2" fill="none" stroke="currentColor" strokeWidth=".5" mask={`url(#${id})`} />
+      <circle cx="82.56" cy="150.3" r="6.305" fill="none" stroke="currentColor" strokeWidth=".5" />
+    </svg>
+  );
+}
+
+/** Stroke ("Draw flyout.svg"): three lines, thin to thick. */
+export const StrokeToolIcon = () => (
+  <svg viewBox="134.91 137.08 31.6 31.6" aria-hidden="true"><rect fill="currentColor" x="140.4" y="144.98" width="20.6" height="1" /><rect fill="currentColor" x="140.4" y="151.88" width="20.6" height="2" /><rect fill="currentColor" x="140.4" y="158.79" width="20.6" height="3" /></svg>
 );
 
 export const LibraryToolIcon = () => (

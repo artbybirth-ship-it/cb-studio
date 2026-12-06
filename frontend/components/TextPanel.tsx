@@ -8,6 +8,7 @@ import { useEscClose } from "@/lib/escClose";
 import { scrubProps } from "@/lib/scrub";
 import PanelClose from "./PanelClose";
 import { FontBrowser, StyleList } from "./FontBrowser";
+import DontShowAgain from "./DontShowAgain";
 
 /**
  * Text panel (Illustrator, horizontal type; mockup): the Text tool, paragraph alignment, font family
@@ -79,7 +80,7 @@ const AlignIcon = ({ align }: { align: "left" | "center" | "right" }) => (
   </svg>
 );
 
-export default function TextPanel({ values, installed, textToolActive, onTextTool, onChange, onPickFace, onClose, anchorRef }: {
+export default function TextPanel({ values, installed, textToolActive, onTextTool, onChange, onPickFace, onClose, anchorRef, onExpand, canExpand = false }: {
   values: TextValues;
   installed: FontFamilyInfo[];
   textToolActive: boolean;
@@ -88,6 +89,9 @@ export default function TextPanel({ values, installed, textToolActive, onTextToo
   onPickFace: (family: FontFamilyInfo, face: FontFaceInfo) => void;
   onClose: () => void;
   anchorRef: RefObject<HTMLElement | null>;
+  /** Create Outlines (Illustrator's Expand on text): the selected text's letters become shapes. */
+  onExpand?: () => void;
+  canExpand?: boolean;
 }) {
   useEscClose(true, onClose);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -154,6 +158,12 @@ export default function TextPanel({ values, installed, textToolActive, onTextToo
             onChange={(next) => onChange({ letterSpacing: next ?? 0 })}
             icon={<svg viewBox="0 0 28 22"><g fill="none" stroke="currentColor" strokeWidth="1.1"><path d="M1 1v20M14 1v16M27 1v20M2 19h24M4.5 16.5L2 19l2.5 2.5M23.5 16.5L26 19l-2.5 2.5" /><path d="M3.5 13l3.5-9 3.5 9M4.7 10h4.6M16.5 13l3.5-9 3.5 9M17.7 10h4.6" /></g></svg>} />
         </div>
+        {onExpand && (
+          <button type="button" className="cb-text-select cb-text-expand" disabled={!canExpand} onClick={onExpand}
+            title={canExpand ? "Create Outlines (Illustrator's Expand): the selected text becomes the shapes of its letters, ready to edit point by point" : "Select a text layer to turn it into outlines"}>
+            <span>Create Outlines (Expand… ⌥⌘E)</span>
+          </button>
+        )}
       </div>
       {card === "fonts" && (
         <FontBrowser current={familyName} installed={installed} onClose={() => setCard(null)}
@@ -162,6 +172,7 @@ export default function TextPanel({ values, installed, textToolActive, onTextToo
       {card === "styles" && (
         <StyleList family={family} weight={weight} italic={italic} onPick={(face) => { onPickFace(family, face); setCard(null); }} />
       )}
+      <DontShowAgain id="text" />
     </div>
   );
 }

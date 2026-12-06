@@ -175,7 +175,8 @@
         if (shape.dash) node.setAttribute('stroke-dasharray', shape.dash);
         node.setAttribute('stroke-linecap', shape.cap || 'butt');
       }
-      node.setAttribute('stroke-linejoin', 'round');
+      node.setAttribute('stroke-linejoin', shape.join || 'round');
+      node.setAttribute('stroke-miterlimit', '10'); // lib/drawStroke.ts MITER_LIMIT
       svg.appendChild(node);
     });
     el.appendChild(svg);

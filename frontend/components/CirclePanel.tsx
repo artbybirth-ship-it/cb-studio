@@ -6,6 +6,7 @@ import PanelClose from "@/components/PanelClose";
 import { NumField } from "@/components/PencilStrokePanel";
 import { OVAL_DEFAULTS, ovalPaths, pathD } from "@/lib/drawing";
 import { drawingShapes } from "@/lib/drawStroke";
+import DontShowAgain from "./DontShowAgain";
 
 /** The oval as the options make it, in the panel's colours: the next circle (or the selected one). */
 function OvalPreview({ options, fillColor, strokeColor }: { options: OvalOptions; fillColor: string | null; strokeColor: string | null }) {
@@ -63,6 +64,7 @@ export default function CirclePanel({ left, top, onClose, options, onChange, fil
         <span className="cb-cp-hint">Shift: circle · Option: from centre</span>
         <button type="button" className="cb-cp-reset" disabled={isDefault} title="Back to a whole oval" onClick={() => onChange({ ...OVAL_DEFAULTS })}>Reset</button>
       </div>
+      <DontShowAgain id="circle" />
     </div>
   );
 }

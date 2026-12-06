@@ -28,6 +28,8 @@ type Props = {
   onSelectIds: (ids: string[]) => void;
   /** An edit of one drawing's paths (null: nothing is left, the layer goes); several at once are one undo step. */
   onEdit: (id: string, paths: DrawPath[] | null) => void;
+  /** The element a press goes to by what is painted at the point (null: nothing painted), given the one the page found there. */
+  paintedUnder?: (clientX: number, clientY: number, found: Element | null) => Element | null;
   /** While dragging: the paths to show for these layers instead of the saved ones. */
   onLive: (live: Record<string, DrawPath[]> | null) => void;
   onRectCorners?: (id: string, radii: Radii, single: boolean) => void;
@@ -86,7 +88,7 @@ const splitWhole = (keys: Set<string>, moved: Record<string, DrawPath[]>, list: 
  * Arrows nudge, Delete removes points with their segments (the path splits) or a segment (the path opens).
  * Characters, pictures and text under the pointer still select and move as before.
  */
-export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, hitShape, inputRef, onCursor }: Props) {
+export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, paintedUnder, hitShape, inputRef, onCursor }: Props) {
   const pxOf = (px: number) => px / Math.max(0.02, zoom);
   const grip = pxOf(2.5), dot = pxOf(2.6), line = pxOf(1), hitRadius = pxOf(7);
   const [points, setPoints] = useState<Set<string>>(new Set());
@@ -269,7 +271,9 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
         beginPoints(svg, event, world, all);
         return;
       }
-      const under = hitShape ? null : elementUnder(svg as HTMLElement | SVGElement, event.clientX, event.clientY);
+      // Picked by what is painted, never by a layer's box (Illustrator).
+      const found = hitShape ? null : elementUnder(svg as HTMLElement | SVGElement, event.clientX, event.clientY);
+      const under = !hitShape && paintedUnder ? paintedUnder(event.clientX, event.clientY, found) : found;
       const drawingEl = under?.closest<HTMLElement>(".cb-stage-drawing");
       const item = drawingEl ? drawings.find((entry) => entry.id === drawingEl.dataset.editorObjectId && !entry.locked) : undefined;
       if (item) {

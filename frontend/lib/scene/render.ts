@@ -18,7 +18,7 @@ import type { EditorObject } from "@/types";
 import { elementsAt, composeMatrix, transformOf, type SceneDocument, type SceneElement, type Transform } from "./document";
 import { resolveObjectTransformAtTime } from "../groupMotion";
 import { resolvePartOverridesAtTime, resolveSourceSeekMs } from "../partKeyframes";
-import { drawingShapes } from "../drawStroke";
+import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 import { pathsBounds } from "../drawing";
 import { fontCss } from "../fonts";
 import { BOX_H, BOX_W, createNativeCharacter, hasNativePose, type CoverageSource, type Fit, type NativeCharacter } from "../native/character";
@@ -159,7 +159,8 @@ function drawDrawing(ctx: Ctx, element: SceneElement, base: DOMMatrix, seconds: 
     const path = new Path2D(shape.d);
     ctx.save();
     if (shape.opacity != null) ctx.globalAlpha *= shape.opacity;
-    ctx.lineJoin = "round";
+    ctx.lineJoin = shape.join || "round";
+    ctx.miterLimit = MITER_LIMIT;
     if (shape.fill && shape.fill !== "none") { ctx.fillStyle = shape.fill; ctx.fill(path); }
     if (shape.stroke && shape.stroke !== "none") {
       ctx.strokeStyle = shape.stroke;
@@ -406,6 +407,28 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
     }
   }
   return null;
+}
+
+/**
+ * Whether the element `id` paints anything inside the canvas rectangle (x0, y0)-(x1, y1) of a canvas drawn with `options`: a
+ * marquee takes a drawn line only where it touches its line or fill, not its box (Illustrator).
+ */
+export function paintsWithin(prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions & { x0: number; y0: number; x1: number; y1: number }, id: string): boolean {
+  const { seconds, base, live, x0, y0, x1, y1 } = options;
+  const element = shownElements(prepared, options).find((item) => item.id === id);
+  if (!element) return false;
+  // A big marquee is looked at smaller (its longer side at most 1600 pixels).
+  const k = Math.min(1, 1600 / Math.max(1, x1 - x0, y1 - y0));
+  const w = Math.max(1, Math.ceil((x1 - x0) * k)), h = Math.max(1, Math.ceil((y1 - y0) * k));
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
+  drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } } as SceneElement, shifted, seconds, stage, false, live?.get(id));
+  const data = ctx.getImageData(0, 0, w, h).data;
+  // Any ink at all: a thin line looked at small is faint.
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
+  return false;
 }
 
 export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions) {
