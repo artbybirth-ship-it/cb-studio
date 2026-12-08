@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { cleanFps } from "@/lib/frameRate";
 import type { EditorData, Project, Scene } from "@/types";
 
 // ".cb" project files: the project's scenes, layers and settings as JSON. Characters and media
@@ -11,7 +12,8 @@ export type CbProjectFile = {
   format: typeof CB_FILE_FORMAT;
   version: number;
   savedAt: string;
-  project: { title: string; width: number; height: number };
+  /** fps: missing in files from before projects had one (30). */
+  project: { title: string; width: number; height: number; fps?: number };
   scenes: Array<{ name: string; order: number; duration_seconds: number; editor_data: EditorData }>;
 };
 
@@ -33,7 +35,7 @@ export const buildProjectFile = (project: Project, scenes: Scene[]): CbProjectFi
   format: CB_FILE_FORMAT,
   version: CB_FILE_VERSION,
   savedAt: new Date().toISOString(),
-  project: { title: project.title, width: project.width, height: project.height },
+  project: { title: project.title, width: project.width, height: project.height, fps: cleanFps(project.fps) },
   scenes: [...scenes].sort((a, b) => a.order - b.order).map((scene) => ({
     name: scene.name, order: scene.order, duration_seconds: scene.duration_seconds, editor_data: scene.editor_data,
   })),
@@ -115,7 +117,7 @@ export async function openProjectFileAsNew(beforeCreate?: () => Promise<void>): 
   if (!picked) return null;
   await beforeCreate?.();
   const { file } = picked;
-  const created = await api.createProject(file.project.title || "Untitled Project", file.project.width, file.project.height);
+  const created = await api.createProject(file.project.title || "Untitled Project", file.project.width, file.project.height, cleanFps(file.project.fps));
   const scenes = [...file.scenes].sort((a, b) => a.order - b.order);
   for (let index = 0; index < scenes.length; index += 1) {
     const target = index === 0 && created.scenes[0] ? created.scenes[0] : await api.addScene(created.id);

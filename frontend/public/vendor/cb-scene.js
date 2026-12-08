@@ -304,6 +304,20 @@ function shownElements(prepared, options) {
     const shown = all.filter((element) => element.k !== "audio" && element.k !== "empty" && !(options.hideHidden && element.source.hidden) && !options.skip?.has(element.id));
     return [...shown.filter((element) => element.source.type === "background"), ...shown.filter((element) => element.source.type !== "background")];
 }
+let veil = null;
+/** A clear canvas of the same size, for one see-through object at a time (restore it when done). */
+function veilFor(ctx) {
+    veil ?? (veil = document.createElement("canvas"));
+    if (veil.width !== ctx.canvas.width || veil.height !== ctx.canvas.height) {
+        veil.width = ctx.canvas.width;
+        veil.height = ctx.canvas.height;
+    }
+    const layer = veil.getContext("2d");
+    layer.setTransform(1, 0, 0, 1, 0, 0);
+    layer.clearRect(0, 0, veil.width, veil.height);
+    layer.save();
+    return layer;
+}
 function drawElement(ctx, prepared, element, base, seconds, stage, away, patch) {
     ctx.save();
     if (element.k === "character") {
@@ -312,19 +326,33 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch) 
             drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
     }
     else {
-        ctx.globalAlpha = Number(element.source.opacity ?? 1);
+        const alpha = Number(element.source.opacity ?? 1);
+        const paint = (to) => {
+            if (element.k === "bitmap")
+                drawBitmap(to, prepared, element, base, seconds, stage, patch);
+            else if (element.k === "drawing")
+                drawDrawing(to, element, base, seconds, patch);
+            else if (element.k === "text")
+                drawText(to, element, base, seconds, patch);
+            else if (element.k === "prop")
+                drawProp(to, element, base, seconds, patch);
+        };
+        // See-through: drawn whole first, then laid on at once, so a fill does not show through its own line (Illustrator).
+        const whole = alpha < 1 && element.k !== "bitmap" ? veilFor(ctx) : null;
+        if (whole)
+            paint(whole);
+        ctx.globalAlpha = alpha;
         if (away) {
             ctx.globalAlpha *= FADE_ALPHA;
             ctx.filter = FADE_FILTER;
         }
-        if (element.k === "bitmap")
-            drawBitmap(ctx, prepared, element, base, seconds, stage, patch);
-        else if (element.k === "drawing")
-            drawDrawing(ctx, element, base, seconds, patch);
-        else if (element.k === "text")
-            drawText(ctx, element, base, seconds, patch);
-        else if (element.k === "prop")
-            drawProp(ctx, element, base, seconds, patch);
+        if (whole) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(whole.canvas, 0, 0);
+            whole.restore();
+        }
+        else
+            paint(ctx);
     }
     ctx.restore();
 }
@@ -358,11 +386,12 @@ let probe = null;
 /**
  * The top-most element painted at canvas pixel (x, y) of a canvas drawn with `options` (Animate / Illustrator: only what is painted
  * is picked). Drawings and characters: their own ink within `reach` canvas pixels; text, pictures and props: their box.
- * `can`: which elements may be picked at all (locked layers, isolation).
+ * `can`: which elements may be picked at all (locked layers, isolation). `ink`: only what is really painted (half see-through or more)
+ * in that one pixel counts, for text, pictures and props too: what hides the art behind it.
  */
 function pickAt(prepared, stage, options) {
     const { seconds, base, live, x, y } = options;
-    const reach = Math.max(1, Math.round(options.reach));
+    const reach = options.ink ? 0 : Math.max(1, Math.round(options.reach));
     const size = reach * 2 + 1;
     if (!probe) {
         const canvas = document.createElement("canvas");
@@ -378,7 +407,7 @@ function pickAt(prepared, stage, options) {
     const shown = shownElements(prepared, options).filter((element) => element.source.type !== "background" && (!options.can || options.can(element)));
     for (let i = shown.length - 1; i >= 0; i--) {
         const element = shown[i], patch = live?.get(element.id);
-        const box = pickBox(ctx, prepared, element);
+        const box = options.ink ? null : pickBox(ctx, prepared, element);
         if (box) {
             const m = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch)));
             const local = m.inverse().transformPoint(new DOMPoint(x, y));
@@ -395,13 +424,13 @@ function pickAt(prepared, stage, options) {
         ctx.clearRect(0, 0, size, size);
         // Picked by its shape, not by how see-through it is.
         const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } };
-        drawElement(ctx, prepared, opaque, shifted, seconds, stage, false, patch);
+        drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch);
         const data = ctx.getImageData(0, 0, size, size).data;
         for (let py = 0; py < size; py++)
             for (let px = 0; px < size; px++) {
                 if ((px - reach) ** 2 + (py - reach) ** 2 > reach * reach)
                     continue;
-                if (data[(py * size + px) * 4 + 3] > 8)
+                if (data[(py * size + px) * 4 + 3] > (options.ink ? 127 : 8))
                     return element;
             }
     }
@@ -493,7 +522,7 @@ function drawScene(ctx, prepared, frame, stage, pixelScale = 1, hideHidden = fal
 defs["lib/scene/document"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.keysOf = exports.matrixOf = exports.SCENE_FPS = exports.SCENE_VERSION = exports.SCENE_FORMAT = void 0;
+exports.keysOf = exports.matrixOf = exports.SCENE_VERSION = exports.SCENE_FORMAT = exports.SCENE_FPS = void 0;
 exports.transformOf = transformOf;
 exports.composeMatrix = composeMatrix;
 exports.decomposeMatrix = decomposeMatrix;
@@ -502,10 +531,11 @@ exports.toScene = toScene;
 exports.fromScene = fromScene;
 exports.elementsAt = elementsAt;
 const layerRows_1 = require("lib/layerRows");
+// The timeline's frame grid: the project's frame rate (a live value, see lib/frameRate.ts).
+const frameRate_1 = require("lib/frameRate");
+Object.defineProperty(exports, "SCENE_FPS", { enumerable: true, get: function () { return frameRate_1.sceneFps; } });
 exports.SCENE_FORMAT = "cb-scene-timeline";
 exports.SCENE_VERSION = 1;
-/** The timeline's frame grid (lib/layerRows GRID_FPS, Timeline.tsx). */
-exports.SCENE_FPS = 30;
 // ---------------------------------------------------------------- transforms
 const rad = (deg) => (deg * Math.PI) / 180;
 const deg = (r) => (r * 180) / Math.PI;
@@ -559,10 +589,10 @@ const sameMatrix = (p, q) => p.every((v, i) => Math.abs(v - q[i]) < 1e-9);
 /** The frames an object shows on (lib/layerRows inLayerSpan's rule). */
 function spanOf(object) {
     const start = Math.max(0, Number(object.startTime || 0));
-    const i = Math.round(start * exports.SCENE_FPS);
+    const i = Math.round(start * frameRate_1.sceneFps);
     if (!object.actionDurationMs)
         return { i, d: 0, open: true };
-    const end = Math.max(i + 1, Math.round((start + object.actionDurationMs / 1000) * exports.SCENE_FPS));
+    const end = Math.max(i + 1, Math.round((start + object.actionDurationMs / 1000) * frameRate_1.sceneFps));
     return { i, d: end - i, open: false };
 }
 const kindOf = (object) => {
@@ -576,7 +606,7 @@ const kindOf = (object) => {
         default: return object.assetKind === "image" ? "bitmap" : "prop";
     }
 };
-const keysOf = (object) => (object.keyframes || []).map((key) => ({ ...key, f: Math.round(Number(key.time || 0) * exports.SCENE_FPS) }));
+const keysOf = (object) => (object.keyframes || []).map((key) => ({ ...key, f: Math.round(Number(key.time || 0) * frameRate_1.sceneFps) }));
 exports.keysOf = keysOf;
 // ---------------------------------------------------------------- scene → timeline
 function toScene(data, durationSeconds) {
@@ -585,7 +615,7 @@ function toScene(data, durationSeconds) {
     const top = new Map();
     objects.forEach((object, index) => top.set((0, layerRows_1.layerKeyOf)(object), index));
     const keys = [...top.keys()].sort((a, b) => top.get(a) - top.get(b));
-    let length = Math.max(1, Math.round(Number(durationSeconds || 0) * exports.SCENE_FPS));
+    let length = Math.max(1, Math.round(Number(durationSeconds || 0) * frameRate_1.sceneFps));
     const layers = keys.map((key) => {
         const members = objects.map((object, z) => ({ object, z })).filter(({ object }) => (0, layerRows_1.layerKeyOf)(object) === key);
         const spans = [];
@@ -625,7 +655,7 @@ function toScene(data, durationSeconds) {
             if (span.open)
                 span.d = Math.max(1, length - span.i);
     return {
-        format: exports.SCENE_FORMAT, version: exports.SCENE_VERSION, fps: exports.SCENE_FPS, length,
+        format: exports.SCENE_FORMAT, version: exports.SCENE_VERSION, fps: frameRate_1.sceneFps, length,
         background: data.background,
         ...("backgroundImage" in data ? { backgroundImage: data.backgroundImage } : {}),
         ...(data.library ? { library: data.library } : {}),
@@ -654,16 +684,16 @@ function objectOf(element, span, layer) {
     const wasEnd = was.open ? null : was.i + was.d;
     const nowEnd = span.open ? null : span.i + span.d;
     if (span.i !== was.i || nowEnd !== wasEnd) {
-        edit({ startTime: span.i / exports.SCENE_FPS });
+        edit({ startTime: span.i / frameRate_1.sceneFps });
         if (span.open) {
             if (out === src)
                 out = { ...src };
             delete out.actionDurationMs;
         }
         else
-            edit({ actionDurationMs: (span.d / exports.SCENE_FPS) * 1000 });
+            edit({ actionDurationMs: (span.d / frameRate_1.sceneFps) * 1000 });
     }
-    const keysNow = JSON.stringify(element.keys.map(({ f, ...key }) => ({ ...key, time: Math.round(Number(key.time || 0) * exports.SCENE_FPS) === f ? key.time : f / exports.SCENE_FPS })));
+    const keysNow = JSON.stringify(element.keys.map(({ f, ...key }) => ({ ...key, time: Math.round(Number(key.time || 0) * frameRate_1.sceneFps) === f ? key.time : f / frameRate_1.sceneFps })));
     if (keysNow !== JSON.stringify(src.keyframes || [])) {
         const keyframes = JSON.parse(keysNow);
         if (keyframes.length || src.keyframes)
@@ -719,6 +749,8 @@ exports.canShareLayer = canShareLayer;
 exports.timelineRows = timelineRows;
 exports.retagCopies = retagCopies;
 exports.orderByLayers = orderByLayers;
+// The timeline's frame grid: the project's frame rate.
+const frameRate_1 = require("lib/frameRate");
 /**
  * Timeline layers that hold several objects (Merge Layers, Animate style). Objects keep their own
  * entries in the scene (exports and both backends read them as before); a shared `layer` tag puts
@@ -726,8 +758,6 @@ exports.orderByLayers = orderByLayers;
  */
 const layerKeyOf = (object) => object.layer || object.id;
 exports.layerKeyOf = layerKeyOf;
-/** The timeline's frame grid (Timeline.tsx FPS). */
-const GRID_FPS = 30;
 /**
  * Is a layer drawn at this time? The same frames the timeline shows as its span: from its start
  * frame up to the frame before start + length (the next frame is a blank frame, as in Animate).
@@ -735,13 +765,13 @@ const GRID_FPS = 30;
  */
 function inLayerSpan(object, seconds) {
     const start = Math.max(0, Number(object.startTime || 0));
-    const frame = Math.floor(seconds * GRID_FPS + 1e-4);
-    const startFrame = Math.round(start * GRID_FPS);
+    const frame = Math.floor(seconds * frameRate_1.sceneFps + 1e-4);
+    const startFrame = Math.round(start * frameRate_1.sceneFps);
     if (frame < startFrame)
         return false;
     if (!object.actionDurationMs)
         return true;
-    return frame < Math.max(startFrame + 1, Math.round((start + object.actionDurationMs / 1000) * GRID_FPS));
+    return frame < Math.max(startFrame + 1, Math.round((start + object.actionDurationMs / 1000) * frameRate_1.sceneFps));
 }
 /** The objects on a layer, bottom to top (scene order). */
 const layerMembers = (objects, key) => objects.filter((item) => (0, exports.layerKeyOf)(item) === key);
@@ -813,7 +843,7 @@ function timelineRows(allObjects, enteredGroup) {
         const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
         // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
         const rowKeys = (0, exports.isGroupRow)(key) ? undefined : Array.from(members.reduce((map, item) => {
-            const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * 30);
+            const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * frameRate_1.sceneFps);
             map.set(frame, (map.get(frame) ?? true) && item.type === "empty");
             return map;
         }, new Map())).map(([frame, blank]) => ({ frame, blank }));
@@ -876,6 +906,33 @@ function orderByLayers(objects, keysBottomUp) {
     let next = 0;
     return objects.map((item) => (moving.has(item) ? ordered[next++] : item));
 }
+
+};
+defs["lib/frameRate"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.setSceneFps = exports.sceneFps = exports.cleanFps = exports.MAX_FPS = exports.MIN_FPS = exports.DEFAULT_FPS = void 0;
+/**
+ * The open project's frame rate (Create new project › FPS): the frames a second of the scene's timeline, its keyframes, playback
+ * and export. One project is open at a time, so it is one value for the whole app, set when the project is loaded
+ * (store/editor.ts; the export pages set it themselves). Modules import it as a live binding: read it when it is needed, never
+ * copy it into a module-level constant.
+ *
+ * Times are saved in seconds, so nothing in a scene is stored in frames. A character keeps its own speed (its .fla's frame rate)
+ * whatever the project's is, so its lip-sync stays with the sound.
+ */
+exports.DEFAULT_FPS = 30;
+exports.MIN_FPS = 1;
+exports.MAX_FPS = 60;
+/** A whole frame rate the app can use; projects from before FPS was asked for have none and are 30. */
+const cleanFps = (value) => {
+    const fps = Math.round(Number(value));
+    return Number.isFinite(fps) && fps > 0 ? Math.max(exports.MIN_FPS, Math.min(exports.MAX_FPS, fps)) : exports.DEFAULT_FPS;
+};
+exports.cleanFps = cleanFps;
+exports.sceneFps = exports.DEFAULT_FPS;
+const setSceneFps = (value) => { exports.sceneFps = (0, exports.cleanFps)(value); };
+exports.setSceneFps = setSceneFps;
 
 };
 defs["lib/groupMotion"] = function (exports, require) {
@@ -1272,9 +1329,9 @@ const drawing_1 = require("lib/drawing");
  */
 exports.STROKE_PROFILES = [
     { id: "uniform", label: "Uniform" },
-    { id: "taperBoth", label: "Tapered both ends" },
-    { id: "taperStart", label: "Tapered start" },
-    { id: "taperEnd", label: "Tapered end" },
+    { id: "taperBoth", label: "Pointy both ends" },
+    { id: "taperStart", label: "Pointy start" },
+    { id: "taperEnd", label: "Pointy end" },
 ];
 /** Round edge each stroke starts with ("pen.pdf": 0, 0, 0, 10 %). */
 exports.DEFAULT_ROUNDS = { uniform: 0, taperBoth: 0, taperStart: 0, taperEnd: 10 };
@@ -1717,7 +1774,8 @@ function drawingShapes(style, paths) {
 defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
 const hasHandles = (a) => a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y;
@@ -1764,20 +1822,34 @@ const pathsBounds = (paths) => {
     return Number.isFinite(minX) ? { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY } : { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
 };
 exports.pathsBounds = pathsBounds;
-/** Local (path) point → stage point of a drawing layer, and back (the layer's scale, rotation and flip). */
+/** A drawing layer's matrix as it is painted: turn · skew · size (scale × stretch) · flip (lib/scene/document composeMatrix, without its place). */
+const drawingMatrix = (object) => {
+    const limit = (value, low, high) => Math.max(low, Math.min(high, value));
+    const rad = (degrees) => (degrees * Math.PI) / 180;
+    const scale = object.scale || 1, turn = rad(object.rotation || 0), c = Math.cos(turn), s = Math.sin(turn);
+    const kx = Math.tan(rad(limit(Number(object.skewX || 0), -80, 80))), ky = Math.tan(rad(limit(Number(object.skewY || 0), -80, 80)));
+    const sx = scale * limit(Number(object.stretchX ?? 1) || 1, 0.02, 50) * (object.flipX ? -1 : 1), sy = scale * limit(Number(object.stretchY ?? 1) || 1, 0.02, 50);
+    return { a: (c - s * ky) * sx, b: (s + c * ky) * sx, c: (c * kx - s) * sy, d: (s * kx + c) * sy };
+};
+/** Local (path) point → stage point of a drawing layer, and back (the layer's size, stretch, skew, rotation and flip). */
 const drawingToWorld = (object, p) => {
-    const scale = object.scale || 1, turn = ((object.rotation || 0) * Math.PI) / 180;
-    const x = p.x * scale * (object.flipX ? -1 : 1), y = p.y * scale;
-    return { x: object.x + x * Math.cos(turn) - y * Math.sin(turn), y: object.y + x * Math.sin(turn) + y * Math.cos(turn) };
+    const m = drawingMatrix(object);
+    return { x: object.x + m.a * p.x + m.c * p.y, y: object.y + m.b * p.x + m.d * p.y };
 };
 exports.drawingToWorld = drawingToWorld;
 const worldToDrawing = (object, p) => {
-    const scale = object.scale || 1, turn = ((object.rotation || 0) * Math.PI) / 180;
-    const dx = p.x - object.x, dy = p.y - object.y;
-    const x = dx * Math.cos(turn) + dy * Math.sin(turn), y = -dx * Math.sin(turn) + dy * Math.cos(turn);
-    return { x: (x / scale) * (object.flipX ? -1 : 1), y: y / scale };
+    const m = drawingMatrix(object), dx = p.x - object.x, dy = p.y - object.y;
+    const det = m.a * m.d - m.b * m.c || 1e-12;
+    return { x: (m.d * dx - m.c * dy) / det, y: (m.a * dy - m.b * dx) / det };
 };
 exports.worldToDrawing = worldToDrawing;
+/** How much bigger a drawing's line is painted than its weight (the mean of the two axes). */
+const drawingLineScale = (object) => { const m = drawingMatrix(object); return Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)); };
+exports.drawingLineScale = drawingLineScale;
+/** The shape-tool records a drawing can carry; any edit of its points clears them all (see plainDrawing). */
+exports.SHAPE_KEYS = ["oval", "rect", "polygon", "star", "grid"];
+/** The drawing as an ordinary one: its points were edited, so it is no longer a shape-tool shape. */
+exports.plainShape = { oval: undefined, rect: undefined, polygon: undefined, star: undefined, grid: undefined };
 /** Move the layer's origin to the middle of its paths (so the selection box and rotation are about the drawing), without moving anything on the stage. */
 const recentre = (object) => {
     const paths = object.paths || [];
@@ -1788,13 +1860,25 @@ const recentre = (object) => {
     const moved = (0, exports.drawingToWorld)(object, { x: cx, y: cy });
     const shift = (a) => ({ x: a.x - cx, y: a.y - cy, inX: a.inX - cx, inY: a.inY - cy, outX: a.outX - cx, outY: a.outY - cy });
     const moveBox = (box) => ({ x0: box.x0 - cx, y0: box.y0 - cy, x1: box.x1 - cx, y1: box.y1 - cy });
-    const oval = object.oval && { ...object.oval, box: moveBox(object.oval.box) };
-    const rect = object.rect && { ...object.rect, box: moveBox(object.rect.box) };
-    return { ...object, x: moved.x, y: moved.y, paths: paths.map((path) => ({ ...path, anchors: path.anchors.map(shift) })), ...(oval ? { oval } : {}), ...(rect ? { rect } : {}) };
+    const next = { ...object, x: moved.x, y: moved.y, paths: paths.map((path) => ({ ...path, anchors: path.anchors.map(shift) })) };
+    // The shape tools' boxes (Circle, Rectangle, Polygon, Star, Rectangle Grid) move with the points.
+    for (const key of exports.SHAPE_KEYS) {
+        const shape = object[key];
+        if (shape)
+            next[key] = { ...shape, box: moveBox(shape.box) };
+    }
+    return next;
 };
 exports.recentre = recentre;
 /** Find what a point is on: an anchor, a handle, or a spot on a segment (with the curve position t). */
-const hitAnchor = (path, p, radius) => path.anchors.findIndex((a) => Math.hypot(a.x - p.x, a.y - p.y) <= radius);
+const hitAnchor = (path, p, radius) => {
+    let best = -1, least = radius;
+    path.anchors.forEach((a, i) => { const d = Math.hypot(a.x - p.x, a.y - p.y); if (d <= radius && (best < 0 || d < least)) {
+        best = i;
+        least = d;
+    } });
+    return best;
+};
 exports.hitAnchor = hitAnchor;
 const hitHandle = (path, p, radius) => {
     for (let i = 0; i < path.anchors.length; i += 1) {
@@ -1807,20 +1891,78 @@ const hitHandle = (path, p, radius) => {
     return null;
 };
 exports.hitHandle = hitHandle;
+/** The spot of a segment nearest to a point, exactly (however far in the view is zoomed), and its distance. */
+const nearestOnSegment = (a, b, p) => {
+    if (!(0, exports.hasHandles)(a) && !(0, exports.hasHandles)(b)) {
+        const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l)) : 0;
+        const x = a.x + dx * t, y = a.y + dy * t;
+        return { t, d: Math.hypot(x - p.x, y - p.y), x, y };
+    }
+    const away = (t) => { const q = pointAt(a, b, t); return Math.hypot(q.x - p.x, q.y - p.y); };
+    const N = 32, ds = [];
+    for (let k = 0; k <= N; k += 1)
+        ds.push(away(k / N));
+    let best = { t: 0, d: Infinity };
+    for (let k = 0; k <= N; k += 1) {
+        if ((k > 0 && ds[k - 1] < ds[k]) || (k < N && ds[k + 1] < ds[k]))
+            continue;
+        // A dip in the distance: closed in on from both sides.
+        let lo = Math.max(0, k - 1) / N, hi = Math.min(N, k + 1) / N;
+        for (let step = 0; step < 40; step += 1) {
+            const u = lo + (hi - lo) / 3, v = hi - (hi - lo) / 3;
+            if (away(u) <= away(v))
+                hi = v;
+            else
+                lo = u;
+        }
+        const t = (lo + hi) / 2, d = away(t);
+        if (d < best.d)
+            best = { t, d };
+    }
+    return { ...best, ...pointAt(a, b, best.t) };
+};
+/** The segment nearest to a point, within `radius` (d: how far it is; x, y: the spot on it). */
 const hitSegment = (path, p, radius) => {
     let best = null;
     for (let i = 0; i < segmentCount(path); i += 1) {
         const [a, b] = seg(path, i);
-        for (let k = 0; k <= 40; k += 1) {
-            const t = k / 40, q = (0, exports.hasHandles)(a) || (0, exports.hasHandles)(b) ? pointAt(a, b, t) : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-            const d = Math.hypot(q.x - p.x, q.y - p.y);
-            if (d <= radius && (!best || d < best.d))
-                best = { index: i, t, d };
-        }
+        // A curve stays within the box of its points and handles: far ones need no closer look.
+        const r = best ? best.d : radius;
+        if (p.x < Math.min(a.x, a.outX, b.inX, b.x) - r || p.x > Math.max(a.x, a.outX, b.inX, b.x) + r || p.y < Math.min(a.y, a.outY, b.inY, b.y) - r || p.y > Math.max(a.y, a.outY, b.inY, b.y) + r)
+            continue;
+        const spot = nearestOnSegment(a, b, p);
+        if (spot.d <= radius && (!best || spot.d < best.d))
+            best = { index: i, ...spot };
     }
-    return best ? { index: best.index, t: best.t } : null;
+    return best;
 };
 exports.hitSegment = hitSegment;
+/** The segments of a path that a box crosses or holds (exactly: the curve itself, not the box round it). */
+const segmentsInBox = (path, box) => {
+    const lx = Math.min(box.x0, box.x1), hx = Math.max(box.x0, box.x1), ly = Math.min(box.y0, box.y1), hy = Math.max(box.y0, box.y1);
+    const mid = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+    const inside = (p) => p.x >= lx && p.x <= hx && p.y >= ly && p.y <= hy;
+    const crosses = (p0, p1, p2, p3, depth) => {
+        const x0 = Math.min(p0.x, p1.x, p2.x, p3.x), x1 = Math.max(p0.x, p1.x, p2.x, p3.x), y0 = Math.min(p0.y, p1.y, p2.y, p3.y), y1 = Math.max(p0.y, p1.y, p2.y, p3.y);
+        if (x1 < lx || x0 > hx || y1 < ly || y0 > hy)
+            return false;
+        if (inside(p0) || inside(p3))
+            return true;
+        if (depth >= 40)
+            return false;
+        const a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3), ab = mid(a, b), bc = mid(b, c), m = mid(ab, bc);
+        return crosses(p0, a, ab, m, depth + 1) || crosses(m, bc, c, p3, depth + 1);
+    };
+    const out = [];
+    for (let i = 0; i < segmentCount(path); i += 1) {
+        const [a, b] = seg(path, i);
+        if (crosses({ x: a.x, y: a.y }, { x: a.outX, y: a.outY }, { x: b.inX, y: b.inY }, { x: b.x, y: b.y }, 0))
+            out.push(i);
+    }
+    return out;
+};
+exports.segmentsInBox = segmentsInBox;
 /** Add an anchor on segment `index` at curve position `t`, keeping the curve's shape (de Casteljau split). */
 const insertAnchor = (path, index, t) => {
     const [a, b] = seg(path, index);
@@ -2547,6 +2689,139 @@ const smoothPath = (path, level) => {
     return { ...path, anchors: [{ ...fit[0], inX: end.inX, inY: end.inY }, ...fit.slice(1, -1)] };
 };
 exports.smoothPath = smoothPath;
+const smoothStart = (path, unit) => {
+    const step = Math.max(1e-6, unit * 1.5);
+    const samples = [], dist = [];
+    for (let i = 0; i < segmentCount(path); i += 1) {
+        const [a, b] = seg(path, i);
+        const curved = (0, exports.hasHandles)(a) || (0, exports.hasHandles)(b);
+        const n = Math.max(1, Math.min(400, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / step) * (curved ? 2 : 1)));
+        const list = [];
+        for (let k = 0; k <= n; k += 1) {
+            const t = k / n;
+            list.push(curved ? pointAt(a, b, t) : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        }
+        samples.push(list);
+        dist.push(new Float64Array(list.length).fill(Infinity));
+    }
+    return { path, unit, samples, dist };
+};
+exports.smoothStart = smoothStart;
+/** The drag moved from `from` to `to` (line units): every sample remembers how near the drag has come to it. */
+const smoothAdd = (drag, from, to) => {
+    const dx = to.x - from.x, dy = to.y - from.y, len2 = dx * dx + dy * dy;
+    drag.samples.forEach((list, i) => {
+        const d = drag.dist[i];
+        for (let k = 0; k < list.length; k += 1) {
+            const p = list[k];
+            const t = len2 ? Math.max(0, Math.min(1, ((p.x - from.x) * dx + (p.y - from.y) * dy) / len2)) : 0;
+            const gap = Math.hypot(p.x - (from.x + dx * t), p.y - (from.y + dy * t));
+            if (gap < d[k])
+                d[k] = gap;
+        }
+    });
+};
+exports.smoothAdd = smoothAdd;
+/**
+ * The line smoothed where the drag came within `radius` (fading out to 1.6 × radius). `level` 0 (a touch) to 4 (a lot): Pencil Tool
+ * Options' Fidelity. Each touched run of segments is redrawn through a softened copy of itself between its two end points, which stay.
+ */
+const smoothResult = (drag, radius, level) => {
+    const { path, unit } = drag;
+    const n = drag.samples.length;
+    if (!n)
+        return path;
+    const outer = radius * 1.6;
+    const weight = (d) => (d <= radius ? 1 : d >= outer ? 0 : (outer - d) / (outer - radius));
+    let touched = drag.dist.map((d) => d.some((x) => x < outer));
+    if (!touched.some(Boolean))
+        return path;
+    const lv = Math.max(0, Math.min(4, Math.round(level)));
+    const reach = Math.max(1, Math.round((3 + lv * 3) / 1.5));
+    const tolerance = unit * (1 + lv * 1.25);
+    const soften = (pts, w, ring) => {
+        let work = pts;
+        for (let pass = 0; pass < 2; pass += 1) {
+            const prev = work, count = prev.length;
+            work = prev.map((p, i) => {
+                if (!w[i])
+                    return p;
+                const span = ring ? reach : Math.min(reach, i, count - 1 - i);
+                if (!span)
+                    return p;
+                let x = 0, y = 0;
+                for (let j = -span; j <= span; j += 1) {
+                    const q = prev[(i + j + count) % count];
+                    x += q.x;
+                    y += q.y;
+                }
+                x /= span * 2 + 1;
+                y /= span * 2 + 1;
+                return { x: p.x + (x - p.x) * w[i], y: p.y + (y - p.y) * w[i] };
+            });
+        }
+        return work;
+    };
+    let anchors = path.anchors.map((a) => ({ ...a }));
+    let samples = drag.samples, dist = drag.dist;
+    if (path.closed && touched.every(Boolean)) {
+        // The whole ring: smoothed all round and refitted closed.
+        const pts = [], w = [];
+        samples.forEach((list, i) => list.forEach((p, k) => { if (k < list.length - 1) {
+            pts.push(p);
+            w.push(weight(dist[i][k]));
+        } }));
+        const work = soften(pts, w, true);
+        const fit = (0, exports.fitCurve)(work.concat([work[0]]), tolerance, { unit, corners: false });
+        if (fit.length < 3)
+            return path;
+        const end = fit[fit.length - 1];
+        return { ...path, anchors: [{ ...fit[0], inX: end.inX, inY: end.inY }, ...fit.slice(1, -1)] };
+    }
+    if (path.closed && touched[n - 1]) {
+        // A run on the closing segment: turn the ring so that it ends with an untouched segment (no run then wraps round).
+        const r = touched.indexOf(false) + 1;
+        const turn = (list) => list.slice(r).concat(list.slice(0, r));
+        anchors = turn(anchors);
+        samples = turn(samples);
+        dist = turn(dist);
+        touched = turn(touched);
+    }
+    // Runs of touched segments, last first, so the anchors before each run keep their places while it is replaced.
+    const runs = [];
+    for (let i = 0; i < n; i += 1) {
+        if (!touched[i])
+            continue;
+        if (runs.length && runs[runs.length - 1][1] === i - 1)
+            runs[runs.length - 1][1] = i;
+        else
+            runs.push([i, i]);
+    }
+    for (const [first, last] of runs.reverse()) {
+        const pts = [], w = [];
+        for (let i = first; i <= last; i += 1)
+            samples[i].forEach((p, k) => { if (i === first || k > 0) {
+                pts.push(p);
+                w.push(weight(dist[i][k]));
+            } });
+        w[0] = 0;
+        w[w.length - 1] = 0; // the run's end points stay where they are
+        const fit = (0, exports.fitCurve)(soften(pts, w, false), tolerance, { unit, corners: false });
+        if (fit.length < 2)
+            continue;
+        const startIndex = first, endIndex = (last + 1) % anchors.length;
+        const start = anchors[startIndex], end = anchors[endIndex];
+        const head = { ...start, outX: fit[0].outX - fit[0].x + start.x, outY: fit[0].outY - fit[0].y + start.y };
+        const tailFit = fit[fit.length - 1];
+        const tail = { ...end, inX: tailFit.inX - tailFit.x + end.x, inY: tailFit.inY - tailFit.y + end.y };
+        const middle = fit.slice(1, -1);
+        if (endIndex <= startIndex)
+            continue; // cannot happen once the ring is turned
+        anchors = [...anchors.slice(0, startIndex), head, ...middle, tail, ...anchors.slice(endIndex + 1)];
+    }
+    return { ...path, anchors };
+};
+exports.smoothResult = smoothResult;
 // ---- Circle tool: an oval in a box, with Animate's Oval options (start / end angle, inner radius, close path).
 exports.OVAL_DEFAULTS = { start: 0, end: 0, inner: 0, close: true };
 /** Anchors along an elliptical arc (angles in radians, clockwise on screen from 3 o'clock), at most 90° per curve. The two ends have no outer handle. */
@@ -2671,6 +2946,99 @@ const rectPaths = (box, options) => {
     return [{ anchors: merged, closed: true }];
 };
 exports.rectPaths = rectPaths;
+exports.POLYGON_DEFAULTS = { sides: 6 };
+exports.STAR_DEFAULTS = { points: 5, inner: 38 };
+exports.GRID_DEFAULTS = { rows: 5, cols: 5 };
+const clampInt = (value, low, high) => Math.max(low, Math.min(high, Math.round(Number.isFinite(value) ? value : low)));
+/** A regular polygon of radius 1 about (0, 0) with a flat edge at the bottom (Illustrator: a hexagon has flat top and bottom, a pentagon a point up). */
+const unitPolygon = (sides) => {
+    const n = clampInt(sides, 3, 100);
+    return Array.from({ length: n }, (_, k) => { const a = Math.PI / 2 + Math.PI / n + (2 * Math.PI * k) / n; return { x: Math.cos(a), y: Math.sin(a) }; });
+};
+/** A star of outer radius 1 about (0, 0), its first point straight up; the inner points at `inner` % of the radius. */
+const unitStar = (points, inner) => {
+    const n = clampInt(points, 3, 100), r = Math.max(1, Math.min(99, Number.isFinite(inner) ? inner : 38)) / 100;
+    return Array.from({ length: n * 2 }, (_, k) => { const a = -Math.PI / 2 + (Math.PI * k) / n, radius = k % 2 ? r : 1; return { x: radius * Math.cos(a), y: radius * Math.sin(a) }; });
+};
+const boundsOf = (pts) => {
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
+};
+/** The points stretched so their bounds fill the box exactly. */
+const fitToBox = (pts, box) => {
+    const b = boundsOf(pts), lx = Math.min(box.x0, box.x1), ly = Math.min(box.y0, box.y1);
+    const sx = Math.abs(box.x1 - box.x0) / Math.max(1e-9, b.maxX - b.minX), sy = Math.abs(box.y1 - box.y0) / Math.max(1e-9, b.maxY - b.minY);
+    return pts.map((p) => ({ x: lx + (p.x - b.minX) * sx, y: ly + (p.y - b.minY) * sy }));
+};
+const closedCorners = (pts) => ({ anchors: pts.map((p) => (0, exports.cornerAnchor)(p.x, p.y)), closed: true });
+const tooSmall = (box) => Math.abs(box.x1 - box.x0) < 1e-6 || Math.abs(box.y1 - box.y0) < 1e-6;
+/** The width ÷ height of the regular shape (what Shift keeps while dragging, so the polygon or star stays regular). */
+const polygonAspect = (options) => { const b = boundsOf(unitPolygon(options.sides)); return (b.maxX - b.minX) / (b.maxY - b.minY); };
+exports.polygonAspect = polygonAspect;
+const starAspect = (options) => { const b = boundsOf(unitStar(options.points, options.inner)); return (b.maxX - b.minX) / (b.maxY - b.minY); };
+exports.starAspect = starAspect;
+/** The box of a regular polygon / star of this radius centred on a point (a click with the tool: Illustrator's Polygon / Star box). */
+const regularBox = (kind, options, centre, radius) => {
+    const pts = kind === "polygon" ? unitPolygon(options.sides) : unitStar(options.points, options.inner);
+    const b = boundsOf(pts);
+    return { x0: centre.x + b.minX * radius, y0: centre.y + b.minY * radius, x1: centre.x + b.maxX * radius, y1: centre.y + b.maxY * radius };
+};
+exports.regularBox = regularBox;
+/** The path of a polygon drawn in a box: all corner points, the polygon stretched to fill the box. */
+const polygonPaths = (box, options) => (tooSmall(box) ? [] : [closedCorners(fitToBox(unitPolygon(options.sides), box))]);
+exports.polygonPaths = polygonPaths;
+/** The path of a star drawn in a box: outer and inner corner points, stretched to fill the box. */
+const starPaths = (box, options) => (tooSmall(box) ? [] : [closedCorners(fitToBox(unitStar(options.points, options.inner), box))]);
+exports.starPaths = starPaths;
+/** A rectangular grid in a box: the frame (one closed rectangle, which takes the fill) and its dividers as open lines, evenly spaced. */
+const gridPaths = (box, options) => {
+    if (tooSmall(box))
+        return [];
+    const lx = Math.min(box.x0, box.x1), hx = Math.max(box.x0, box.x1), ly = Math.min(box.y0, box.y1), hy = Math.max(box.y0, box.y1);
+    const rows = clampInt(options.rows, 0, 100), cols = clampInt(options.cols, 0, 100);
+    const list = [closedCorners([{ x: lx, y: ly }, { x: hx, y: ly }, { x: hx, y: hy }, { x: lx, y: hy }])];
+    const line = (a, b) => ({ anchors: [(0, exports.cornerAnchor)(a.x, a.y), (0, exports.cornerAnchor)(b.x, b.y)], closed: false });
+    for (let i = 1; i <= rows; i += 1) {
+        const y = ly + ((hy - ly) * i) / (rows + 1);
+        list.push(line({ x: lx, y }, { x: hx, y }));
+    }
+    for (let i = 1; i <= cols; i += 1) {
+        const x = lx + ((hx - lx) * i) / (cols + 1);
+        list.push(line({ x, y: ly }, { x, y: hy }));
+    }
+    return list;
+};
+exports.gridPaths = gridPaths;
+/** A straight line from (x0, y0) to (x1, y1): two corner points, open. */
+const linePaths = (box) => (Math.hypot(box.x1 - box.x0, box.y1 - box.y0) < 1e-6 ? [] : [{ anchors: [(0, exports.cornerAnchor)(box.x0, box.y0), (0, exports.cornerAnchor)(box.x1, box.y1)], closed: false }]);
+exports.linePaths = linePaths;
+/** The box of a drag that keeps a width ÷ height (Shift with the Polygon / Star tool); Option draws it out from the press. */
+const aspectBox = (a, b, aspect, fromCentre) => {
+    let dx = b.x - a.x, dy = b.y - a.y;
+    if (aspect && aspect > 0) {
+        // The bigger of the two ways the pointer went sets the size, the other follows the shape's proportions.
+        const w = Math.max(Math.abs(dx), Math.abs(dy) * aspect), h = w / aspect;
+        dx = Math.sign(dx || 1) * w;
+        dy = Math.sign(dy || 1) * h;
+    }
+    return fromCentre ? { x0: a.x - dx, y0: a.y - dy, x1: a.x + dx, y1: a.y + dy } : { x0: a.x, y0: a.y, x1: a.x + dx, y1: a.y + dy };
+};
+exports.aspectBox = aspectBox;
+/** A Line-tool drag: from the press to the pointer; Shift keeps it to 45° steps, Option draws it out both ways from the press (Illustrator). */
+const lineBox = (a, b, snap, fromCentre) => {
+    let dx = b.x - a.x, dy = b.y - a.y;
+    if (snap) {
+        const length = Math.hypot(dx, dy), step = Math.PI / 4, angle = Math.round(Math.atan2(dy, dx) / step) * step;
+        dx = length * Math.cos(angle);
+        dy = length * Math.sin(angle);
+        if (Math.abs(dx) < 1e-9)
+            dx = 0;
+        if (Math.abs(dy) < 1e-9)
+            dy = 0;
+    }
+    return fromCentre ? { x0: a.x - dx, y0: a.y - dy, x1: a.x + dx, y1: a.y + dy } : { x0: a.x, y0: a.y, x1: a.x + dx, y1: a.y + dy };
+};
+exports.lineBox = lineBox;
 // ---- Direct Selection (Illustrator's A): editing a path's points, handles and segments.
 /** The two points a segment joins (segment i runs from point i to the next; on a closed path the last one runs back to the first). */
 const segmentEnds = (path, index) => [index, (index + 1) % path.anchors.length];
@@ -2688,53 +3056,47 @@ const cutRuns = (runs, closed) => runs
     return { anchors: list, closed };
 });
 /**
- * Delete selected points with the segments that touch them (Illustrator's Delete with the Direct Selection tool):
- * what is left of the path splits into separate open paths.
+ * Delete selected points with the segments that touch them, and selected segments (Illustrator's Delete with the Direct
+ * Selection tool): what is left of the path splits into separate open paths.
  */
-const deleteAnchorsSplit = (path, indices) => {
+const deleteAnchorsSplit = (path, indices, segments = new Set()) => {
     const n = path.anchors.length;
-    if (!indices.size)
+    if (!indices.size && !segments.size)
         return [path];
     if (indices.size >= n)
         return [];
     let order = path.anchors.map((_, i) => i);
     if (path.closed) {
-        // Start just after a deleted point, so every run of points left is in one piece.
-        const first = order.find((i) => indices.has(i));
+        // Start just after a cut, so every run of points left is in one piece.
+        const first = order.find((i) => indices.has(i) || segments.has(i));
         order = [...order.slice(first + 1), ...order.slice(0, first + 1)];
     }
     const runs = [];
     let run = [];
+    const cut = () => { if (run.length)
+        runs.push(run); run = []; };
     for (const i of order) {
         if (indices.has(i)) {
-            if (run.length)
-                runs.push(run);
-            run = [];
+            cut();
+            continue;
         }
-        else
-            run.push(path.anchors[i]);
+        run.push(path.anchors[i]);
+        if (segments.has(i))
+            cut();
     }
-    if (run.length)
-        runs.push(run);
+    cut();
     return cutRuns(runs, false);
 };
 exports.deleteAnchorsSplit = deleteAnchorsSplit;
 /** Delete one segment: an open path splits in two, a closed path opens there. */
-const deleteSegment = (path, index) => {
-    const n = path.anchors.length;
-    if (path.closed) {
-        const start = (index + 1) % n;
-        const order = [...path.anchors.slice(start), ...path.anchors.slice(0, start)];
-        return cutRuns([order], false);
-    }
-    return cutRuns([path.anchors.slice(0, index + 1), path.anchors.slice(index + 1)], false);
-};
+const deleteSegment = (path, index) => (0, exports.deleteAnchorsSplit)(path, new Set(), new Set([index]));
 exports.deleteSegment = deleteSegment;
 /**
  * Drag a segment with the Direct Selection tool: a straight one moves both its points; a curved one bends so the
- * spot that was grabbed (at t) follows the pointer (the two handles take the move, least change first).
+ * spot that was grabbed (at t) follows the pointer (the two handles take the move, least change first; `together`: both
+ * take the same move, so one of Animate's quadratic curves stays one curve instead of being cut into several).
  */
-const dragSegment = (path, index, t, dx, dy) => {
+const dragSegment = (path, index, t, dx, dy, together = false) => {
     const [i, j] = (0, exports.segmentEnds)(path, index);
     const anchors = path.anchors.map((a) => ({ ...a }));
     const a = anchors[i], b = anchors[j];
@@ -2748,8 +3110,9 @@ const dragSegment = (path, index, t, dx, dy) => {
     }
     const tt = Math.max(0.05, Math.min(0.95, t));
     const w1 = 3 * (1 - tt) * (1 - tt) * tt, w2 = 3 * (1 - tt) * tt * tt, k = 1 / (w1 * w1 + w2 * w2);
-    anchors[i] = { ...a, outX: a.outX + dx * w1 * k, outY: a.outY + dy * w1 * k };
-    anchors[j] = { ...anchors[j], inX: b.inX + dx * w2 * k, inY: b.inY + dy * w2 * k };
+    const k1 = together ? 1 / (w1 + w2) : w1 * k, k2 = together ? k1 : w2 * k;
+    anchors[i] = { ...a, outX: a.outX + dx * k1, outY: a.outY + dy * k1 };
+    anchors[j] = { ...anchors[j], inX: b.inX + dx * k2, inY: b.inY + dy * k2 };
     return { ...path, anchors };
 };
 exports.dragSegment = dragSegment;
@@ -2794,6 +3157,54 @@ const liveCornerKnobs = (rect, minimum) => {
     });
 };
 exports.liveCornerKnobs = liveCornerKnobs;
+/**
+ * Join (⌘J, Illustrator's Object › Path › Join) for open paths given in one coordinate space:
+ * one path is closed (its ends merge into one point when they touch); several are chained into one, each step
+ * joining the two nearest free ends, with a straight segment between them, or merging them into one point when
+ * they touch (within `touch`). The curves stay as they were; only the new segment is straight.
+ */
+const joinOpenPaths = (paths, touch = 0.5) => {
+    const noOut = (a) => ({ ...a, outX: a.x, outY: a.y });
+    const noIn = (a) => ({ ...a, inX: a.x, inY: a.y });
+    const merge = (end, start) => ({ x: end.x, y: end.y, inX: end.inX, inY: end.inY, outX: start.outX - start.x + end.x, outY: start.outY - start.y + end.y });
+    if (paths.length === 1) {
+        const anchors = paths[0].anchors.slice();
+        const first = anchors[0], last = anchors[anchors.length - 1];
+        if (anchors.length > 2 && Math.hypot(first.x - last.x, first.y - last.y) <= touch)
+            anchors.splice(0, 1, merge(last, first)), anchors.pop();
+        else
+            anchors.splice(0, 1, noIn(first)), anchors.splice(anchors.length - 1, 1, noOut(anchors[anchors.length - 1]));
+        return { anchors, closed: true };
+    }
+    let current = paths[0];
+    const rest = paths.slice(1);
+    while (rest.length) {
+        let best = { distance: Infinity, other: 0, fromStart: false, toEnd: false };
+        const ends = (path) => [path.anchors[0], path.anchors[path.anchors.length - 1]];
+        const [cs, ce] = ends(current);
+        rest.forEach((path, other) => {
+            const [os, oe] = ends(path);
+            for (const [fromStart, a] of [[true, cs], [false, ce]])
+                for (const [toEnd, b] of [[false, os], [true, oe]]) {
+                    const distance = Math.hypot(a.x - b.x, a.y - b.y);
+                    if (distance < best.distance)
+                        best = { distance, other, fromStart, toEnd };
+                }
+        });
+        const head = best.fromStart ? (0, exports.reversePath)(current) : current;
+        const tail = best.toEnd ? (0, exports.reversePath)(rest[best.other]) : rest[best.other];
+        rest.splice(best.other, 1);
+        const touching = best.distance <= touch;
+        current = {
+            closed: false,
+            anchors: touching
+                ? [...head.anchors.slice(0, -1), merge(head.anchors[head.anchors.length - 1], tail.anchors[0]), ...tail.anchors.slice(1)]
+                : [...head.anchors.slice(0, -1), noOut(head.anchors[head.anchors.length - 1]), noIn(tail.anchors[0]), ...tail.anchors.slice(1)],
+        };
+    }
+    return current;
+};
+exports.joinOpenPaths = joinOpenPaths;
 
 };
 defs["lib/fonts"] = function (exports, require) {
@@ -2805,7 +3216,7 @@ defs["lib/fonts"] = function (exports, require) {
  * ensureFontFace). Keep FONT_CSS and the Google link in public/render-harness.html in sync.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ensureFontFace = exports.closestFace = exports.parseStyleName = exports.styleName = exports.GOOGLE_FONTS_HREF = exports.fontCss = exports.FONT_OPTIONS = exports.BUILTIN_FAMILIES = exports.DEFAULT_FONT = void 0;
+exports.ensureFontFace = exports.closestFace = exports.parseStyleName = exports.styleName = exports.googleFaceCssUrl = exports.GOOGLE_FONTS_HREF = exports.fontCss = exports.FONT_OPTIONS = exports.BUILTIN_FAMILIES = exports.DEFAULT_FONT = void 0;
 exports.DEFAULT_FONT = "Arial";
 const both = (weights) => weights.flatMap((weight) => [{ weight, italic: false }, { weight, italic: true }]);
 const upright = (weights) => weights.map((weight) => ({ weight, italic: false }));
@@ -2847,6 +3258,18 @@ const googleFamily = (font) => {
     return `family=${name}:ital,wght@${pairs.map((face) => `${face.italic ? 1 : 0},${face.weight}`).join(";")}`;
 };
 exports.GOOGLE_FONTS_HREF = `https://fonts.googleapis.com/css2?${BUILTIN.filter((font) => font.google).map(googleFamily).join("&")}&display=swap`;
+/** One style of a built-in Google font: its css2 address (its @font-face rules list the font files, one per alphabet), or null. */
+const googleFaceCssUrl = (name, weight, italic) => {
+    const font = BUILTIN.find((item) => item.name === name && item.google);
+    if (!font)
+        return null;
+    const face = (0, exports.closestFace)(font.faces, weight, italic);
+    const family = font.name.replace(/ /g, "+");
+    return font.faces.some((item) => item.italic)
+        ? `https://fonts.googleapis.com/css2?family=${family}:ital,wght@${face.italic ? 1 : 0},${face.weight}`
+        : `https://fonts.googleapis.com/css2?family=${family}:wght@${face.weight}`;
+};
+exports.googleFaceCssUrl = googleFaceCssUrl;
 const WEIGHT_NAMES = { 100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black" };
 /** "Light Italic", "Regular", "Italic", "Bold"… (Illustrator's style names). */
 const styleName = (weight, italic) => {
@@ -8224,5 +8647,5 @@ exports.isLayerEditEmpty = isLayerEditEmpty;
 };
 
   var render = require("lib/scene/render"), doc = require("lib/scene/document");
-  window.CBScene = { toScene: doc.toScene, prepareScene: render.prepareScene, drawScene: render.drawScene, fontsHref: require("lib/fonts").GOOGLE_FONTS_HREF };
+  window.CBScene = { setSceneFps: require("lib/frameRate").setSceneFps, toScene: doc.toScene, prepareScene: render.prepareScene, drawScene: render.drawScene, fontsHref: require("lib/fonts").GOOGLE_FONTS_HREF };
 })();

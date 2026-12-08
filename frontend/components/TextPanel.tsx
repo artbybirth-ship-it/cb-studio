@@ -71,7 +71,7 @@ function TextNumber({ icon, label, value, unit, presets, autoLabel, min, max, st
 }
 
 /** Four lines of text, the second shorter, set left / centre / right. */
-const AlignIcon = ({ align }: { align: "left" | "center" | "right" }) => (
+export const AlignIcon = ({ align }: { align: "left" | "center" | "right" }) => (
   <svg viewBox="0 0 24 20" aria-hidden="true">
     {[20, 14, 20, 20].map((width, index) => {
       const x = align === "left" ? 2 : align === "right" ? 22 - width : 12 - width / 2;

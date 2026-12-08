@@ -10,7 +10,8 @@ const Cell = ({ children }: { children: ReactNode }) => (
 const R = ({ x, y, w, h }: { x: number; y: number; w: number; h: number }) => <rect x={x} y={y} width={w} height={h} rx=".95" stroke="none" />;
 const L = ({ x1, y1, x2, y2 }: { x1: number; y1: number; x2: number; y2: number }) => <line x1={x1} y1={y1} x2={x2} y2={y2} fill="none" />;
 
-const icons: Record<string, ReactNode> = {
+/** Also the Control bar's. */
+export const icons: Record<string, ReactNode> = {
   left: <Cell><L x1={10.34} y1={4.92} x2={10.34} y2={21.82} /><R x={12.05} y={6.17} w={9.81} h={5.93} /><R x={12.05} y={14.64} w={15.81} h={5.93} /></Cell>,
   hcenter: <Cell><L x1={18.69} y1={4.44} x2={18.69} y2={23.34} /><R x={13.78} y={7.01} w={9.81} h={5.93} /><R x={10.78} y={14.84} w={15.81} h={5.93} /></Cell>,
   right: <Cell><L x1={27.12} y1={4.92} x2={27.12} y2={21.82} /><R x={15.6} y={6.17} w={9.81} h={5.93} /><R x={9.6} y={14.64} w={15.81} h={5.93} /></Cell>,

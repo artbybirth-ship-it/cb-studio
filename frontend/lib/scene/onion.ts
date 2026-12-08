@@ -7,10 +7,10 @@
  * opacity.
  */
 import type { EditorObject } from "@/types";
+import { sceneFps as FPS } from "../frameRate";
 import { inLayerSpan, isGroupRow, rowMembersOf, timelineRows } from "../layerRows";
 import { drawSceneWith, type PreparedScene } from "./render";
 
-const FPS = 30;
 export type OnionGhost = { frame: number; color: string; alpha: number };
 export type OnionSkin = {
   ghosts: OnionGhost[];

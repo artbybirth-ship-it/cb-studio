@@ -5,7 +5,7 @@ The throwaway scene gets the source's first character (Sardar, plain). Its pose 
 on the scene, with the scene's canvas (its size, the stage and the pasteboard) showing around it, and the scene's own drawing of the
 character standing aside. ⌘+ / ⌘− / ⌘0 / ⌘1, the zoom box, the wheel and Space-drag move the scene's canvas and the pose with it; a part
 is picked and dragged where it shows at any zoom. A part stepped into opens where it sits. Leaving the pose keeps the canvas's zoom.
-Enter / Return plays and pauses the pose (the scene outside it).
+A tap of Space plays and pauses the pose (the scene outside it).
 """
 import base64, io, json, math, os, subprocess, sys, time, urllib.request, websocket
 from pose_view import pose_rect
@@ -216,32 +216,32 @@ try:
     check("the canvas keeps the zoom it had in the pose (as in Animate)", percent() == inside_percent, f"{inside_percent} -> {percent()}")
     key("0", "Digit0", 48, 4)
 
-    # ---- Enter / Return plays and pauses the pose, as its timeline's play button does; outside it plays the scene
+    # ---- Space plays and pauses the pose, as its timeline's play button does; outside it plays the scene
     check("the pose opens again", enter())
     time.sleep(1)
     POSE_PLAY = "document.querySelector('[data-testid=native-timeline-host] button.cb-head-play')?.getAttribute('aria-label')"
     POSE_FRAME = "document.querySelector('[data-testid=native-timeline-host] .cb-symbol-counter')?.textContent"
     blur()
     f0 = js(POSE_FRAME)
-    key("Enter", "Enter", 13)
-    check("Enter inside the pose plays it", js(POSE_PLAY) == "Pause", str(js(POSE_PLAY)))
+    key(" ", "Space", 32)
+    check("Space inside the pose plays it", js(POSE_PLAY) == "Pause", str(js(POSE_PLAY)))
     time.sleep(1)
     check("...and its frame moves on", js(POSE_FRAME) != f0, f"{f0} -> {js(POSE_FRAME)}")
-    key("Enter", "Enter", 13)
+    key(" ", "Space", 32)
     held_frame = js(POSE_FRAME); time.sleep(0.6)
-    check("Enter again pauses it", js(POSE_PLAY) == "Play" and js(POSE_FRAME) == held_frame, f"{js(POSE_PLAY)} {held_frame} -> {js(POSE_FRAME)}")
-    # A press on the play button leaves it focused: Enter then still toggles once (not the button's click as well).
+    check("Space again pauses it", js(POSE_PLAY) == "Play" and js(POSE_FRAME) == held_frame, f"{js(POSE_PLAY)} {held_frame} -> {js(POSE_FRAME)}")
+    # A press on the play button leaves it focused: Space then still toggles once (not the button's click as well).
     js("document.querySelector('[data-testid=native-timeline-host] button.cb-head-play').click()"); time.sleep(0.3)
     js("document.querySelector('[data-testid=native-timeline-host] button.cb-head-play').focus()")
-    key("Enter", "Enter", 13)
-    check("with the play button focused, Enter pauses once", js(POSE_PLAY) == "Play", str(js(POSE_PLAY)))
+    key(" ", "Space", 32)
+    check("with the play button focused, Space pauses once", js(POSE_PLAY) == "Play", str(js(POSE_PLAY)))
     blur(); key("Escape", "Escape", 27); key("Escape", "Escape", 27)
     wait(f"!{IN}", 10); time.sleep(0.5)
-    SCENE_PLAY = "document.querySelector('button.cb-head-play[title=\"Play / Stop (Enter)\"]')?.getAttribute('aria-label')"
-    blur(); key("Enter", "Enter", 13)
-    check("outside the pose Enter plays the scene", js(SCENE_PLAY) == "Pause", str(js(SCENE_PLAY)))
-    key("Enter", "Enter", 13)
-    check("...and Enter stops it", js(SCENE_PLAY) == "Play", str(js(SCENE_PLAY)))
+    SCENE_PLAY = "document.querySelector('button.cb-head-play[title=\"Play / Stop (Space)\"]')?.getAttribute('aria-label')"
+    blur(); key(" ", "Space", 32)
+    check("outside the pose Space plays the scene", js(SCENE_PLAY) == "Pause", str(js(SCENE_PLAY)))
+    key(" ", "Space", 32)
+    check("...and Space stops it", js(SCENE_PLAY) == "Play", str(js(SCENE_PLAY)))
 finally:
     chrome.kill()
 print("FAILED: " + ", ".join(failed) if failed else "ALL PASSED")

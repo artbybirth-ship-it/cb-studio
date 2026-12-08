@@ -3,17 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { DrawPath, EditorObject, RectOptions } from "@/types";
 import { AI_BLUE, CURSORS, type CursorKind, type OverlayInput } from "@/lib/drawCursors";
-import { deleteAnchorsSplit, deleteSegment, dragSegment, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, pathsBounds, segmentEnds, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
+import { deleteAnchorsSplit, dragSegment, drawingLineScale, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, pathsBounds, segmentEnds, segmentsInBox, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
 import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
 import { isTypingTarget } from "@/lib/typingTarget";
 
-/** A selected point: `${drawing id}|${path index}|${point index}`. */
+/** A selected point or segment (segment i starts at point i): `${drawing id}|${path index}|${index}`. */
 const keyOf = (id: string, p: number, i: number) => `${id}|${p}|${i}`;
 const parseKey = (key: string) => {
   const b = key.lastIndexOf("|"), a = key.lastIndexOf("|", b - 1);
   return { id: key.slice(0, a), p: Number(key.slice(a + 1, b)), i: Number(key.slice(b + 1)) };
 };
-type Seg = { id: string; p: number; i: number };
 type Box = { x0: number; y0: number; x1: number; y1: number };
 type Radii = RectOptions["radii"];
 
@@ -37,17 +36,22 @@ type Props = {
   onMoveMany?: (moves: Move[]) => void;
   /** A click on a character, picture or text below goes on to it (the scene); off inside a character, where there is nothing below. */
   forwardClicks?: boolean;
-  /** Which drawings make up the filled shape under this point (inside a character, where shapes are not page elements); else the page is asked. */
-  hitShape?: (world: Pt) => string[] | null;
+  /**
+   * What is painted under this point (inside a character, where shapes are not page elements; else the page is asked): the drawings
+   * that make up the filled shape there, or the one drawing whose line it is.
+   */
+  hitShape?: (world: Pt) => { inside: string[] } | { line: string } | null;
+  /** Whether this spot of a drawing's line (on the stage) is hidden behind other art: a click there is the other art's (Illustrator). */
+  covered?: (id: string, at: Pt) => boolean;
   /** Fed from outside (inside a pose): the layer does not catch the pointer; its handlers go here, and its cursor to onCursor. */
   inputRef?: React.MutableRefObject<OverlayInput | null>;
   onCursor?: (cursor: string) => void;
 };
 
 type Drag =
-  | { kind: "points"; start: Pt; base: Record<string, DrawPath[]>; keys: Set<string>; moved: boolean; delta: Pt }
-  | { kind: "handle"; id: string; p: number; i: number; side: "in" | "out"; base: DrawPath[]; moved: boolean }
-  | { kind: "segment"; id: string; p: number; i: number; t: number; start: Pt; base: DrawPath[]; moved: boolean }
+  | { kind: "points"; start: Pt; base: Record<string, DrawPath[]>; keys: Set<string>; only?: string; moved: boolean; delta: Pt }
+  | { kind: "handle"; id: string; p: number; i: number; side: "in" | "out"; start: Pt; base: DrawPath[]; moved: boolean }
+  | { kind: "segment"; id: string; p: number; i: number; t: number; start: Pt; base: Record<string, DrawPath[]>; keys: Set<string>; segs: Set<string>; alone: boolean; moved: boolean }
   | { kind: "marquee"; start: Pt; additive: boolean; box: Box | null }
   | { kind: "corner"; id: string; index: number; start: Pt; startLocal: Pt; startRadius: number; sign: number; single: boolean; limit: number; dx: number; dy: number; radii: Radii; moved: boolean }
   | { kind: "forwarded"; target: Element; start: Pt; moved: boolean };
@@ -82,22 +86,25 @@ const splitWhole = (keys: Set<string>, moved: Record<string, DrawPath[]>, list: 
 };
 
 /**
- * Illustrator's Direct Selection tool (A) over the stage: click a point (filled when selected) or a segment, Shift adds,
- * a marquee on the empty canvas picks the points inside it, a click inside a shape picks all its points. Drag points to
+ * Illustrator's Direct Selection tool (A) over the stage: click a point (filled when selected) or a segment (anywhere on its
+ * painted line), Shift adds, a marquee on the empty canvas picks the points inside it and the segments it crosses, a click on
+ * a shape's fill picks all its points. Drag points to
  * move them, a handle to bend (a smooth point's other handle turns with it; Option breaks it), a segment to reshape it.
  * Arrows nudge, Delete removes points with their segments (the path splits) or a segment (the path opens).
  * Characters, pictures and text under the pointer still select and move as before.
  */
-export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, paintedUnder, hitShape, inputRef, onCursor }: Props) {
+export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, paintedUnder, hitShape, covered, inputRef, onCursor }: Props) {
   const pxOf = (px: number) => px / Math.max(0.02, zoom);
   const grip = pxOf(2.5), dot = pxOf(2.6), line = pxOf(1), hitRadius = pxOf(7);
   const [points, setPoints] = useState<Set<string>>(new Set());
-  const [segment, setSegment] = useState<Seg | null>(null);
+  const [segments, setSegments] = useState<Set<string>>(new Set());
   const [live, setLiveState] = useState<Record<string, DrawPath[]> | null>(null);
   const [marquee, setMarquee] = useState<Box | null>(null);
   const [hover, setHover] = useState<{ cursor: CursorKind; id: string | null }>({ cursor: "direct", id: null });
   const [picked, setPicked] = useState<{ id: string; index: number } | null>(null);
   const drag = useRef<Drag | null>(null);
+  /** The drag as it now is, for the release: a quick one ends before its last move has been drawn. */
+  const liveNow = useRef<Record<string, DrawPath[]> | null>(null);
 
   const drawingsRef = useRef(drawings);
   drawingsRef.current = drawings;
@@ -105,17 +112,53 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   const byId = (id: string) => drawingsRef.current.find((item) => item.id === id);
   const pathsOf = (item: EditorObject): DrawPath[] => live?.[item.id] ?? item.paths ?? [];
   const shown = drawings.filter((item) => selectedIds.includes(item.id));
-  // Points of layers that are no longer selected (or no longer there) drop out of the selection.
-  const valid = new Set([...points].filter((key) => { const { id, p, i } = parseKey(key); const item = byId(id); return Boolean(item && selectedIds.includes(id) && item.paths?.[p]?.anchors[i]); }));
-  const seg = segment && selectedIds.includes(segment.id) && byId(segment.id)?.paths?.[segment.p] ? segment : null;
-  const state = useRef({ valid, seg, drawings, onEdit, onMoveMany });
-  state.current = { valid, seg, drawings, onEdit, onMoveMany };
+  // Points and segments of layers that are no longer selected (or no longer there) drop out of the selection.
+  const there = (key: string, segmentKey: boolean) => {
+    const { id, p, i } = parseKey(key), path = selectedIds.includes(id) ? byId(id)?.paths?.[p] : undefined;
+    return Boolean(path && path.anchors[i] && (!segmentKey || path.closed || i < path.anchors.length - 1));
+  };
+  const valid = new Set([...points].filter((key) => there(key, false)));
+  const segs = new Set([...segments].filter((key) => there(key, true)));
+  const state = useRef({ valid, segs, drawings, onEdit, onMoveMany });
+  state.current = { valid, segs, drawings, onEdit, onMoveMany };
+  // Drawings picked whole (every point): they show no handles (Illustrator).
+  const whole = new Set(shown.filter((item) => (item.paths || []).every((path, p) => path.anchors.every((_, i) => valid.has(keyOf(item.id, p, i))))).map((item) => item.id));
 
-  const setLive = (next: Record<string, DrawPath[]> | null) => { setLiveState(next); onLive(next); };
+  const setLive = (next: Record<string, DrawPath[]> | null) => { liveNow.current = next; setLiveState(next); onLive(next); };
   useEffect(() => () => onLive(null), []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Inside a character an edited curve can come back as several (Animate's quadratics): what was picked is found again by its place.
+  const refind = useRef<Record<string, DrawPath[]> | null>(null);
+  useEffect(() => {
+    const was = refind.current;
+    refind.current = null;
+    if (!was) return;
+    const changed = Object.keys(was).filter((id) => byId(id)?.paths?.some((path, p) => path.anchors.length !== was[id][p]?.anchors.length));
+    if (!changed.length) return;
+    const spotOf = (id: string, p: number, i: number) => {
+      const at = was[id]?.[p]?.anchors[i];
+      const path = byId(id)?.paths?.[p];
+      return at && path ? hitAnchor(path, at, 0.01) : -1;
+    };
+    const move = (keys: Set<string>, each: (id: string, p: number, i: number) => number[]) => new Set([...keys].flatMap((key) => {
+      const { id, p, i } = parseKey(key);
+      return changed.includes(id) ? each(id, p, i).map((to) => keyOf(id, p, to)) : [key];
+    }));
+    setPoints((keys) => move(keys, (id, p, i) => [spotOf(id, p, i)].filter((to) => to >= 0)));
+    setSegments((keys) => move(keys, (id, p, i) => {
+      const before = was[id]?.[p], path = byId(id)?.paths?.[p];
+      if (!before || !path) return [];
+      const from = spotOf(id, p, i), to = spotOf(id, p, segmentEnds(before, i)[1]), n = path.anchors.length;
+      if (from < 0 || to < 0) return [];
+      const run: number[] = [];
+      for (let k = from; k !== to && run.length < n; k = (k + 1) % n) run.push(k);
+      return run;
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawings]);
+
   // While points or a segment are selected, Delete and the arrows are theirs, not the layers' (see EditorShell).
-  const owns = valid.size > 0 || Boolean(seg);
+  const owns = valid.size > 0 || segs.size > 0;
   useEffect(() => {
     if (owns) document.body.dataset.cbPoints = "1";
     else delete document.body.dataset.cbPoints;
@@ -123,9 +166,9 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   }, [owns]);
 
   /** Which drawing points the selection moves (a selected segment moves its two points). */
-  const movingKeys = (keys: Set<string>, segNow: Seg | null) => {
+  const movingKeys = (keys: Set<string>, segKeys: Set<string>) => {
     const out = new Set(keys);
-    if (segNow) { const item = byId(segNow.id); const path = item?.paths?.[segNow.p]; if (path) segmentEnds(path, segNow.i).forEach((i) => out.add(keyOf(segNow.id, segNow.p, i))); }
+    segKeys.forEach((key) => { const { id, p, i } = parseKey(key); const path = byId(id)?.paths?.[p]; if (path) segmentEnds(path, i).forEach((end) => out.add(keyOf(id, p, end))); });
     return out;
   };
   /** The paths of each drawing with these points moved by a world-space step. */
@@ -145,28 +188,26 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target)) return;
-      const { valid: keys, seg: segNow, drawings: list, onEdit: edit, onMoveMany: moveMany } = state.current;
-      if (!keys.size && !segNow) return;
+      const { valid: keys, segs: segNow, drawings: list, onEdit: edit, onMoveMany: moveMany } = state.current;
+      if (!keys.size && !segNow.size) return;
       const steps: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        const ids = new Set([...keys].map((k) => parseKey(k).id));
-        if (segNow) ids.add(segNow.id);
+        const ids = new Set([...keys, ...segNow].map((k) => parseKey(k).id));
         const edits: [string, DrawPath[] | null][] = [];
         ids.forEach((id) => {
           const item = list.find((entry) => entry.id === id);
           if (!item) return;
           const next: DrawPath[] = [];
           (item.paths || []).forEach((path, p) => {
-            if (segNow && segNow.id === id && segNow.p === p && !keys.size) { next.push(...deleteSegment(path, segNow.i)); return; }
-            const gone = new Set(path.anchors.map((_, i) => i).filter((i) => keys.has(keyOf(id, p, i))));
-            next.push(...(gone.size ? deleteAnchorsSplit(path, gone) : [path]));
+            const of = (set: Set<string>) => new Set(path.anchors.map((_, i) => i).filter((i) => set.has(keyOf(id, p, i))));
+            next.push(...deleteAnchorsSplit(path, of(keys), of(segNow)));
           });
           edits.push([id, next.length ? next : null]);
         });
         setPoints(new Set());
-        setSegment(null);
+        setSegments(new Set());
         commitMany(edits, edit);
         return;
       }
@@ -190,47 +231,69 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   /** Is this handle shown (and so draggable)? The selected points' handles, the handles facing them, and a selected segment's. */
   const handleShown = (id: string, p: number, path: DrawPath, i: number, side: "in" | "out") => {
     const n = path.anchors.length;
-    // Illustrator: a point's handles (and the near handles of its two segments) show only while it is the one point selected;
-    // a whole shape or several points show just their filled squares.
-    if (valid.size === 1) {
-      if (valid.has(keyOf(id, p, i))) return true;
-      const next = path.closed ? (i + 1) % n : i + 1, prev = path.closed ? (i - 1 + n) % n : i - 1;
-      if (side === "out" && next < n && valid.has(keyOf(id, p, next))) return true;
-      if (side === "in" && prev >= 0 && valid.has(keyOf(id, p, prev))) return true;
-    }
-    if (seg && seg.id === id && seg.p === p) { const [a, b] = segmentEnds(path, seg.i); return (i === a && side === "out") || (i === b && side === "in"); }
-    return false;
+    const [from, to] = side === "out" ? [i, path.closed ? (i + 1) % n : i + 1] : [path.closed ? (i - 1 + n) % n : i - 1, i];
+    if (!whole.has(id) && valid.has(keyOf(id, p, i))) return true;
+    if (from < 0 || to >= n) return false; // an open path's end has no segment there
+    if (segs.has(keyOf(id, p, from))) return true;
+    // Illustrator: a selected point's handles, and the handles facing it across its two segments; a drawing picked whole shows just
+    // its filled squares.
+    return !whole.has(id) && (valid.has(keyOf(id, p, from)) || valid.has(keyOf(id, p, to)));
   };
   const knobsOf = (item: EditorObject) => (item.rect && shown.length === 1 && shown[0].id === item.id && !live ? liveCornerKnobs(item.rect, pxOf(12) / (item.scale || 1)) : []);
 
+  const worldPath = (item: EditorObject, path: DrawPath): DrawPath => ({
+    ...path,
+    anchors: path.anchors.map((a) => { const p = drawingToWorld(item, a), i = drawingToWorld(item, { x: a.inX, y: a.inY }), o = drawingToWorld(item, { x: a.outX, y: a.outY }); return { x: p.x, y: p.y, inX: i.x, inY: i.y, outX: o.x, outY: o.y }; }),
+  });
+  /** A drawing's segment nearest to a point on the stage, within `reach` of it. */
+  type LineHit = Extract<Hit, { kind: "segment" }> & { d: number; at: Pt };
+  const nearestSegment = (item: EditorObject, world: Pt, reach: number): LineHit | null => {
+    let best: LineHit | null = null;
+    pathsOf(item).forEach((path, p) => {
+      const spot = hitSegment(worldPath(item, path), world, best ? best.d : reach);
+      if (spot && (!best || spot.d < best.d)) best = { kind: "segment", id: item.id, p, i: spot.index, t: spot.t, d: spot.d, at: { x: spot.x, y: spot.y } };
+    });
+    return best;
+  };
   const hitAt = (world: Pt): Hit | null => {
+    // On the drawings already picked: the nearest of their points and the handles that show (on a tie, the point).
+    let near: { hit: Hit; d: number } | null = null;
     for (const item of shown) {
       const local = worldToDrawing(item, world), radius = hitRadius / (item.scale || 1);
       const knob = knobsOf(item).findIndex((k) => Math.hypot(k.x - local.x, k.y - local.y) <= radius);
       if (knob >= 0) return { kind: "corner", id: item.id, index: knob };
       const paths = pathsOf(item);
-      for (let p = 0; p < paths.length; p += 1) {
-        const path = paths[p];
-        for (let i = 0; i < path.anchors.length; i += 1) {
-          const a = path.anchors[i];
-          if ((a.outX !== a.x || a.outY !== a.y) && handleShown(item.id, p, path, i, "out") && Math.hypot(a.outX - local.x, a.outY - local.y) <= radius) return { kind: "handle", id: item.id, p, i, side: "out" };
-          if ((a.inX !== a.x || a.inY !== a.y) && handleShown(item.id, p, path, i, "in") && Math.hypot(a.inX - local.x, a.inY - local.y) <= radius) return { kind: "handle", id: item.id, p, i, side: "in" };
-        }
-      }
+      const take = (x: number, y: number, hit: Hit) => { const at = drawingToWorld(item, { x, y }), d = Math.hypot(at.x - world.x, at.y - world.y); if (d <= hitRadius && (!near || d < near.d)) near = { hit, d }; };
+      paths.forEach((path, p) => path.anchors.forEach((a, i) => take(a.x, a.y, { kind: "point", id: item.id, p, i })));
+      paths.forEach((path, p) => path.anchors.forEach((a, i) => {
+        if ((a.outX !== a.x || a.outY !== a.y) && handleShown(item.id, p, path, i, "out")) take(a.outX, a.outY, { kind: "handle", id: item.id, p, i, side: "out" });
+        if ((a.inX !== a.x || a.inY !== a.y) && handleShown(item.id, p, path, i, "in")) take(a.inX, a.inY, { kind: "handle", id: item.id, p, i, side: "in" });
+      }));
     }
-    // Points, then segments: the selected drawings first, then any other (a click on another path's point picks it at once).
-    const order = [...shown, ...drawings.filter((item) => !selectedIds.includes(item.id) && !item.locked)];
-    for (const item of order) {
-      const local = worldToDrawing(item, world), radius = hitRadius / (item.scale || 1);
-      const paths = pathsOf(item);
-      for (let p = 0; p < paths.length; p += 1) { const i = hitAnchor(paths[p], local, radius); if (i >= 0) return { kind: "point", id: item.id, p, i }; }
+    if (near) return (near as { hit: Hit }).hit;
+    // Then the nearest line (one already picked wins unless another is clearly nearer; one hidden behind other art is passed over);
+    // on another drawing's line, its point there.
+    const lines: { hit: LineHit; item: EditorObject; score: number }[] = [];
+    for (const item of [...shown, ...drawings.filter((entry) => !selectedIds.includes(entry.id) && !entry.locked)]) {
+      const hit = nearestSegment(item, world, hitRadius);
+      if (hit) lines.push({ hit, item, score: hit.d - (selectedIds.includes(item.id) ? pxOf(3) : 0) });
     }
-    for (const item of order) {
-      const local = worldToDrawing(item, world), radius = hitRadius / (item.scale || 1);
-      const paths = pathsOf(item);
-      for (let p = 0; p < paths.length; p += 1) { const spot = hitSegment(paths[p], local, radius); if (spot) return { kind: "segment", id: item.id, p, i: spot.index, t: spot.t }; }
-    }
-    return null;
+    const line = lines.sort((a, b) => a.score - b.score).find(({ hit, item }) => selectedIds.includes(item.id) || !covered?.(item.id, hit.at));
+    if (!line) return null;
+    const { hit, item } = line;
+    const i = hitAnchor(worldPath(item, pathsOf(item)[hit.p]), world, hitRadius);
+    return i >= 0 ? { kind: "point", id: hit.id, p: hit.p, i } : hit;
+  };
+  /** A drawing painted under the pointer, away from its path: the segment whose line it is, or null on its fill. */
+  const lineAt = (item: EditorObject, world: Pt): Hit | null => {
+    const spot = nearestSegment(item, world, Infinity);
+    if (!spot) return null;
+    const filled = Boolean(item.fillColor && item.fillColor !== "none" && item.fillColor !== "transparent");
+    const half = item.strokeColor && item.strokeColor !== "none" ? (Number(item.strokeWidth || 0) / 2) * drawingLineScale(item) : 0;
+    if (!filled || spot.d <= half) return spot;
+    const ctx = document.createElement("canvas").getContext("2d");
+    const inFill = ctx?.isPointInPath(new Path2D(pathsOf(item).map((path) => pathD(worldPath(item, path))).join(" ")), world.x, world.y);
+    return inFill ? null : spot;
   };
 
   /** What is under the pointer beneath this layer (a shape's fill, a character, the empty stage). */
@@ -255,10 +318,25 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
     const svg = event.currentTarget;
     const world = clientToWorld(event.clientX, event.clientY);
     const shift = event.shiftKey;
-    const hit = hitAt(world);
+    let hit = hitAt(world);
     lastForward.current = null;
+    let painted: EditorObject | undefined;
+    let under: Element | null = null;
+    let inside: string[] | null = null;
+    if (!hit && hitShape) {
+      const shape = hitShape(world);
+      if (shape && "line" in shape) { const item = byId(shape.line); hit = item ? nearestSegment(item, world, Infinity) : null; }
+      else inside = shape?.inside ?? null;
+    } else if (!hit) {
+      // Picked by what is painted, never by a layer's box (Illustrator).
+      const found = elementUnder(svg as HTMLElement | SVGElement, event.clientX, event.clientY);
+      under = paintedUnder ? paintedUnder(event.clientX, event.clientY, found) : found;
+      const drawingEl = under?.closest<HTMLElement>(".cb-stage-drawing");
+      painted = drawingEl ? drawings.find((entry) => entry.id === drawingEl.dataset.editorObjectId && !entry.locked) : undefined;
+      // Anywhere on a thick line is that line's segment, not the whole drawing.
+      if (painted) hit = lineAt(painted, world);
+    }
     if (!hit) {
-      const inside = hitShape?.(world);
       if (inside?.length) {
         // Inside a shape: all its points, and a drag moves them (Illustrator).
         event.preventDefault();
@@ -266,24 +344,20 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
         const all = new Set<string>(shift ? valid : []);
         inside.forEach((id) => { const item = byId(id); (item?.paths || []).forEach((path, p) => path.anchors.forEach((_, i) => all.add(keyOf(id, p, i)))); });
         setPoints(all);
-        setSegment(null);
+        setSegments(new Set());
         select(shift ? union(selectedIds, inside) : inside);
         beginPoints(svg, event, world, all);
         return;
       }
-      // Picked by what is painted, never by a layer's box (Illustrator).
-      const found = hitShape ? null : elementUnder(svg as HTMLElement | SVGElement, event.clientX, event.clientY);
-      const under = !hitShape && paintedUnder ? paintedUnder(event.clientX, event.clientY, found) : found;
-      const drawingEl = under?.closest<HTMLElement>(".cb-stage-drawing");
-      const item = drawingEl ? drawings.find((entry) => entry.id === drawingEl.dataset.editorObjectId && !entry.locked) : undefined;
+      const item = painted;
       if (item) {
-        // Inside a shape (its fill or a thick stroke): all its points, and a drag moves them (Illustrator).
+        // Inside a shape (its fill): all its points, and a drag moves them (Illustrator).
         event.preventDefault();
         event.stopPropagation();
         const all = new Set<string>(shift ? valid : []);
         (item.paths || []).forEach((path, p) => path.anchors.forEach((_, i) => all.add(keyOf(item.id, p, i))));
         setPoints(all);
-        setSegment(null);
+        setSegments(new Set());
         select(shift ? union(selectedIds, [item.id]) : [item.id]);
         beginPoints(svg, event, world, all);
         return;
@@ -292,7 +366,7 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       if (under && layer) {
         // A character, picture or text: it selects and moves as with the Selection tools.
         setPoints(new Set());
-        setSegment(null);
+        setSegments(new Set());
         drag.current = { kind: "forwarded", target: under, start: world, moved: false };
         lastForward.current = under;
         under.dispatchEvent(new PointerEvent("pointerdown", { ...eventInit(event), pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: true }));
@@ -319,7 +393,7 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       return;
     }
     if (hit.kind === "handle") {
-      drag.current = { kind: "handle", id: hit.id, p: hit.p, i: hit.i, side: hit.side, base: pathsOf(item), moved: false };
+      drag.current = { kind: "handle", id: hit.id, p: hit.p, i: hit.i, side: hit.side, start: world, base: pathsOf(item), moved: false };
       return;
     }
     if (hit.kind === "point") {
@@ -328,22 +402,30 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       if (shift) { if (next.has(key)) next.delete(key); else next.add(key); }
       else if (!next.has(key)) next = new Set([key]);
       setPoints(next);
-      setSegment(null);
+      setSegments(new Set());
       select(shift || valid.has(key) ? union(selectedIds, [hit.id]) : [hit.id]);
-      if (next.has(key)) beginPoints(svg, event, world, next);
+      if (next.has(key)) beginPoints(svg, event, world, next, shift ? undefined : key);
       return;
     }
-    // A segment: it is selected (its handles show); a drag bends it, or moves a straight one.
-    setSegment({ id: hit.id, p: hit.p, i: hit.i });
-    if (!shift) setPoints(new Set());
-    select(shift ? union(selectedIds, [hit.id]) : [hit.id]);
-    drag.current = { kind: "segment", id: hit.id, p: hit.p, i: hit.i, t: hit.t, start: world, base: pathsOf(item), moved: false };
+    // A segment: it is selected (its handles show); a drag bends it, or moves a straight one, along with whatever else is picked.
+    const key = keyOf(hit.id, hit.p, hit.i);
+    let keys = valid;
+    let picks = new Set(segs);
+    if (shift) { if (picks.has(key)) picks.delete(key); else picks.add(key); }
+    else if (!picks.has(key)) { picks = new Set([key]); keys = new Set(); }
+    setSegments(picks);
+    setPoints(keys);
+    select(shift || segs.has(key) ? union(selectedIds, [hit.id]) : [hit.id]);
+    if (!picks.has(key)) return;
+    const base: Record<string, DrawPath[]> = {};
+    [...keys, ...picks].forEach((k) => { const { id } = parseKey(k), entry = byId(id); if (entry) base[id] = pathsOf(entry); });
+    drag.current = { kind: "segment", id: hit.id, p: hit.p, i: hit.i, t: hit.t, start: world, base, keys, segs: picks, alone: !shift, moved: false };
   };
-  const beginPoints = (svg: Element, event: React.PointerEvent, world: Pt, keys: Set<string>) => {
+  const beginPoints = (svg: Element, event: React.PointerEvent, world: Pt, keys: Set<string>, only?: string) => {
     svg.setPointerCapture?.(event.pointerId);
     const base: Record<string, DrawPath[]> = {};
     keys.forEach((key) => { const { id } = parseKey(key); const item = byId(id); if (item) base[id] = pathsOf(item); });
-    drag.current = { kind: "points", start: world, base, keys, moved: false, delta: { x: 0, y: 0 } };
+    drag.current = { kind: "points", start: world, base, keys, only, moved: false, delta: { x: 0, y: 0 } };
   };
 
   const far = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y) >= pxOf(3);
@@ -393,16 +475,36 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
     if (!item) return;
     const local = worldToDrawing(item, world);
     if (current.kind === "handle") {
+      if (!current.moved && Math.hypot(world.x - current.start.x, world.y - current.start.y) < pxOf(1)) return;
       current.moved = true;
-      const paths = current.base.map((path, p) => (p !== current.p ? path : { ...path, anchors: path.anchors.map((a, i) => (i === current.i ? moveHandle(a, current.side, local.x, local.y, event.altKey) : a)) }));
+      // It moves by as much as the pointer, so it does not jump to where it was grabbed.
+      const held = current.base[current.p].anchors[current.i], from = worldToDrawing(item, current.start);
+      const x = (current.side === "out" ? held.outX : held.inX) + local.x - from.x, y = (current.side === "out" ? held.outY : held.inY) + local.y - from.y;
+      const paths = current.base.map((path, p) => (p !== current.p ? path : { ...path, anchors: path.anchors.map((a, i) => (i === current.i ? moveHandle(a, current.side, x, y, event.altKey) : a)) }));
       setLive({ [item.id]: paths });
       return;
     }
     if (!current.moved && !far(world, current.start)) return;
     current.moved = true;
-    const from = worldToDrawing(item, current.start);
-    const paths = current.base.map((path, p) => (p !== current.p ? path : dragSegment(path, current.i, current.t, local.x - from.x, local.y - from.y)));
-    setLive({ [item.id]: paths });
+    // The picked points and the ends of the straight segments move; the curved segments bend (one whose two ends move goes with them).
+    const ends = (key: string) => { const { id, p, i } = parseKey(key); return segmentEnds(current.base[id][p], i).map((end) => keyOf(id, p, end)); };
+    const moving = new Set(current.keys);
+    const curved: string[] = [];
+    current.segs.forEach((key) => {
+      const { id, p, i } = parseKey(key), path = current.base[id][p], [from, to] = segmentEnds(path, i), a = path.anchors[from], b = path.anchors[to];
+      if (a.outX === a.x && a.outY === a.y && b.inX === b.x && b.inY === b.y) ends(key).forEach((end) => moving.add(end));
+      else curved.push(key);
+    });
+    const dx = world.x - current.start.x, dy = world.y - current.start.y;
+    const next = movedPaths(moving, current.base, current.start, dx, dy);
+    curved.filter((key) => !ends(key).every((end) => moving.has(end))).forEach((key) => {
+      const { id, p, i } = parseKey(key), owner = byId(id);
+      if (!owner || !next[id]) return;
+      const from = worldToDrawing(owner, current.start), to = worldToDrawing(owner, world);
+      const grabbed = id === current.id && p === current.p && i === current.i;
+      next[id] = next[id].map((path, index) => (index === p ? dragSegment(path, i, grabbed ? current.t : 0.5, to.x - from.x, to.y - from.y, Boolean(hitShape)) : path));
+    });
+    setLive(next);
   };
 
   const release = (event: React.PointerEvent<Element>) => {
@@ -421,20 +523,25 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       setMarquee(null);
       if (!current.box) {
         // A click on the empty canvas lets go of everything.
-        if (!current.additive) { setPoints(new Set()); setSegment(null); select([]); }
+        if (!current.additive) { setPoints(new Set()); setSegments(new Set()); select([]); }
         return;
       }
+      // The points inside the box, and the segments it crosses between points outside it (Illustrator).
       const b = current.box, lx = Math.min(b.x0, b.x1), hx = Math.max(b.x0, b.x1), ly = Math.min(b.y0, b.y1), hy = Math.max(b.y0, b.y1);
       const inside = new Set<string>(current.additive ? valid : []);
+      const crossed = new Set<string>(current.additive ? segs : []);
       const ids: string[] = [];
+      const took = (id: string) => { if (!ids.includes(id)) ids.push(id); };
       drawings.filter((item) => !item.locked).forEach((item) => {
-        (item.paths || []).forEach((path, p) => path.anchors.forEach((a, i) => {
-          const w = drawingToWorld(item, a);
-          if (w.x >= lx && w.x <= hx && w.y >= ly && w.y <= hy) { inside.add(keyOf(item.id, p, i)); if (!ids.includes(item.id)) ids.push(item.id); }
-        }));
+        (item.paths || []).forEach((path, p) => {
+          const world = worldPath(item, path);
+          const held = new Set<number>();
+          world.anchors.forEach((w, i) => { if (w.x >= lx && w.x <= hx && w.y >= ly && w.y <= hy) { held.add(i); inside.add(keyOf(item.id, p, i)); took(item.id); } });
+          segmentsInBox(world, b).forEach((i) => { if (!segmentEnds(path, i).some((end) => held.has(end))) { crossed.add(keyOf(item.id, p, i)); took(item.id); } });
+        });
       });
       setPoints(inside);
-      setSegment(null);
+      setSegments(crossed);
       select(current.additive ? union(selectedIds, ids) : ids);
       return;
     }
@@ -443,9 +550,21 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       else setPicked(current.single ? null : { id: current.id, index: current.index });
       return;
     }
-    const result = live;
+    const result = liveNow.current;
     setLive(null);
+    if (!current.moved && current.kind === "segment" && current.alone) {
+      // A click (no drag) on one of several picked segments leaves just that one.
+      setSegments(new Set([keyOf(current.id, current.p, current.i)]));
+      setPoints(new Set());
+      select([current.id]);
+    }
+    if (!current.moved && current.kind === "points" && current.only) {
+      // And a click on one of several picked points leaves just that point.
+      setPoints(new Set([current.only]));
+      select([parseKey(current.only).id]);
+    }
     if (!current.moved || !result) return;
+    if (hitShape) refind.current = result;
     if (current.kind === "points") {
       const { moves, edits } = splitWhole(current.keys, result, drawings, current.delta.x, current.delta.y);
       commitMany(edits, onEdit, moves, onMoveMany);
@@ -470,10 +589,6 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   const point = (x: number, y: number, filled: boolean) => (filled
     ? <rect x={x - grip} y={y - grip} width={grip * 2} height={grip * 2} fill={AI_BLUE} />
     : <rect x={x - grip + line / 2} y={y - grip + line / 2} width={grip * 2 - line} height={grip * 2 - line} fill="#fff" stroke={AI_BLUE} strokeWidth={line} />);
-  const worldPath = (item: EditorObject, path: DrawPath): DrawPath => ({
-    ...path,
-    anchors: path.anchors.map((a) => { const p = drawingToWorld(item, a), i = drawingToWorld(item, { x: a.inX, y: a.inY }), o = drawingToWorld(item, { x: a.outX, y: a.outY }); return { x: p.x, y: p.y, inX: i.x, inY: i.y, outX: o.x, outY: o.y }; }),
-  });
   const hovered = hover.id ? byId(hover.id) : undefined;
 
   return (

@@ -39,6 +39,8 @@ cp "$here/pencil.test.js" "$out/pencil/pencil.test.js"
 node "$out/pencil/pencil.test.js"
 cp "$here/smooth.test.js" "$out/pencil/smooth.test.js"
 node "$out/pencil/smooth.test.js"
+cp "$here/direct.test.js" "$out/pencil/direct.test.js"
+node "$out/pencil/direct.test.js"
 
 # the Colour Dropper: Illustrator's Eyedropper looks (lib/eyedropper.ts)
 (cd "$here/../../frontend" && npx tsc lib/eyedropper.ts --outDir "$out/eyedropper" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)

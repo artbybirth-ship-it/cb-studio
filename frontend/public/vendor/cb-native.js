@@ -4478,8 +4478,8 @@ function drawingShapes(style, paths) {
 defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = void 0;
+exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
 const hasHandles = (a) => a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y;
@@ -4526,20 +4526,30 @@ const pathsBounds = (paths) => {
     return Number.isFinite(minX) ? { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY } : { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
 };
 exports.pathsBounds = pathsBounds;
-/** Local (path) point → stage point of a drawing layer, and back (the layer's scale, rotation and flip). */
+/** A drawing layer's matrix as it is painted: turn · skew · size (scale × stretch) · flip (lib/scene/document composeMatrix, without its place). */
+const drawingMatrix = (object) => {
+    const limit = (value, low, high) => Math.max(low, Math.min(high, value));
+    const rad = (degrees) => (degrees * Math.PI) / 180;
+    const scale = object.scale || 1, turn = rad(object.rotation || 0), c = Math.cos(turn), s = Math.sin(turn);
+    const kx = Math.tan(rad(limit(Number(object.skewX || 0), -80, 80))), ky = Math.tan(rad(limit(Number(object.skewY || 0), -80, 80)));
+    const sx = scale * limit(Number(object.stretchX ?? 1) || 1, 0.02, 50) * (object.flipX ? -1 : 1), sy = scale * limit(Number(object.stretchY ?? 1) || 1, 0.02, 50);
+    return { a: (c - s * ky) * sx, b: (s + c * ky) * sx, c: (c * kx - s) * sy, d: (s * kx + c) * sy };
+};
+/** Local (path) point → stage point of a drawing layer, and back (the layer's size, stretch, skew, rotation and flip). */
 const drawingToWorld = (object, p) => {
-    const scale = object.scale || 1, turn = ((object.rotation || 0) * Math.PI) / 180;
-    const x = p.x * scale * (object.flipX ? -1 : 1), y = p.y * scale;
-    return { x: object.x + x * Math.cos(turn) - y * Math.sin(turn), y: object.y + x * Math.sin(turn) + y * Math.cos(turn) };
+    const m = drawingMatrix(object);
+    return { x: object.x + m.a * p.x + m.c * p.y, y: object.y + m.b * p.x + m.d * p.y };
 };
 exports.drawingToWorld = drawingToWorld;
 const worldToDrawing = (object, p) => {
-    const scale = object.scale || 1, turn = ((object.rotation || 0) * Math.PI) / 180;
-    const dx = p.x - object.x, dy = p.y - object.y;
-    const x = dx * Math.cos(turn) + dy * Math.sin(turn), y = -dx * Math.sin(turn) + dy * Math.cos(turn);
-    return { x: (x / scale) * (object.flipX ? -1 : 1), y: y / scale };
+    const m = drawingMatrix(object), dx = p.x - object.x, dy = p.y - object.y;
+    const det = m.a * m.d - m.b * m.c || 1e-12;
+    return { x: (m.d * dx - m.c * dy) / det, y: (m.a * dy - m.b * dx) / det };
 };
 exports.worldToDrawing = worldToDrawing;
+/** How much bigger a drawing's line is painted than its weight (the mean of the two axes). */
+const drawingLineScale = (object) => { const m = drawingMatrix(object); return Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)); };
+exports.drawingLineScale = drawingLineScale;
 /** The shape-tool records a drawing can carry; any edit of its points clears them all (see plainDrawing). */
 exports.SHAPE_KEYS = ["oval", "rect", "polygon", "star", "grid"];
 /** The drawing as an ordinary one: its points were edited, so it is no longer a shape-tool shape. */
@@ -4565,7 +4575,14 @@ const recentre = (object) => {
 };
 exports.recentre = recentre;
 /** Find what a point is on: an anchor, a handle, or a spot on a segment (with the curve position t). */
-const hitAnchor = (path, p, radius) => path.anchors.findIndex((a) => Math.hypot(a.x - p.x, a.y - p.y) <= radius);
+const hitAnchor = (path, p, radius) => {
+    let best = -1, least = radius;
+    path.anchors.forEach((a, i) => { const d = Math.hypot(a.x - p.x, a.y - p.y); if (d <= radius && (best < 0 || d < least)) {
+        best = i;
+        least = d;
+    } });
+    return best;
+};
 exports.hitAnchor = hitAnchor;
 const hitHandle = (path, p, radius) => {
     for (let i = 0; i < path.anchors.length; i += 1) {
@@ -4578,20 +4595,78 @@ const hitHandle = (path, p, radius) => {
     return null;
 };
 exports.hitHandle = hitHandle;
+/** The spot of a segment nearest to a point, exactly (however far in the view is zoomed), and its distance. */
+const nearestOnSegment = (a, b, p) => {
+    if (!(0, exports.hasHandles)(a) && !(0, exports.hasHandles)(b)) {
+        const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l)) : 0;
+        const x = a.x + dx * t, y = a.y + dy * t;
+        return { t, d: Math.hypot(x - p.x, y - p.y), x, y };
+    }
+    const away = (t) => { const q = pointAt(a, b, t); return Math.hypot(q.x - p.x, q.y - p.y); };
+    const N = 32, ds = [];
+    for (let k = 0; k <= N; k += 1)
+        ds.push(away(k / N));
+    let best = { t: 0, d: Infinity };
+    for (let k = 0; k <= N; k += 1) {
+        if ((k > 0 && ds[k - 1] < ds[k]) || (k < N && ds[k + 1] < ds[k]))
+            continue;
+        // A dip in the distance: closed in on from both sides.
+        let lo = Math.max(0, k - 1) / N, hi = Math.min(N, k + 1) / N;
+        for (let step = 0; step < 40; step += 1) {
+            const u = lo + (hi - lo) / 3, v = hi - (hi - lo) / 3;
+            if (away(u) <= away(v))
+                hi = v;
+            else
+                lo = u;
+        }
+        const t = (lo + hi) / 2, d = away(t);
+        if (d < best.d)
+            best = { t, d };
+    }
+    return { ...best, ...pointAt(a, b, best.t) };
+};
+/** The segment nearest to a point, within `radius` (d: how far it is; x, y: the spot on it). */
 const hitSegment = (path, p, radius) => {
     let best = null;
     for (let i = 0; i < segmentCount(path); i += 1) {
         const [a, b] = seg(path, i);
-        for (let k = 0; k <= 40; k += 1) {
-            const t = k / 40, q = (0, exports.hasHandles)(a) || (0, exports.hasHandles)(b) ? pointAt(a, b, t) : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-            const d = Math.hypot(q.x - p.x, q.y - p.y);
-            if (d <= radius && (!best || d < best.d))
-                best = { index: i, t, d };
-        }
+        // A curve stays within the box of its points and handles: far ones need no closer look.
+        const r = best ? best.d : radius;
+        if (p.x < Math.min(a.x, a.outX, b.inX, b.x) - r || p.x > Math.max(a.x, a.outX, b.inX, b.x) + r || p.y < Math.min(a.y, a.outY, b.inY, b.y) - r || p.y > Math.max(a.y, a.outY, b.inY, b.y) + r)
+            continue;
+        const spot = nearestOnSegment(a, b, p);
+        if (spot.d <= radius && (!best || spot.d < best.d))
+            best = { index: i, ...spot };
     }
-    return best ? { index: best.index, t: best.t } : null;
+    return best;
 };
 exports.hitSegment = hitSegment;
+/** The segments of a path that a box crosses or holds (exactly: the curve itself, not the box round it). */
+const segmentsInBox = (path, box) => {
+    const lx = Math.min(box.x0, box.x1), hx = Math.max(box.x0, box.x1), ly = Math.min(box.y0, box.y1), hy = Math.max(box.y0, box.y1);
+    const mid = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+    const inside = (p) => p.x >= lx && p.x <= hx && p.y >= ly && p.y <= hy;
+    const crosses = (p0, p1, p2, p3, depth) => {
+        const x0 = Math.min(p0.x, p1.x, p2.x, p3.x), x1 = Math.max(p0.x, p1.x, p2.x, p3.x), y0 = Math.min(p0.y, p1.y, p2.y, p3.y), y1 = Math.max(p0.y, p1.y, p2.y, p3.y);
+        if (x1 < lx || x0 > hx || y1 < ly || y0 > hy)
+            return false;
+        if (inside(p0) || inside(p3))
+            return true;
+        if (depth >= 40)
+            return false;
+        const a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3), ab = mid(a, b), bc = mid(b, c), m = mid(ab, bc);
+        return crosses(p0, a, ab, m, depth + 1) || crosses(m, bc, c, p3, depth + 1);
+    };
+    const out = [];
+    for (let i = 0; i < segmentCount(path); i += 1) {
+        const [a, b] = seg(path, i);
+        if (crosses({ x: a.x, y: a.y }, { x: a.outX, y: a.outY }, { x: b.inX, y: b.inY }, { x: b.x, y: b.y }, 0))
+            out.push(i);
+    }
+    return out;
+};
+exports.segmentsInBox = segmentsInBox;
 /** Add an anchor on segment `index` at curve position `t`, keeping the curve's shape (de Casteljau split). */
 const insertAnchor = (path, index, t) => {
     const [a, b] = seg(path, index);
@@ -5685,53 +5760,47 @@ const cutRuns = (runs, closed) => runs
     return { anchors: list, closed };
 });
 /**
- * Delete selected points with the segments that touch them (Illustrator's Delete with the Direct Selection tool):
- * what is left of the path splits into separate open paths.
+ * Delete selected points with the segments that touch them, and selected segments (Illustrator's Delete with the Direct
+ * Selection tool): what is left of the path splits into separate open paths.
  */
-const deleteAnchorsSplit = (path, indices) => {
+const deleteAnchorsSplit = (path, indices, segments = new Set()) => {
     const n = path.anchors.length;
-    if (!indices.size)
+    if (!indices.size && !segments.size)
         return [path];
     if (indices.size >= n)
         return [];
     let order = path.anchors.map((_, i) => i);
     if (path.closed) {
-        // Start just after a deleted point, so every run of points left is in one piece.
-        const first = order.find((i) => indices.has(i));
+        // Start just after a cut, so every run of points left is in one piece.
+        const first = order.find((i) => indices.has(i) || segments.has(i));
         order = [...order.slice(first + 1), ...order.slice(0, first + 1)];
     }
     const runs = [];
     let run = [];
+    const cut = () => { if (run.length)
+        runs.push(run); run = []; };
     for (const i of order) {
         if (indices.has(i)) {
-            if (run.length)
-                runs.push(run);
-            run = [];
+            cut();
+            continue;
         }
-        else
-            run.push(path.anchors[i]);
+        run.push(path.anchors[i]);
+        if (segments.has(i))
+            cut();
     }
-    if (run.length)
-        runs.push(run);
+    cut();
     return cutRuns(runs, false);
 };
 exports.deleteAnchorsSplit = deleteAnchorsSplit;
 /** Delete one segment: an open path splits in two, a closed path opens there. */
-const deleteSegment = (path, index) => {
-    const n = path.anchors.length;
-    if (path.closed) {
-        const start = (index + 1) % n;
-        const order = [...path.anchors.slice(start), ...path.anchors.slice(0, start)];
-        return cutRuns([order], false);
-    }
-    return cutRuns([path.anchors.slice(0, index + 1), path.anchors.slice(index + 1)], false);
-};
+const deleteSegment = (path, index) => (0, exports.deleteAnchorsSplit)(path, new Set(), new Set([index]));
 exports.deleteSegment = deleteSegment;
 /**
  * Drag a segment with the Direct Selection tool: a straight one moves both its points; a curved one bends so the
- * spot that was grabbed (at t) follows the pointer (the two handles take the move, least change first).
+ * spot that was grabbed (at t) follows the pointer (the two handles take the move, least change first; `together`: both
+ * take the same move, so one of Animate's quadratic curves stays one curve instead of being cut into several).
  */
-const dragSegment = (path, index, t, dx, dy) => {
+const dragSegment = (path, index, t, dx, dy, together = false) => {
     const [i, j] = (0, exports.segmentEnds)(path, index);
     const anchors = path.anchors.map((a) => ({ ...a }));
     const a = anchors[i], b = anchors[j];
@@ -5745,8 +5814,9 @@ const dragSegment = (path, index, t, dx, dy) => {
     }
     const tt = Math.max(0.05, Math.min(0.95, t));
     const w1 = 3 * (1 - tt) * (1 - tt) * tt, w2 = 3 * (1 - tt) * tt * tt, k = 1 / (w1 * w1 + w2 * w2);
-    anchors[i] = { ...a, outX: a.outX + dx * w1 * k, outY: a.outY + dy * w1 * k };
-    anchors[j] = { ...anchors[j], inX: b.inX + dx * w2 * k, inY: b.inY + dy * w2 * k };
+    const k1 = together ? 1 / (w1 + w2) : w1 * k, k2 = together ? k1 : w2 * k;
+    anchors[i] = { ...a, outX: a.outX + dx * k1, outY: a.outY + dy * k1 };
+    anchors[j] = { ...anchors[j], inX: b.inX + dx * k2, inY: b.inY + dy * k2 };
     return { ...path, anchors };
 };
 exports.dragSegment = dragSegment;

@@ -322,18 +322,37 @@ function shownElements(prepared: PreparedScene, options: Pick<DrawOptions, "seco
   return [...shown.filter((element) => element.source.type === "background"), ...shown.filter((element) => element.source.type !== "background")];
 }
 
+let veil: HTMLCanvasElement | null = null;
+/** A clear canvas of the same size, for one see-through object at a time (restore it when done). */
+function veilFor(ctx: Ctx) {
+  veil ??= document.createElement("canvas");
+  if (veil.width !== ctx.canvas.width || veil.height !== ctx.canvas.height) { veil.width = ctx.canvas.width; veil.height = ctx.canvas.height; }
+  const layer = veil.getContext("2d")!;
+  layer.setTransform(1, 0, 0, 1, 0, 0);
+  layer.clearRect(0, 0, veil.width, veil.height);
+  layer.save();
+  return layer;
+}
+
 function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch) {
   ctx.save();
   if (element.k === "character") {
     const entry = prepared.characters.get(element.id);
     if (entry) drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
   } else {
-    ctx.globalAlpha = Number(element.source.opacity ?? 1);
+    const alpha = Number(element.source.opacity ?? 1);
+    const paint = (to: Ctx) => {
+      if (element.k === "bitmap") drawBitmap(to, prepared, element, base, seconds, stage, patch);
+      else if (element.k === "drawing") drawDrawing(to, element, base, seconds, patch);
+      else if (element.k === "text") drawText(to, element, base, seconds, patch);
+      else if (element.k === "prop") drawProp(to, element, base, seconds, patch);
+    };
+    // See-through: drawn whole first, then laid on at once, so a fill does not show through its own line (Illustrator).
+    const whole = alpha < 1 && element.k !== "bitmap" ? veilFor(ctx) : null;
+    if (whole) paint(whole);
+    ctx.globalAlpha = alpha;
     if (away) { ctx.globalAlpha *= FADE_ALPHA; ctx.filter = FADE_FILTER; }
-    if (element.k === "bitmap") drawBitmap(ctx, prepared, element, base, seconds, stage, patch);
-    else if (element.k === "drawing") drawDrawing(ctx, element, base, seconds, patch);
-    else if (element.k === "text") drawText(ctx, element, base, seconds, patch);
-    else if (element.k === "prop") drawProp(ctx, element, base, seconds, patch);
+    if (whole) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(whole.canvas, 0, 0); whole.restore(); } else paint(ctx);
   }
   ctx.restore();
 }
@@ -367,11 +386,12 @@ let probe: CanvasRenderingContext2D | null = null;
 /**
  * The top-most element painted at canvas pixel (x, y) of a canvas drawn with `options` (Animate / Illustrator: only what is painted
  * is picked). Drawings and characters: their own ink within `reach` canvas pixels; text, pictures and props: their box.
- * `can`: which elements may be picked at all (locked layers, isolation).
+ * `can`: which elements may be picked at all (locked layers, isolation). `ink`: only what is really painted (half see-through or more)
+ * in that one pixel counts, for text, pictures and props too: what hides the art behind it.
  */
-export function pickAt(prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions & { x: number; y: number; reach: number; can?: (element: SceneElement) => boolean }): SceneElement | null {
+export function pickAt(prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions & { x: number; y: number; reach: number; can?: (element: SceneElement) => boolean; ink?: boolean }): SceneElement | null {
   const { seconds, base, live, x, y } = options;
-  const reach = Math.max(1, Math.round(options.reach));
+  const reach = options.ink ? 0 : Math.max(1, Math.round(options.reach));
   const size = reach * 2 + 1;
   if (!probe) {
     const canvas = document.createElement("canvas");
@@ -384,7 +404,7 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
   const shown = shownElements(prepared, options).filter((element) => element.source.type !== "background" && (!options.can || options.can(element)));
   for (let i = shown.length - 1; i >= 0; i--) {
     const element = shown[i], patch = live?.get(element.id);
-    const box = pickBox(ctx, prepared, element);
+    const box = options.ink ? null : pickBox(ctx, prepared, element);
     if (box) {
       const m = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch)));
       const local = m.inverse().transformPoint(new DOMPoint(x, y));
@@ -399,11 +419,11 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
     ctx.clearRect(0, 0, size, size);
     // Picked by its shape, not by how see-through it is.
     const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } } as SceneElement;
-    drawElement(ctx, prepared, opaque, shifted, seconds, stage, false, patch);
+    drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch);
     const data = ctx.getImageData(0, 0, size, size).data;
     for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {
       if ((px - reach) ** 2 + (py - reach) ** 2 > reach * reach) continue;
-      if (data[(py * size + px) * 4 + 3] > 8) return element;
+      if (data[(py * size + px) * 4 + 3] > (options.ink ? 127 : 8)) return element;
     }
   }
   return null;

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { setSceneFps } from "@/lib/frameRate";
 import type { Project, Scene } from "@/types";
 type EditorStore = {
   project: Project | null; scene: Scene | null; selectedObjectId: string | null; isPlaying: boolean;
@@ -11,7 +12,8 @@ type EditorStore = {
 };
 export const useEditorStore = create<EditorStore>((set) => ({
   project: null, scene: null, selectedObjectId: null, selectedObjectIds: [], isPlaying: false,
-  setProject: (project) => set({ project }), setScene: (scene) => set({ scene, selectedObjectId: null, selectedObjectIds: [] }),
+  // The project's frame rate goes first: the timeline and the stage read it as they draw the project.
+  setProject: (project) => { setSceneFps(project.fps); set({ project }); }, setScene: (scene) => set({ scene, selectedObjectId: null, selectedObjectIds: [] }),
   selectObject: (selectedObjectId) => set({ selectedObjectId, selectedObjectIds: selectedObjectId ? [selectedObjectId] : [] }),
   setSelection: (ids) => {
     const unique = Array.from(new Set(ids));

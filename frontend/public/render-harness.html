@@ -32,6 +32,7 @@
 
   var params = new URLSearchParams(location.search);
   var sceneId = params.get('scene') || '';
+  var sceneFps = 30; // the project's frame rate, once it is loaded
   var requestedWidth = Math.max(2, Number(params.get('width') || 0));
   var requestedHeight = Math.max(2, Number(params.get('height') || 0));
   var captureScale = Math.max(1, Math.min(4, Number(params.get('scale') || 1)));
@@ -189,14 +190,14 @@
     timedLayers.push({el:el,object:object});
   }
 
-  // Layers draw only inside their time span, on the timeline's 30 fps frame grid: from the start
+  // Layers draw only inside their time span, on the timeline's frame grid (the project's fps): from the start
   // frame to the frame before start + length (lib/layerRows.ts inLayerSpan, the same rule).
   function inTimeSpan(object, seconds){
     var start = Math.max(0, Number(object.startTime || 0));
-    var frame = Math.floor(seconds * 30 + 1e-4), startFrame = Math.round(start * 30);
+    var frame = Math.floor(seconds * sceneFps + 1e-4), startFrame = Math.round(start * sceneFps);
     if (frame < startFrame) return false;
     if (!object.actionDurationMs) return true;
-    return frame < Math.max(startFrame + 1, Math.round((start + object.actionDurationMs / 1000) * 30));
+    return frame < Math.max(startFrame + 1, Math.round((start + object.actionDurationMs / 1000) * sceneFps));
   }
   function updateVisibility(seconds){
     timedLayers.forEach(function(entry){
@@ -595,6 +596,7 @@
       if(!sceneId) throw new Error('Missing scene id');
       var scene = await fetchJson('/api/scenes/' + encodeURIComponent(sceneId));
       var project = await fetchJson('/api/projects/' + encodeURIComponent(scene.project));
+      sceneFps = Math.max(1, Math.min(60, Math.round(Number(project.fps)) || 30));
       var width = requestedWidth || Number(project.width || 1920);
       var height = requestedHeight || Number(project.height || 1080);
       stage.style.width = width + 'px';

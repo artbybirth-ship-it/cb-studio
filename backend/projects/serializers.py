@@ -11,7 +11,7 @@ class ProjectSerializer(serializers.ModelSerializer):
     scenes = SceneSerializer(many=True, read_only=True)
     class Meta:
         model = Project
-        fields = ["id", "title", "width", "height", "status", "thumbnail_url", "scenes", "created_at", "updated_at"]
+        fields = ["id", "title", "width", "height", "fps", "status", "thumbnail_url", "scenes", "created_at", "updated_at"]
         read_only_fields = ["id", "status", "created_at", "updated_at"]
 
 class AssetSerializer(serializers.ModelSerializer):

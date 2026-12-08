@@ -163,6 +163,10 @@ type Props = {
   onTransformCharacterParts?: (id: string, patches: Record<CharacterPartKey, Partial<{ offsetX: number; offsetY: number; rotation: number; scale: number }>>) => void;
   /** Filled by the canvas: the stage point at the centre of what is visible (Paste in Center). */
   viewCenterRef?: MutableRefObject<(() => { x: number; y: number }) | null>;
+  /** Rotate tool (R): a drag anywhere turns the selection. */
+  rotateTool?: boolean;
+  /** For the Scale and Rotate dialogs: the point the selection scales and turns about (stage), and several parts' own edits for one change. */
+  transformAccessRef?: MutableRefObject<{ pivot: () => { x: number; y: number } | null; partPatches: (object: EditorObject, key: string, change: { rotation?: number; scale?: number }) => Record<string, Partial<{ offsetX: number; offsetY: number; rotation: number; scale: number }>> } | null>;
   /** Filled by the canvas: a layer's artwork box (Transform panel, Align). */
   layerGeometryRef?: MutableRefObject<((objectId: string) => LayerGeometry | null) | null>;
   /** Eyedropper mode: the next press on the stage is handed to onColorPick instead of selecting. */
@@ -187,7 +191,7 @@ type Props = {
 /** The canvas view, moved from outside (a native pose open in place): zoom by a factor about a screen point; move by screen pixels. */
 export type StageViewApi = { /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
 
-export type TransformPatch = Partial<Pick<EditorObject, "x" | "y" | "scale" | "rotation" | "pivotX" | "pivotY" | "stretchX" | "stretchY" | "skewX" | "skewY">>;
+export type TransformPatch = Partial<Pick<EditorObject, "x" | "y" | "scale" | "rotation" | "pivotX" | "pivotY" | "stretchX" | "stretchY" | "skewX" | "skewY" | "flipX">>;
 type Fit = { scale: number; left: number; top: number };
 type VisualBounds = { x: number; y: number; width: number; height: number };
 type NormalizedBounds = { x: number; y: number; width: number; height: number };
@@ -365,7 +369,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -433,7 +437,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const [rotationToolActive, setRotationToolActive] = useState(false);
   // R (Illustrator's Rotate tool): stays on after the key is released; a drag anywhere turns the selection about its
   // registration point. R again, V or Esc puts the normal tool back.
-  const [rotateHeld, setRotateHeld] = useState(false);
+  const rotateHeld = rotateTool;
   const panDragRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; startPanX: number; startPanY: number } | null>(null);
   // Part selected when the current click gesture began, and characters whose pending
   // HIT_TEST_PART answer came from a double-click.
@@ -1117,10 +1121,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         setSpacePanning(true);
         return;
       }
-      if (event.key === "Escape") { setRotationToolActive(false); setRotateHeld(false); }
-      const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.repeat && !isEditableTarget(event.target);
-      if (plain && event.code === "KeyR") setRotateHeld((on) => !on);
-      else if (plain && event.code === "KeyV") setRotateHeld(false);
+      if (event.key === "Escape") setRotationToolActive(false);
     };
     const up = (event: KeyboardEvent) => {
       if (event.code === "Space") setSpacePanning(false);
@@ -1586,6 +1587,15 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       can: (item) => can(item.source),
     });
     return element ? objects.find((item) => item.id === element.id) ?? null : null;
+  };
+  /** Whether other art hides this spot (stage units) of a drawing: something above it in the stack is painted there. */
+  const engineCovers = (id: string, at: { x: number; y: number }) => {
+    const view = engineOn ? engineView() : null;
+    if (!view) return false;
+    const spot = view.options.base.transformPoint(new DOMPoint(at.x, at.y));
+    const z = objects.findIndex((item) => item.id === id);
+    const above = new Set(objects.slice(z + 1).filter(pickable).map((item) => item.id));
+    return Boolean(above.size && pickAt(view.engine.prepared, view.stage, { ...view.options, x: spot.x, y: spot.y, reach: 0, ink: true, can: (item) => above.has(item.id) }));
   };
   /** Whether this object paints anything inside the screen rectangle (a marquee over a drawn line). */
   const enginePaintedWithin = (object: EditorObject, left: number, top: number, right: number, bottom: number) => {
@@ -3257,6 +3267,19 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     }
     return memberPatches(object, key, patch, playhead, sourceWidth, sourceHeight, multiPivotRef.current.pivot, boundsOf);
   };
+  if (transformAccessRef) transformAccessRef.current = {
+    pivot: () => {
+      if (groupBox && groupBoxIds.length > 1) return groupPivotNow(groupBox);
+      const point = selectedIds.length === 1 ? hostRef.current?.querySelector(`[data-editor-object-id="${CSS.escape(selectedIds[0])}"] .cb-transform-center-point`) : null;
+      return point ? worldCentreOf(point) : null;
+    },
+    partPatches: (object, key, change) => {
+      multiPivotRef.current = null;
+      const patches = multiPartPatches(object, key, change);
+      multiPivotRef.current = null;
+      return patches;
+    },
+  };
   const onTransformCharacterPart = (id: string, partKey: CharacterPartKey, patch: Partial<{ offsetX: number; offsetY: number; rotation: number; scale: number; stretchX: number; stretchY: number; flipX: boolean; skewX: number; skewY: number }>) => {
     if (isMultiPartKey(partKey) && onTransformCharacterParts) {
       const object = objects.find((item) => item.id === id);
@@ -4215,7 +4238,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         // so the drag turns it exactly as dragging beside a corner does.
         if (rotateHeld && !renderMode && event.button === 0 && event.nativeEvent.isTrusted) {
           const host = hostRef.current;
-          const rotate = host?.querySelector<HTMLElement>(".cb-symbol-turn") || host?.querySelector<HTMLElement>(".cb-part-rotate-handle") || host?.querySelector<HTMLElement>(".cb-corner-rotate-handle");
+          const rotate = host?.querySelector<HTMLElement>(".cb-symbol-turn") || host?.querySelector<HTMLElement>(".cb-part-rotate-handle") || host?.querySelector<HTMLElement>(".cb-group-rotate") || host?.querySelector<HTMLElement>(".cb-corner-rotate-handle");
           if (rotate) {
             event.preventDefault();
             event.stopPropagation();
@@ -4625,8 +4648,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             shapePaths={penShape?.paths} onShape={penShape?.onShape} shapeDrag={penShape?.drag} onShapeClick={penShape?.onClick} fillColor={penStyle.fillColor} brush={penStyle.brush} />
         )}
         {directActive && !renderMode && (
-          <DirectOverlay width={width} height={height} zoom={effectiveScale} clientToWorld={clientToWorld}
-            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden)} selectedIds={selectedIds}
+          <DirectOverlay width={width} height={height} zoom={effectiveScale} clientToWorld={clientToWorld} covered={engineCovers}
+            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden && inLayerSpan(item, playhead))} selectedIds={selectedIds}
             onSelectIds={(ids) => (onSelectionChange ? onSelectionChange(ids) : onSelect?.(ids[0] ?? null))} onEdit={(id, paths) => onPenEdit?.(id, paths)} onLive={setPenLive}
             onRectCorners={onRectCorners} onMoveMany={onMoveMany}
             paintedUnder={(clientX, clientY, found) => {

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
-import type { Ease, FlaDocument, FlaElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../lib/fla/xfl";
+import type { Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../lib/fla/xfl";
 import type { NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
@@ -45,10 +45,12 @@ import DirectOverlay from "./DirectOverlay";
 import { useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
 import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
+import { onPoseChange, showPoseNumbers, type PoseNumbers } from "@/lib/poseNumbers";
+import { reflectMatrix } from "@/lib/reflect";
 import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
-import { deleteAnchorsSplit, pathD, shiftAnchor } from "../lib/drawing";
+import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor } from "../lib/drawing";
 
 const CELL = 12;
 const ROW = 24;
@@ -200,10 +202,20 @@ const shapeRefOf = (id: string): ShapeRef | null => {
 /** A part reached by Direct Selection: its symbol, the frame of it on screen, and its symbol space -> the open level's space. */
 type DeepPart = { item: string; frame: number; m: Matrix };
 /** A drawn shape Direct Selection can reach, top first: its part (-1 = the open level), layer, element, and element space -> level space. */
-type DeepShape = { ctx: number; layer: number; el: number; m: Matrix; shape: ShapeElement };
+type DeepShape = {
+  ctx: number; layer: number; el: number; m: Matrix; shape: ShapeElement; prefix: string;
+  /** The masks it shows through (their fills, in level space); and whether it is itself on a mask layer, which is not painted. */
+  clips: MaskClip[]; mask: boolean;
+};
+type MaskClip = { fills: DrawPath[]; path?: Path2D };
+/** How solid a fill is, at its most solid (0 = not seen). */
+const solidity = (fill: Fill) => (fill.t === "solid" ? fill.alpha : Math.max(0, ...fill.stops.map((stop) => stop[2])));
 const NEAR_PT = 1e-3;
+/** What the Scale, Rotate and Reflect dialogs do to the picked parts: `preview` shows a change (null: none), `apply` keeps it (one undo step). Rotate turns clockwise on the screen; Reflect's axis is Illustrator's (lib/reflect). */
+export type NativeTransform = { preview: (change: NativeChange | null) => void; apply: (change: NativeChange) => void };
+export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary, enginePaint = null }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary, enginePaint = null }: {
   /** In place, with the scene engine on (Stage C4d-3): the pose is painted by the scene's engine, in the character's place in the scene's
    *  stack, through the painter registered here; this editor's own canvas keeps only the marks (points, the box being dragged). */
   enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
@@ -221,6 +233,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** In place: the names before the open pose (scene, character); a click on one, a double-click on empty stage at the pose's own level, steps out. */
   crumbs?: string[];
   onStepOut?: () => void;
+  /** In place: the scene's Scale and Rotate dialogs work on the picked parts through this. */
+  transformRef?: React.MutableRefObject<NativeTransform | null>;
   /** A colour tool is waiting for a click (dropper, Light/Dark, a colour box): stage clicks go to it instead of picking parts. */
   colourPick?: ((clientX: number, clientY: number, keys: { altKey: boolean; shiftKey: boolean }) => void) | null;
   /** Told the colour tools' view of the open level (null when it goes). */
@@ -259,7 +273,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   drawTool?: NativeDrawTool | null;
   /** In place: the scene's Library panel (⌘L) shows this character's own symbols (null when the editor goes). */
   onLibrary?: (library: NativeLibrary | null) => void;
-  /** In place: changes when the scene editor's Enter / Return plays or pauses the pose (as the timeline's play button does). */
+  /** In place: changes when a tap of Space in the scene editor plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
 }) {
   const [hist, setHist] = useState<History<Working>>(() => {
@@ -512,9 +526,31 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const drawings: EditorObject[] = [], parts: DeepPart[] = [], shapes: DeepShape[] = [];
     if (drawTool?.mode !== "direct" || !base) return { drawings, parts, shapes };
     const locked = new Set(libraryStateOf(working).locked || []);
-    const walk = (timeline: Timeline, at: number, m: Matrix | null, ctx: number, depth: number) => {
+    /** Every filled outline of a mask layer, through the parts on it, in level space. */
+    const maskFills = (layer: Layer, at: number, m: Matrix | null, depth: number): DrawPath[] => {
+      if (layer.off) return [];
+      const offset = layerStateAt(layer, at)?.offset ?? 0;
+      return resolveElements(layer, at).flatMap((el) => {
+        const full = m ? mulM(m, el.m) : el.m;
+        if (el.k === "shape") return el.fills.flatMap((f) => f.paths.map((c) => drawPathOf(c, full)));
+        const inner = el.k === "instance" && depth < 16 ? working.get(el.item) ?? doc.symbols.get(el.item)?.timeline : undefined;
+        if (el.k !== "instance" || !inner) return [];
+        const innerAt = innerFrame(el, offset, inner.length);
+        return inner.layers.filter((l) => l.type !== "folder" && l.type !== "guide" && l.type !== "mask").flatMap((l) => maskFills(l, innerAt, full, depth + 1));
+      });
+    };
+    const walk = (timeline: Timeline, at: number, m: Matrix | null, ctx: number, depth: number, clips: MaskClip[]) => {
+      const masks = new Map<number, MaskClip>();
       timeline.layers.forEach((layer, li) => {
         if (layer.type === "folder" || layer.off || layer.locked) return;
+        // In a folder whose eye is off: not drawn.
+        for (let up = layer.parent, guard = 0; up != null && guard < 30; up = timeline.layers[up]?.parent ?? null, guard += 1) if (timeline.layers[up]?.type === "folder" && timeline.layers[up]?.off) return;
+        let own = clips;
+        if (layer.parent != null && timeline.layers[layer.parent]?.type === "mask") {
+          const clip = masks.get(layer.parent) ?? { fills: maskFills(timeline.layers[layer.parent], at, m, depth) };
+          masks.set(layer.parent, clip);
+          own = [...clips, clip];
+        }
         if (ctx >= 0 && (layer.type === "guide" || layer.type === "mask")) return;
         const els = resolveElements(layer, at);
         const offset = layerStateAt(layer, at)?.offset ?? 0;
@@ -522,8 +558,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           const el = els[ei];
           const full = m ? mulM(m, el.m) : el.m;
           if (el.k === "shape") {
-            shapes.push({ ctx, layer: li, el: ei, m: full, shape: el });
             const prefix = ctx >= 0 ? `nsub:${ctx}:${li}:${ei}` : `nshape:${li}:${ei}`;
+            shapes.push({ ctx, layer: li, el: ei, m: full, shape: el, prefix: `${prefix}:`, clips: own, mask: layer.type === "mask" });
             const add = (kind: "f" | "s", si: number, pi: number, cmds: (typeof el.fills)[number]["paths"][number]) => {
               const path = drawPathOf(cmds, full);
               if (path.anchors.length < 2) return;
@@ -531,17 +567,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             };
             el.fills.forEach((f, si) => f.paths.forEach((c, pi) => add("f", si, pi, c)));
             el.strokes.forEach((st, si) => st.paths.forEach((c, pi) => add("s", si, pi, c)));
-          } else if (el.k === "instance" && depth < 16 && !locked.has(el.item)) {
+          } else if (el.k === "instance" && depth < 16 && !locked.has(el.item) && el.alpha !== 0) {
             const inner = working.get(el.item) ?? doc.symbols.get(el.item)?.timeline;
             if (!inner) continue;
             const innerAt = innerFrame(el, offset, inner.length);
             const part = parts.push({ item: el.item, frame: innerAt, m: full }) - 1;
-            walk(inner, innerAt, full, part, depth + 1);
+            walk(inner, innerAt, full, part, depth + 1, own);
           }
         }
       });
     };
-    walk(base, frame, null, -1, 0);
+    walk(base, frame, null, -1, 0, []);
     return { drawings, parts, shapes };
   }, [drawTool?.mode, base, frame, working, doc]);
   const nativeDrawings = deep.drawings;
@@ -609,21 +645,63 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!pendingEdits.current) { pendingEdits.current = {}; queueMicrotask(() => flushRef.current()); }
     pendingEdits.current[id] = paths;
   };
-  /** Which outlines make up the filled shape under a level point (the top one), for a click inside a shape. */
   const probeCtx = useRef<CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null>(null);
-  const hitShape = (world: { x: number; y: number }): string[] | null => {
-    if (!base) return null;
+  /** A deep shape in level space, worked out once: its box (lines included), its lines and its fills. */
+  const deepArt = useRef(new WeakMap<DeepShape, { box: [number, number, number, number]; lines: Array<{ id: string; path: DrawPath; half: number; seen: boolean }>; fills: Array<{ path: Path2D; seen: boolean }> }>());
+  const artOf = (entry: DeepShape) => {
+    const had = deepArt.current.get(entry);
+    if (had) return had;
+    const { m, shape, prefix } = entry, grow = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+    const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    const take = (path: DrawPath, half: number) => path.anchors.forEach((a) => {
+      box[0] = Math.min(box[0], Math.min(a.x, a.inX, a.outX) - half); box[1] = Math.min(box[1], Math.min(a.y, a.inY, a.outY) - half);
+      box[2] = Math.max(box[2], Math.max(a.x, a.inX, a.outX) + half); box[3] = Math.max(box[3], Math.max(a.y, a.inY, a.outY) + half);
+    });
+    const lines = shape.strokes.flatMap((st, si) => st.paths.map((c, pi) => {
+      const path = drawPathOf(c, m), half = (st.style.w / 2) * grow;
+      take(path, half);
+      return { id: `${prefix}s:${si}:${pi}`, path, half, seen: solidity(st.style.fill) > 0.02 };
+    }));
+    const fills = shape.fills.map((f) => {
+      const paths = f.paths.map((c) => drawPathOf(c, m));
+      paths.forEach((path) => take(path, 0));
+      return { path: new Path2D(paths.map((path) => pathD(path)).join(" ")), seen: solidity(f.style) > 0.02 };
+    });
+    const made = { box, lines, fills };
+    deepArt.current.set(entry, made);
+    return made;
+  };
+  type LevelPoint = { x: number; y: number };
+  const inPath = (path: Path2D, p: LevelPoint, rule: CanvasFillRule) => {
     if (!probeCtx.current) probeCtx.current = new OffscreenCanvas(4, 4).getContext("2d");
-    const ctx = probeCtx.current;
-    if (!ctx) return null;
+    return Boolean(probeCtx.current?.isPointInPath(path, p.x, p.y, rule));
+  };
+  /** Whether every mask over a shape lets it show at this point. */
+  const unmasked = (entry: DeepShape, p: LevelPoint) => entry.clips.every((clip) => inPath(clip.path ??= new Path2D(clip.fills.map((path) => pathD(path)).join(" ")), p, "nonzero"));
+  /** What is painted under a level point (the top shape): its line (the one outline), or its fill (all the shape's outlines). */
+  const hitShape = (world: LevelPoint): { inside: string[] } | { line: string } | null => {
+    if (!base) return null;
     // Top first, through the parts (deep.shapes).
-    for (const { ctx: part, layer, el: ei, m, shape } of deep.shapes) {
-      const inFill = shape.fills.some((f) => { const p = new Path2D(f.paths.map((c) => pathD(drawPathOf(c, m))).join(" ")); return ctx.isPointInPath(p, world.x, world.y, "evenodd"); });
-      if (!inFill) continue;
-      const prefix = part >= 0 ? `nsub:${part}:${layer}:${ei}:` : `nshape:${layer}:${ei}:`;
-      return nativeDrawings.filter((d) => d.id.startsWith(prefix)).map((d) => d.id);
+    for (const entry of deep.shapes) {
+      const { box, lines, fills } = artOf(entry);
+      if (world.x < box[0] || world.x > box[2] || world.y < box[1] || world.y > box[3] || !unmasked(entry, world)) continue;
+      const line = lines.find((l) => hitSegment(l.path, world, l.half));
+      if (line && nativeDrawings.some((d) => d.id === line.id)) return { line: line.id };
+      if (fills.some((f) => inPath(f.path, world, "evenodd"))) return { inside: nativeDrawings.filter((d) => d.id.startsWith(entry.prefix)).map((d) => d.id) };
     }
     return null;
+  };
+  /** Whether a spot of an outline is out of sight: cut away by a mask, or behind a line or fill of a shape above it (Illustrator: not picked). */
+  const covered = (id: string, at: LevelPoint) => {
+    const own = deep.shapes.findIndex((entry) => id.startsWith(entry.prefix));
+    if (own < 0 || deep.shapes[own].mask) return false;
+    if (!unmasked(deep.shapes[own], at)) return true;
+    return deep.shapes.slice(0, own).some((entry) => {
+      if (entry.mask) return false;
+      const { box, lines, fills } = artOf(entry);
+      if (at.x < box[0] || at.x > box[2] || at.y < box[1] || at.y > box[3]) return false;
+      return (fills.some((f) => f.seen && inPath(f.path, at, "evenodd")) || lines.some((l) => l.seen && hitSegment(l.path, at, l.half))) && unmasked(entry, at);
+    });
   };
   /** A finished drawing goes into the picked layer's keyframe at this frame, on top of what is there, and is picked. */
   const addDrawn = (object: EditorObject | null) => {
@@ -1912,6 +1990,47 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const box = boxAround(parts.map((p) => cornersOf(p.part.m, p.box)));
     return { frame: IDENTITY as Matrix, box, pivot: [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2] as [number, number], parts, single: null };
   })();
+  // The Scale, Rotate and Reflect dialogs: the change is laid over each picked part about the transformation point, as a handle drag does.
+  const transformed = (change: NativeChange): Map<number, Layer> | null => {
+    if (!base || !handleModel) return null;
+    const { frame: own, pivot, parts: held } = handleModel;
+    let G: Matrix;
+    if (change.kind === "reflect") {
+      // The axis is the screen's, whatever turn or flip the character (or the symbols opened on the way) has.
+      const v = viewOf(canvas.current?.width || 1, canvas.current?.height || 1).m, seen: Matrix = [v[0], v[1], v[2], v[3], 0, 0];
+      const [a, b, c, d] = mulM(invertM(seen), mulM([...reflectMatrix(change.angle), 0, 0], seen));
+      G = [a, b, c, d, pivot[0] - (a * pivot[0] + c * pivot[1]), pivot[1] - (b * pivot[0] + d * pivot[1])];
+    } else if (change.kind === "rotate") {
+      // A flipped character (or part) is seen in a mirror: its own clockwise is the screen's anticlockwise.
+      const v = viewOf(canvas.current?.width || 1, canvas.current?.height || 1).m, mirrored = v[0] * v[3] - v[1] * v[2] < 0;
+      const turn = ((mirrored ? -change.angle : change.angle) * Math.PI) / 180, c = Math.cos(turn), s = Math.sin(turn);
+      G = [c, s, -s, c, pivot[0] - (c * pivot[0] - s * pivot[1]), pivot[1] - (s * pivot[0] + c * pivot[1])];
+    } else {
+      const back = invertM(own), at = applyM(back, pivot);
+      G = mulM(mulM(own, [change.fx, 0, 0, change.fy, at[0] * (1 - change.fx), at[1] * (1 - change.fy)]), back);
+    }
+    const next = new Map<number, Layer>();
+    for (const p of held) next.set(p.layer, setMatrix(next.get(p.layer) ?? base.layers[p.layer], frame, p.el, mulM(G, p.part.m)));
+    return next;
+  };
+  const transformApi: NativeTransform | null = handleModel ? {
+    preview: (change) => {
+      const preview = change && transformed(change);
+      if (!preview) { setDrag(null); return; }
+      setDrag({ kind: "handle", handle: "rotate", frame: handleModel.frame, box: handleModel.box, pivot: handleModel.pivot, start: [0, 0], held: handleModel.parts.map((p) => ({ layer: p.layer, el: p.el, m: [...p.part.m] as Matrix })), preview });
+    },
+    apply: (change) => {
+      const next = transformed(change);
+      setDrag(null);
+      if (!next || !base) return;
+      const layers = base.layers.map((l, i) => next.get(i) ?? l);
+      const map = new Map(working);
+      map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+      setHist((h) => commit(h, map));
+    },
+  } : null;
+  useEffect(() => { if (transformRef) transformRef.current = transformApi; });
+  useEffect(() => () => { if (transformRef) transformRef.current = null; }, [transformRef]);
   const nudgeRef = useRef<((by: [number, number]) => boolean) | null>(null);
   nudgeRef.current = (by) => {
     const ps = pointShape(base);
@@ -2084,6 +2203,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     } else if (next) commitLayer(layerIndex, next);
   };
   const partProps = part ? propsOf(part.m, pivotOf(part)) : null;
+  // In place: the scene's Control bar shows and sets them (lib/poseNumbers).
+  const numbersNow = embedded && (elIndex != null || others.length) && part && partProps
+    ? JSON.stringify({ label: shown?.layers[layerIndex]?.name || "Part", count: 1 + others.length, locked: Boolean(shown?.layers[layerIndex]?.locked),
+      numbers: { x: partProps.x, y: partProps.y, w: partProps.w, h: partProps.h, rotation: partProps.rotation }, alpha: part.k === "instance" ? part.alpha ?? 1 : null }) : "";
+  useEffect(() => { showPoseNumbers(numbersNow ? JSON.parse(numbersNow) as PoseNumbers : null); }, [numbersNow]);
+  useEffect(() => { onPoseChange(setPartValue); });
+  useEffect(() => () => { showPoseNumbers(null); onPoseChange(null); }, []);
   // The tween at the playhead on the picked layer: its ease can be changed (classic and shape tweens, as in Animate's Properties panel).
   const tween = base ? tweenAt(base.layers[layerIndex], frame) : null;
   // The same tween as the Animate file has it (same layer name, same start): what Reset goes back to.
@@ -2146,7 +2272,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
                 {drawTool.mode === "direct"
                   ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
-                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape} inputRef={toolInput} onCursor={setToolCursor}
+                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape} covered={covered} inputRef={toolInput} onCursor={setToolCursor}
                       onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
                   : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
                       strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth} pencil={drawTool.penStyle.pencil}

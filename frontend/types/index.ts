@@ -414,6 +414,8 @@ export type Project = {
   title: string;
   width: number;
   height: number;
+  /** Frames a second (lib/frameRate.ts); missing on projects from before it was asked for: 30. */
+  fps?: number;
   status: "draft" | "rendering" | "complete";
   thumbnail_url: string;
   scenes: Scene[];

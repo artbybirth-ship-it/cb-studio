@@ -8,7 +8,8 @@ import { clearRecentProjects, recentProjectsOf } from "@/lib/openProjects";
 import type { Project } from "@/types";
 import { useCharacterLibrary } from "@/lib/characterLibrary";
 import HeaderUserIcon from "@/components/HeaderUserIcon";
-import { scrubProps } from "@/lib/scrub";
+import { NumField } from "@/components/PencilStrokePanel";
+import { DEFAULT_FPS, MAX_FPS, MIN_FPS, cleanFps } from "@/lib/frameRate";
 
 type DocumentPreset = {
   id: string;
@@ -18,10 +19,20 @@ type DocumentPreset = {
 };
 
 const DOCUMENT_PRESETS: DocumentPreset[] = [
-  { id: "hd", label: "HDV 1280×720", width: 1280, height: 720 },
-  { id: "full-hd", label: "Full HD 1920×1080", width: 1920, height: 1080 },
-  { id: "4k", label: "4K 3840×2160", width: 3840, height: 2160 },
+  { id: "hd", label: "HDV 1280x720", width: 1280, height: 720 },
+  { id: "full-hd", label: "Full HD 1920x1080", width: 1920, height: 1080 },
+  { id: "4k", label: "4K 3840x2160", width: 3840, height: 2160 },
 ];
+
+/** A preset's picture ("create new project.svg"): a play button on a screen. */
+const PresetIcon = () => (
+  <svg className="cb-create-video-icon" viewBox="391.11 371.88 58.55 39.76" aria-hidden="true">
+    <g fill="none" stroke="#fff" strokeMiterlimit="10">
+      <rect x="391.11" y="371.88" width="58.55" height="39.76" rx="9.94" ry="9.94" />
+      <path d="M416.95,385.63v13.77c0,1.29,1.57,1.94,2.48,1.03l6.89-6.89c.57-.57.57-1.49,0-2.05l-6.89-6.89C418.52,383.69,416.95,384.34,416.95,385.63Z" />
+    </g>
+  </svg>
+);
 
 const clampDocumentDimension = (value: number) => Math.max(64, Math.min(7680, Math.round(Number(value) || 64)));
 
@@ -57,33 +68,26 @@ export default function Dashboard() {
     }
   };
   const [tutorialNotice, setTutorialNotice] = useState<number | null>(null);
-  const [documentCategory, setDocumentCategory] = useState("Character Animation");
-  const [presetId, setPresetId] = useState<string | null>("full-hd");
   const [documentWidth, setDocumentWidth] = useState(1920);
   const [documentHeight, setDocumentHeight] = useState(1080);
-  const [orientation, setOrientation] = useState<"horizontal" | "vertical" | null>("horizontal");
+  const [fps, setFps] = useState(DEFAULT_FPS);
+  // The way round and the preset are whatever the size says (a size typed in can match either).
+  const orientation = documentWidth >= documentHeight ? "horizontal" : "vertical";
+  const presetId = DOCUMENT_PRESETS.find((preset) => preset.width === documentWidth && preset.height === documentHeight)?.id;
   const { characters, packages, error: libraryError } = useCharacterLibrary();
 
   const openNewProject = () => {
     setTitle("");
-    setPresetId("full-hd");
-    setOrientation("horizontal");
     setDocumentWidth(1920);
     setDocumentHeight(1080);
+    setFps(DEFAULT_FPS);
     setMode("new");
   };
 
   const chooseOrientation = (next: "horizontal" | "vertical") => {
     if (orientation === next) return;
-    setOrientation(next);
-    if (next === "vertical" && documentWidth > documentHeight) {
-      setDocumentWidth(documentHeight);
-      setDocumentHeight(documentWidth);
-    } else if (next === "horizontal" && documentHeight > documentWidth) {
-      setDocumentWidth(documentHeight);
-      setDocumentHeight(documentWidth);
-    }
-    setPresetId(null);
+    setDocumentWidth(documentHeight);
+    setDocumentHeight(documentWidth);
   };
 
 
@@ -102,23 +106,9 @@ export default function Dashboard() {
     openNewProject();
   }, [openNewProject]);
 
-  const selectedPreset = useMemo(
-    () => DOCUMENT_PRESETS.find((preset) => preset.id === presetId) || null,
-    [presetId],
-  );
-
   const choosePreset = (preset: DocumentPreset) => {
-    setPresetId(preset.id);
-    setOrientation(preset.width >= preset.height ? "horizontal" : "vertical");
     setDocumentWidth(preset.width);
     setDocumentHeight(preset.height);
-  };
-
-  const updateDimension = (axis: "width" | "height", raw: string) => {
-    const next = clampDocumentDimension(Number(raw));
-    setPresetId(null);
-    if (axis === "width") setDocumentWidth(next);
-    else setDocumentHeight(next);
   };
 
   const create = async (event: FormEvent) => {
@@ -126,7 +116,7 @@ export default function Dashboard() {
     const value = title.trim() || "Untitled Project-01";
     setCreating(true);
     try {
-      const project = await api.createProject(value, clampDocumentDimension(documentWidth), clampDocumentDimension(documentHeight));
+      const project = await api.createProject(value, clampDocumentDimension(documentWidth), clampDocumentDimension(documentHeight), cleanFps(fps));
       window.location.href = `/editor/${project.id}`;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Create failed");
@@ -224,21 +214,21 @@ export default function Dashboard() {
             </div>
             <div className="cb-create-content">
               <label className="cb-create-name"><span>Project Title</span><input value={title} onChange={event => setTitle(event.target.value)} placeholder="Untitled" autoFocus /></label>
-              <div className="cb-create-size-row">
-                <div className="cb-create-size-label">Video Size</div>
-                <div className="cb-create-size-fields">
-                  <label><input aria-label="Canvas width in pixels" type="number" min="64" max="7680" value={documentWidth} onChange={event => updateDimension("width",event.target.value)} {...scrubProps({ value: Number(documentWidth) || null, onChange: (next) => updateDimension("width", String(next)), min: 64, max: 7680 })} /><span>Width</span></label>
-                  <label><input aria-label="Canvas height in pixels" type="number" min="64" max="7680" value={documentHeight} onChange={event => updateDimension("height",event.target.value)} {...scrubProps({ value: Number(documentHeight) || null, onChange: (next) => updateDimension("height", String(next)), min: 64, max: 7680 })} /><span>Height</span></label>
-                </div>
-                <div className="cb-create-orientation" role="group" aria-label="Canvas orientation">
-                  <button type="button" className={orientation === "horizontal" ? "selected" : ""} onClick={() => chooseOrientation("horizontal")} aria-pressed={orientation === "horizontal"}><span className="cb-orient-landscape"/>Horizontal</button>
-                  <button type="button" className={orientation === "vertical" ? "selected" : ""} onClick={() => chooseOrientation("vertical")} aria-pressed={orientation === "vertical"}><span className="cb-orient-portrait"/>Vertical</button>
-                </div>
+              <span className="cb-create-size-label">Video Size</span>
+              <label className="cb-create-size width"><NumField label="Canvas width in pixels" value={documentWidth} suffix=" px" min={64} max={7680} onChange={setDocumentWidth} /><span>Width</span></label>
+              <label className="cb-create-size height"><NumField label="Canvas height in pixels" value={documentHeight} suffix=" px" min={64} max={7680} onChange={setDocumentHeight} /><span>Height</span></label>
+              <div className="cb-create-orientation" role="radiogroup" aria-label="Canvas orientation">
+                {(["horizontal", "vertical"] as const).map((way) => (
+                  <button type="button" key={way} role="radio" aria-checked={orientation === way} className={way} onClick={() => chooseOrientation(way)}>
+                    <i className="cb-create-radio" aria-hidden="true" />{way === "horizontal" ? "Horizontal" : "Vertical"}<i className="cb-create-orient-icon" aria-hidden="true" />
+                  </button>
+                ))}
               </div>
+              <label className="cb-create-fps"><span>FPS</span><NumField label={`Frames per second (${MIN_FPS}–${MAX_FPS})`} value={fps} min={MIN_FPS} max={MAX_FPS} onChange={setFps} /></label>
               <div className="cb-create-presets" role="group" aria-label="Video size presets">
                 {DOCUMENT_PRESETS.map(preset => (
                   <button type="button" key={preset.id} onClick={() => choosePreset(preset)} className={presetId === preset.id ? "selected" : ""} aria-pressed={presetId === preset.id}>
-                    <span className="cb-create-video-icon" aria-hidden="true">▷</span>
+                    <PresetIcon />
                     <span>{preset.label}</span>
                   </button>
                 ))}

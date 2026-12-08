@@ -2,6 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { useHeadSlot } from "@/lib/headSlot";
 import { api } from "@/lib/api";
 import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
@@ -17,8 +19,12 @@ import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
 import { useCharacterLibrary } from "@/lib/characterLibrary";
 import { useEditorStore } from "@/store/editor";
+// The timeline's frames a second: the project's frame rate (a live value, set when the project is loaded).
+import { sceneFps as TIMELINE_FPS } from "@/lib/frameRate";
 import { addAnchor, clearKeyframe, fileAnchors, fileOf, insertFrames, isUnchanged, grownBlanks, grownTweens, keyframeAt, moveAnchor, removeAnchor, removeFrames, shownFrames, spanAt, type Anchor, type Tween } from "@/lib/symbolKeys";
 import { EXTRA_BASE, addSymbolLayer, arrangeSymbolLayers, duplicateLayers, groupLayers, parentOf, ungroupLayer, isLayerEditEmpty, playerSpec, toggled, withClones, qualifySymbol, splitClass } from "@/lib/symbolLayers";
+import { ReflectDialog, RotateDialog, ScaleDialog } from "./TransformDialogs";
+import { cornersApply, isNothing, keepLook, layerPatches, strokesApply, wrapAngle, type DialogSpec, type LayerNow } from "@/lib/scaleRotate";
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
 import type { AnimationPlan, ArrowHead, BrushTip, DrawAnchor, DrawPath, GridOptions, OvalOptions, PolygonOptions, RectOptions, StarOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { showLibrariesHome } from "./AssetPanel";
@@ -32,7 +38,7 @@ import { useTimelineHead } from "./TimelineHead";
 import { multiFrameSkinAt, onionSkinAt } from "@/lib/scene/onion";
 import CharacterEditPanel from "./CharacterEditPanel";
 import NativePoseInPlace from "./NativePoseInPlace";
-import type { NativeColourFrame, NativeDrawTool } from "./NativePoseEditor";
+import type { NativeColourFrame, NativeDrawTool, NativeTransform } from "./NativePoseEditor";
 import { findFlaUrl } from "@/lib/native/loadDoc";
 import { playerFitOf } from "@/lib/native/character";
 import FindReplaceDialog from "./FindReplaceDialog";
@@ -41,6 +47,7 @@ import { followColour, shiftLightness, shiftLike } from "@/lib/color";
 import ColourPicker from "./ColourPicker";
 import ColourStateIcon from "./ColourStateIcon";
 import DrawOptionsBar from "./DrawOptionsBar";
+import ControlBar, { type ControlBarProps } from "./ControlBar";
 import PanelClose from "./PanelClose";
 import DontShowAgain from "./DontShowAgain";
 import { isDontShow, type DontShowId } from "@/lib/dontShow";
@@ -66,9 +73,8 @@ import type { PenMode } from "./PenOverlay";
 import AdjustColourDialog from "./AdjustColourDialog";
 import { sampleStageColour } from "./CanvasEyedropper";
 import { adjustHex, isIdentity, type AdjustSettings } from "@/lib/adjustColour";
-import ReflectDialog from "./ReflectDialog";
 import { partLabel } from "@/lib/partLabels";
-import { axisInsideCharacter, reflectOrientation, reflectPoint, wrapDegrees } from "@/lib/reflect";
+import { axisInsideCharacter, reflectMatrix, reflectOrientation, wrapDegrees } from "@/lib/reflect";
 import AIAnimatePanel from "./AIAnimatePanel";
 import HeaderUserIcon from "./HeaderUserIcon";
 import Popover from "./Popover";
@@ -78,7 +84,7 @@ import AlignPanel from "@/components/AlignPanel";
 import ToolGroup from "./ToolGroup";
 import {
   AlignBottomIcon, AlignHCenterIcon, AlignIcon, AlignLeftIcon, AlignRightIcon, AlignTopIcon, AlignVCenterIcon, AdjustColourIcon, ColourIcon, DrawIcon, DistributeHIcon, DistributeVIcon,
-  EyedropperIcon, ExportIcon, FileIcon, FindReplaceIcon, ImportIcon, LightDarkIcon, NewFileIcon, OpenFileIcon, ReflectIcon, DirectSelectIcon, SaveAsIcon, SaveIcon, ScaleIcon, SelectIcon, TextIcon, TransformIcon,
+  EyedropperIcon, ExportIcon, FileIcon, FindReplaceIcon, ImportIcon, LightDarkIcon, NewFileIcon, OpenFileIcon, ReflectIcon, RotateIcon, DirectSelectIcon, SaveAsIcon, SaveIcon, ScaleIcon, SelectIcon, TextIcon, TransformIcon,
 } from "./toolIcons";
 import TextPanel, { type TextValues } from "./TextPanel";
 import TextColourPalette from "./TextColourPalette";
@@ -87,7 +93,7 @@ import { centred, orientPiece, strokeOutline, strokeParts } from "@/lib/expand";
 import { prepareLocalFonts, textOutlines } from "@/lib/textOutline";
 import ExpandDialog, { type ExpandOptions } from "./ExpandDialog";
 import { renderStage, setStageRenderer } from "@/lib/stageSnapshot";
-import { BUILTIN_FAMILIES, ensureFontFace, type FontFaceInfo, type FontFamilyInfo } from "@/lib/fonts";
+import { DEFAULT_FONT, fontCss, BUILTIN_FAMILIES, ensureFontFace, type FontFaceInfo, type FontFamilyInfo } from "@/lib/fonts";
 import { teamFamilies, uploadSystemFont, type TeamFont } from "@/lib/localFonts";
 import ExportPanel, { exportExtension, exportFormatLabel, type ExportFormat, type ExportResolution } from "./ExportPanel";
 import { deliverExport, pickExportTarget, type ExportTarget } from "@/lib/exportFile";
@@ -134,7 +140,6 @@ const timedContentEnd = (objects: EditorObject[]) => objects.reduce((end, object
 ), 0);
 const DEFAULT_SCENE_SECONDS = 5;
 
-const TIMELINE_FPS = 30;
 
 /** Animate: moving a keyframed character never creates a keyframe. The change goes into the
  *  keyframe on this frame, or else the keyframe that controls it (the previous one). */
@@ -503,6 +508,12 @@ const EMPTY_FOLDERS: string[] = [];
 /** Eyedropper Options (Picks Up / Applies / Raster Sample Size), kept between sessions. */
 const DROPPER_PREFS_KEY = "cb-eyedropper-prefs";
 
+type TransformDialogKind = "scale" | "rotate" | "reflect";
+/** A dialog that takes the keyboard while it is open. */
+const MODAL_DIALOG = '[role="dialog"][aria-modal="true"], .cb-cp-modal';
+/** Space released within this long is a tap (plays); longer is the Hand tool. */
+const SPACE_TAP_MS = 400;
+
 export default function EditorShell({ projectId }: { projectId: string }) {
   const router = useRouter();
   const { project, scene, selectedObjectId, selectedObjectIds, isPlaying, setProject, setScene, selectObject, setSelection, setPlaying, refreshScene } = useEditorStore();
@@ -548,14 +559,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // check the ref so keys typed into the dialog never reach playback/delete shortcuts.
   const [scaleRotateOpen, setScaleRotateOpen] = useState(false);
   const scaleRotateOpenRef = useRef(false);
-  // Reflect dialog (Reflect tool O, then Enter). The draft as it was when it opened, for Preview/Cancel.
-  const [reflectOpen, setReflectOpen] = useState(false);
-  const reflectBaseRef = useRef<EditorData | null>(null);
-  const openReflectRef = useRef<() => void>(() => undefined);
   // While either transform dialog is open, the editor's keyboard shortcuts stay off.
-  scaleRotateOpenRef.current = scaleRotateOpen || reflectOpen;
+  // Scale (S, then Return), Rotate (R) and Reflect (O) dialogs: what is being changed, frozen as it was when it opened. `copyIds`: the
+  // layers Reflect can leave a copy of (Option).
+  const [transformDialog, setTransformDialog] = useState<{ kind: TransformDialogKind; copyIds: string[] | null; corners: boolean; strokes: boolean; native: NativeTransform | null; base: EditorData; change: (data: EditorData, spec: DialogSpec) => void } | null>(null);
+  const openTransformDialogRef = useRef<(kind: TransformDialogKind, now?: DialogSpec) => void>(() => undefined);
+  const nativeTransformRef = useRef<NativeTransform | null>(null);
+  const transformAccessRef = useRef<NonNullable<NonNullable<React.ComponentProps<typeof StageCanvas>["transformAccessRef"]>["current"]> | null>(null);
+  scaleRotateOpenRef.current = scaleRotateOpen || Boolean(transformDialog);
   const [canvasFitScale, setCanvasFitScale] = useState(1);
-  /** Enter / Return inside a native pose open in place: each press plays or pauses it. */
+  /** Space inside a native pose open in place: each tap plays or pauses it. */
   const [nativePlayToggle, setNativePlayToggle] = useState(0);
   /** The canvas's zoom and pan, for a native pose open in place: it is drawn on the canvas in the character's place (Animate's Edit in
    *  Place), so ⌘+ / ⌘− / ⌘0 / ⌘1 and the zoom box zoom the canvas with it, and the wheel, the Zoom tool and Space-drag over it go here. */
@@ -615,7 +628,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const viewCenterRef = useRef<(() => { x: number; y: number }) | null>(null);
   const layerGeometryRef = useRef<((objectId: string) => LayerGeometry | null) | null>(null);
   // Tool rail groups (Illustrator): the Edit group's current tool, the Transform and Align panels.
-  const [lastEditTool, setLastEditTool] = useState<"select" | "direct" | "scale" | "reflect">("select");
+  const [lastEditTool, setLastEditTool] = useState<"select" | "direct" | "scale" | "rotate" | "reflect">("select");
   const [transformOpen, setTransformOpen] = useState(false);
   const [transformReference, setTransformReference] = useState({ rx: 0.5, ry: 0.5 });
   const [transformLinked, setTransformLinked] = useState(true);
@@ -700,7 +713,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEscClose(boxPicking, () => { setBoxPicking(false); setActiveTool("select"); });
   /** A native pose is open in place (its editor takes the part shortcuts); kept for the key handlers. */
   const nativePoseOpenRef = useRef(false);
-  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bone" | "tone" | "pen" | "pencil" | "brush" | ShapeTool | null>("select");
+  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "rotate" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bone" | "tone" | "pen" | "pencil" | "brush" | ShapeTool | null>("select");
   const [penMode, setPenMode] = useState<PenMode>("pen");
   // Draw fill / stroke (Illustrator): white fill, black 1 pt stroke by default; null = None.
   const [drawStyle, setDrawStyle] = useState<{ fillColor: string | null; strokeColor: string | null; strokeWidth: number }>({ fillColor: "#ffffff", strokeColor: "#000000", strokeWidth: 1 });
@@ -723,7 +736,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [strokeSpot, setStrokeSpot] = useState<{ left: number; top: number } | null>(null);
   // "Don't show again" (lib/dontShow). A tool picked by its key keeps its panel shut when the panel's box is ticked
   // (quietPanel names it until the tool is picked from the Draw menu). A dialog whose shortcut only opens it says so in a
-  // notice instead, and the same shortcut again within 2 s opens it anyway (Scale/Rotate and Reflect have no menu entry).
+  // notice instead, and the same shortcut again within 2 s opens it anyway (Scale/Rotate has no menu entry).
   const [quietPanel, setQuietPanel] = useState<DontShowId | null>(null);
   const toolByKey = (tool: "pen" | "brush" | ShapeTool, id?: DontShowId) => { setActiveTool(tool); setQuietPanel(id && isDontShow(id) ? id : null); };
   const dontShowRef = useRef<{ id: DontShowId; at: number } | null>(null);
@@ -782,6 +795,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const historyFutureRef = useRef<EditorData[]>([]);
   const canvasHoverRef = useRef(false);
   const zoomToolbarRef = useRef<HTMLDivElement>(null);
+  const headSlot = useHeadSlot();
   const zoomValueRef = useRef<HTMLButtonElement>(null);
   // One dark box on the rail at a time, only once a tool is used: the last tool clicked keeps it
   // until another is clicked; tool shortcuts (V / Q / S / O, Cmd+F) move it too. None when the
@@ -834,23 +848,34 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }
   }, [characterLibraryCharacters, referenceCharacterId]);
 
-  // The scene's last frame (frames 0 … length × 30 − 1): playback stops on it, not on the blank
+  // The timeline head's switches (loop playback, onion skin, edit multiple frames), kept in the browser.
+  const [timelineHead, changeTimelineHead] = useTimelineHead();
+  const loopPlayback = timelineHead.loop;
+  // The scene's last frame (frames 0 … length × FPS − 1): playback stops on it, not on the blank
   // frame after it.
   const lastFrameTime = Math.max(0, Math.round(duration * TIMELINE_FPS) - 1) / TIMELINE_FPS;
   const atLastFrame = playhead >= lastFrameTime - 1e-6;
   useEffect(() => {
     if (!isPlaying) return;
-    // Position keyframes are evaluated at ~30 FPS so whole-character motion stays
-    // visually synchronized with the original 30 FPS CreateJS source animation.
+    // Whole frames at the project's frame rate, kept to the clock (the time left over counts towards the next frame), as the
+    // exported video shows them.
+    const fps = TIMELINE_FPS;
+    let pending = 0;
     playClockRef.current = performance.now();
     const timer = window.setInterval(() => {
       const now = performance.now();
-      const delta = Math.max(0, (now - playClockRef.current) / 1000);
+      pending += Math.max(0, (now - playClockRef.current) / 1000);
       playClockRef.current = now;
-      setPlayhead((current) => Math.min(lastFrameTime, current + delta));
-    }, 33);
+      const frames = Math.floor(pending * fps + 1e-6);
+      if (!frames) return;
+      pending -= frames / fps;
+      setPlayhead((current) => {
+        const next = Math.floor(current * fps + 1e-6) + frames, last = Math.round(lastFrameTime * fps);
+        return (loopPlayback && last > 0 ? next % (last + 1) : Math.min(last, next)) / fps; // Loop: on from frame 0 after the last one
+      });
+    }, Math.max(4, Math.min(16, 500 / fps)));
     return () => window.clearInterval(timer);
-  }, [isPlaying, lastFrameTime]);
+  }, [isPlaying, lastFrameTime, loopPlayback]);
 
   // Scene length follows the content: it grows and shrinks with the clips, but waits until a
   // clip drag ends so the ruler never rescales under the mouse.
@@ -869,20 +894,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (!draft || clipDraggingRef.current) return;
     const end = timedContentEnd(draft.objects);
-    const next = end > 0 ? Math.max(0.1, Math.round(end * 1000) / 1000) : DEFAULT_SCENE_SECONDS;
+    const next = end > 0 ? Math.max(0.1, Math.round(end * 1e6) / 1e6) : DEFAULT_SCENE_SECONDS;
     if (Math.abs(duration - next) < 0.0005) return;
     setDuration(next);
     setDirty(true); // so the corrected length is saved (and used by MP4 export)
     setPlayhead((current) => Math.min(current, next));
   }, [draft, clipDragEndTick, duration]);
 
-  // The timeline head's switches (loop playback, onion skin, edit multiple frames), kept in the browser.
-  const [timelineHead, changeTimelineHead] = useTimelineHead();
-  // Playback stops and holds on the last frame (pressing Play there starts again from frame 0); with Loop on it goes on from frame 0.
-  const loopPlayback = timelineHead.loop;
+  // Playback stops and holds on the last frame (pressing Play there starts again from frame 0); with Loop on it goes on from frame 0 (above).
   useEffect(() => {
     if (!isPlaying || !atLastFrame) return;
-    if (loopPlayback && lastFrameTime > 0) setPlayhead(0); else setPlaying(false);
+    if (!loopPlayback || lastFrameTime <= 0) setPlaying(false);
   }, [isPlaying, atLastFrame, setPlaying, loopPlayback, lastFrameTime]);
   useEffect(() => {
     // The former scene "Loop playback" toggle no longer exists; drop its stored setting.
@@ -1540,6 +1562,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }
   };
   // ---- Drawings: the Fill / Stroke boxes show and set the Draw style (pen paths made next) and every selected drawing.
+  const drawToolActive = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || isShapeTool(activeTool);
   const drawMode = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || isShapeTool(activeTool) || colourItem?.type === "drawing";
   // The rail's Fill / Stroke shows the current Fill / Stroke (what drawings get), unless a character, text or picture is selected.
   const fillStrokeUsesDraw = drawMode || boxState.kind === "background" || boxState.kind === "none";
@@ -2917,7 +2940,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         return;
       }
       if (plainKey && !event.shiftKey && event.key.toLowerCase() === "o") {
-        // Illustrator's Reflect tool; Enter then opens the Reflect dialog (Cmd+O stays Open).
+        // Illustrator's Reflect tool; Return then opens the Reflect dialog (Cmd+O stays Open).
         event.preventDefault();
         setActiveTool("reflect");
         setRailHighlight("edit");
@@ -2937,6 +2960,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         setRailHighlight("edit");
         return;
       }
+      if (plainKey && !event.shiftKey && event.code === "KeyR") {
+        // Illustrator's Rotate tool (Cmd+R stays Import).
+        event.preventDefault();
+        setActiveTool("rotate");
+        setRailHighlight("edit");
+        return;
+      }
       // Colour palette: Colour Dropper (i) and Fill/Stroke (<).
       if (plainKey && !event.shiftKey && event.key.toLowerCase() === "i") {
         event.preventDefault();
@@ -2948,7 +2978,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         colourActionsRef.current.fillStroke();
         return;
       }
-      if (event.key === "Escape" && !activeCharacterPart) setActiveTool((tool) => (tool === "scale" || tool === "tone" || tool === "eyedropper" || tool === "reflect" || tool === "zoom" || tool === "text" ? "select" : tool));
+      if (event.key === "Escape" && !activeCharacterPart) setActiveTool((tool) => (tool === "scale" || tool === "rotate" || tool === "tone" || tool === "eyedropper" || tool === "reflect" || tool === "zoom" || tool === "text" ? "select" : tool));
 
       const commandOrControl = event.metaKey || event.ctrlKey;
       // Cmd/Ctrl+S save (.cb), Shift = Save As; Cmd/Ctrl+O open a .cb — also while typing.
@@ -3115,6 +3145,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const editingTextRef = useRef(editingText);
   editingTextRef.current = editingText;
   const [textPanelOpen, setTextPanelOpen] = useState(false);
+  const [textOutlineOpen, setTextOutlineOpen] = useState(false);
   const textPanelOpenRef = useRef(false);
   textPanelOpenRef.current = textPanelOpen;
   const textRailRef = useRef<HTMLButtonElement>(null);
@@ -3142,6 +3173,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Point text keeps its anchor (left / middle / right of the first line) still while it is typed
   // into or restyled, including when a font arrives later (lib/textStyle keepTextAnchor).
   const anchorTrackRef = useRef<{ id: string; width: number; height: number; align: "left" | "center" | "right" } | null>(null);
+  const anchorTurnRef = useRef(0);
   const [fontsLoadedTick, setFontsLoadedTick] = useState(0);
   useEffect(() => {
     const loaded = () => setFontsLoadedTick((tick) => tick + 1);
@@ -3154,7 +3186,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const size = textSizeRef.current?.(object.id);
     if (!size) return;
     const align = object.textAlign || "center";
-    const track = anchorTrackRef.current;
+    // Undo and redo bring the text's place back with its size: there is nothing to keep still then.
+    const track = anchorTurnRef.current === historyTurn ? anchorTrackRef.current : null;
+    anchorTurnRef.current = historyTurn;
     anchorTrackRef.current = { id: object.id, ...size, align };
     if (!track || track.id !== object.id || (track.width === size.width && track.height === size.height && track.align === align)) return;
     const next = keepTextAnchor(object, track, size, track.align, align);
@@ -3889,22 +3923,24 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mutate, playhead]);
 
+  /** A copy of each of these layers, right below it. The copies get groups of their own, so what a group does next is not theirs. */
+  const leaveCopies = (data: EditorData, ids: string[], stamp: number) => {
+    const wanted = new Set(ids), copies: EditorObject[] = [];
+    data.objects = data.objects.flatMap((item, index) => {
+      if (!wanted.has(item.id)) return [item];
+      const copy = clone(item);
+      copy.id = `${String(item.id).split("-copy-")[0]}-copy-${stamp}${index}`;
+      copies.push(copy);
+      return [copy, item];
+    });
+    retagCopies(copies, stamp);
+  };
   /** Option/Alt + drag (Illustrator): a copy stays where the layers were, directly below them; the
    *  dragged layers move and stay selected on top. One edit, so one undo step. */
   const duplicateMovedObjects = useCallback((moves: Array<{ id: string; x: number; y: number }>) => {
-    const byId = new Map(moves.map((entry) => [entry.id, entry]));
     const stamp = Date.now();
     mutate((data) => {
-      const copies: EditorObject[] = [];
-      data.objects = data.objects.flatMap((item, index) => {
-        if (!byId.has(item.id)) return [item];
-        const copy = clone(item);
-        copy.id = `${String(item.id).split("-copy-")[0]}-copy-${stamp}${index}`;
-        copies.push(copy);
-        return [copy, item];
-      });
-      // The copies get groups of their own first, so a moved group's motion is not theirs.
-      retagCopies(copies, stamp);
+      leaveCopies(data, moves.map((entry) => entry.id), stamp);
       moveInto(data, moves);
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3967,81 +4003,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }));
     // transformCharacterPart is declared below; it only depends on mutate and playhead (listed here).
   }, [activeCharacterPart, draft, enteredObjectGroup, mutate, playhead, selectedObjectIds]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ---- Reflect (Illustrator). One layer mirrors in place around its centre; several also mirror
-  // their positions around the selection's centre; a selected part mirrors around its registration
-  // point, inside its character. Copy reflects duplicates (new ids given) and keeps the originals.
-  const reflectInto = (data: EditorData, angle: number, copyIds?: string[]) => {
-    const partOwner = selectedObjectIds.length === 1 && activeCharacterPart ? data.objects.find((item) => item.id === selectedObjectIds[0] && item.type === "character") : undefined;
-    if (partOwner && activeCharacterPart) {
-      const current = resolvePartTransformAtTime(partOwner, activeCharacterPart, playhead);
-      const local = axisInsideCharacter(angle, Number(partOwner.rotation || 0), Boolean(partOwner.flipX));
-      const next = reflectOrientation({ rotation: Number(current.rotation || 0), flipX: Boolean(current.flipX), skewX: Number(current.skewX || 0), skewY: Number(current.skewY || 0) }, local);
-      writePartTransform(partOwner, activeCharacterPart, next, playhead);
-      return;
-    }
-    const ids = new Set(selectedObjectIds);
-    let states = data.objects
-      .filter((item) => ids.has(item.id) && item.type !== "background" && item.type !== "audio")
-      .map((item) => ({ item, current: item.type === "character" ? resolveCharacterTransformAtTime(item, playhead) : { x: item.x, y: item.y } }));
-    if (!states.length) return;
-    if (copyIds) {
-      // Each copy goes right above its original, as a new layer.
-      states = states.map((state, index) => {
-        const duplicate = clone(state.item);
-        duplicate.id = copyIds[index];
-        data.objects.splice(data.objects.indexOf(state.item) + 1, 0, duplicate);
-        return { ...state, item: duplicate };
-      });
-    }
-    const xs = states.map((state) => state.current.x), ys = states.map((state) => state.current.y);
-    const centerX = (Math.min(...xs) + Math.max(...xs)) / 2, centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
-    for (const { item, current } of states) {
-      const next = reflectOrientation({ rotation: Number(item.rotation || 0), flipX: Boolean(item.flipX), skewX: Number(item.skewX || 0), skewY: Number(item.skewY || 0) }, angle);
-      item.rotation = next.rotation;
-      item.flipX = next.flipX;
-      if (item.skewX || next.skewX) item.skewX = next.skewX;
-      if (item.skewY || next.skewY) item.skewY = next.skewY;
-      if (states.length > 1) {
-        const point = reflectPoint(current.x, current.y, centerX, centerY, angle);
-        if (item.type === "character" && (item.keyframes || []).length > 0) moveKeyframedPosition(item, playhead, point.x, point.y);
-        else { item.x = point.x; item.y = point.y; }
-      }
-    }
-  };
-  const reflectTarget = selectedObjectIds.length === 1 && selected?.type === "character" && activeCharacterPart
-    ? partLabel(selected, activeCharacterPart) : undefined;
-  const openReflect = () => {
-    if (!draft || !selectedObjectIds.length) { showNotice("Select a character or object first"); return; }
-    reflectBaseRef.current = draft;
-    setReflectOpen(true);
-  };
-  openReflectRef.current = openReflect;
-  // Preview: redrawn from the original each time (not saved, not in the undo history).
-  const previewReflect = (angle: number | null) => {
-    const base = reflectBaseRef.current;
-    if (!base) return;
-    if (angle == null) { setDraft(base); return; }
-    const next = clone(base);
-    reflectInto(next, angle);
-    setDraft(next);
-  };
-  const closeReflect = () => { reflectBaseRef.current = null; setReflectOpen(false); };
-  const cancelReflect = () => {
-    const base = reflectBaseRef.current;
-    if (base) { setDraft(base); setDirty(true); } // an autosave during the preview is undone by saving again
-    closeReflect();
-  };
-  const applyReflect = (angle: number, copy: boolean) => {
-    const base = reflectBaseRef.current;
-    if (!base) return;
-    const stamp = Date.now();
-    const copyIds = copy ? selectedObjectIds.map((id, index) => `${id}-copy-${stamp}${index}`) : undefined;
-    setDraft(base); // the preview is replaced by one undoable change
-    mutate((data) => reflectInto(data, angle, copyIds));
-    if (copyIds) changeSelection(copyIds);
-    closeReflect();
-  };
 
   // ---- Copy / Cut / Paste layers (Cmd/Ctrl+C, X, V; Cmd/Ctrl+Shift+V = Paste in Place), as in
   // Animate. Whole layers with everything on them (pose, part edits, colours, keyframes, timing).
@@ -4373,9 +4334,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   /** Several objects transformed together (the group box of a multi-selection): one undo step. */
   /** Values come from the canvas (where objects are drawn): a whole ⌘G group's move, turn or size
    *  goes into its motion; other objects get them as their own (their group's motion taken off). */
-  const transformObjects = useCallback((entries: Array<{ id: string; patch: TransformPatch }>) => {
-    mutate((data) => {
-      const handled = applyWholeGroupEdits(data, entries, playhead, enteredObjectGroupRef.current);
+  const transformInto = (data: EditorData, entries: Array<{ id: string; patch: TransformPatch }>) => {
+      // A group's motion has no mirror of its own: a reflection goes to the objects themselves.
+      const mirrored = entries.some(({ patch }) => patch.flipX != null);
+      const handled = mirrored ? new Set<string>() : applyWholeGroupEdits(data, entries, playhead, enteredObjectGroupRef.current);
       entries.forEach(({ id, patch: drawnPatch }) => {
       const item = data.objects.find((object) => object.id === id);
       if (!item || handled.has(id)) return;
@@ -4396,11 +4358,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (patch.skewY != null) item.skewY = Math.max(-80, Math.min(80, patch.skewY));
       if (patch.stretchX != null) item.stretchX = Math.max(0.02, Math.min(50, patch.stretchX));
       if (patch.stretchY != null) item.stretchY = Math.max(0.02, Math.min(50, patch.stretchY));
+      if (patch.flipX != null) item.flipX = patch.flipX;
       // The registration point may sit outside the object (Animate), within reason.
       if (patch.pivotX != null) item.pivotX = Math.max(-2, Math.min(3, patch.pivotX));
       if (patch.pivotY != null) item.pivotY = Math.max(-2, Math.min(3, patch.pivotY));
       });
-    });
+  };
+  const transformObjects = useCallback((entries: Array<{ id: string; patch: TransformPatch }>) => {
+    mutate((data) => transformInto(data, entries));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mutate, playhead]);
   const transformObjectsRef = useRef(transformObjects);
   transformObjectsRef.current = transformObjects;
@@ -4410,7 +4376,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // the selection hugs): X / Y are its registration point on the stage, W / H its size; size,
   // rotation and skew keep that point in place. A selected part shows its own move, size (% of the
   // part), rotation and skew, and turns around its own registration point.
-  useEffect(() => { if (activeTool === "select" || activeTool === "direct" || activeTool === "scale" || activeTool === "reflect") setLastEditTool(activeTool); }, [activeTool]);
+  useEffect(() => { if (activeTool === "select" || activeTool === "direct" || activeTool === "scale" || activeTool === "rotate" || activeTool === "reflect") setLastEditTool(activeTool); }, [activeTool]);
   const layerState = (item: EditorObject) => {
     const position = item.type === "character" ? resolveCharacterTransformAtTime(item, playhead) : { x: Number(item.x || 0), y: Number(item.y || 0) };
     const orientation: Orientation = { rotation: Number(item.rotation || 0), skewX: Number(item.skewX || 0), skewY: Number(item.skewY || 0), flipX: Boolean(item.flipX) };
@@ -4648,7 +4614,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       setPartReplacementBrowserOpen(false);
     selectObject(targetId);
 
-    const frame = 1 / 30;
+    const frame = 1 / TIMELINE_FPS;
     const currentTime = Math.max(0, Math.min(duration, playhead));
     const existingFrames = [...(item.keyframes || [])].sort((a, b) => a.time - b.time);
     const leftFrame = [...existingFrames].reverse().find((keyframe) => keyframe.time < currentTime - frame / 2);
@@ -4692,7 +4658,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       setPlayhead(currentTime);
     } else {
       setPlayhead(endTime);
-      showNotice(`Motion range created from frame ${Math.round(startTime * 30)} to ${Math.round(endTime * 30)}. Drag the character now to set the end position.`);
+      showNotice(`Motion range created from frame ${Math.round(startTime * TIMELINE_FPS)} to ${Math.round(endTime * TIMELINE_FPS)}. Drag the character now to set the end position.`);
     }
   }, [draft, duration, mutate, playhead, selectObject, selectedObjectId, setPlaying]);
 
@@ -4994,7 +4960,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEscClose(Boolean(symbolView), stepOutOfSymbol);
   // Inside a pose, Esc first puts a tool with its own panel (Light/Dark, the dropper, Scale, …) back to Select; the next Esc steps
   // out. Registered after the pose, so it closes first.
-  const panelTool = activeTool === "scale" || activeTool === "tone" || activeTool === "eyedropper" || activeTool === "reflect" || activeTool === "zoom" || activeTool === "text";
+  const panelTool = activeTool === "scale" || activeTool === "rotate" || activeTool === "tone" || activeTool === "eyedropper" || activeTool === "reflect" || activeTool === "zoom" || activeTool === "text";
   useEscClose(Boolean(symbolView) && panelTool, () => setActiveTool("select"));
   // A part double-clicked on the stage: step into its symbol; a drawn shape has none.
   const symbolDoubleClick = useCallback((prop: string | null) => {
@@ -5719,6 +5685,191 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const sceneCharacterLibrary = useSceneCharacterLibrary(libraryOpen && !nativePoseOpen ? libraryCharacterObject : null,
     libraryCharacterObject ? findCharacter(libraryDocId.slice("character:".length)) || null : null,
     { onOpen: (objectId) => { selectObject(objectId); void enterSymbol(objectId); }, onNotice: (text) => showNotice(text) });
+  // ---- The Scale, Rotate and Reflect dialogs. What is selected (a pose's parts, a character's part, layers) is taken as it is when the dialog
+  // opens; every preview and the OK are worked out from that. lib/scaleRotate has the layers' sums.
+  /** `now`: done at once, without the dialog (the Control bar's flips). */
+  const openTransformDialog = (kind: TransformDialogKind, now?: DialogSpec) => {
+    if (!draft) return;
+    setPlaying(false);
+    const open = (change: (data: EditorData, spec: DialogSpec) => void, more: { corners?: boolean; strokes?: boolean; native?: NativeTransform; copyIds?: string[] } = {}) => {
+      if (now) { if (more.native) more.native.apply(now); else mutate((data) => change(data, now)); return; }
+      setTransformDialog({ kind, base: draft, change, copyIds: more.copyIds || null, corners: Boolean(more.corners), strokes: Boolean(more.strokes), native: more.native || null });
+    };
+    if (nativePoseOpen) {
+      const native = nativeTransformRef.current;
+      if (!native) showNotice("Select a part of the pose first"); else open(() => undefined, { native });
+      return;
+    }
+    if (symbolView) {
+      // The older pose view: the picked part about its registration point, several about the middle of their box.
+      const infos = multiProps.length > 1 ? groupInfosRef.current : partInfoRef.current && partInfoRef.current.prop === pickedProp && canTransform(partInfoRef.current) ? [partInfoRef.current] : [];
+      const plans = infos.length ? groupPlans(infos.map((info) => info.prop)) : null;
+      if (!infos.length || !plans) { showNotice(selectedProps.length ? "These parts can't be changed here." : "Select a part of the pose first"); return; }
+      const mirrored = Boolean(symbolObjectNow?.flipX), one = infos.length === 1 ? infos[0] : null, rect = stageRectOf(infos);
+      const own = one ? partBox(one).pivot : null;
+      const origin: Pt = one && own ? [own[0] * one.W, own[1] * one.H] : [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+      const r4 = (value: number) => Math.round(value * 10000) / 10000;
+      open((data, spec) => {
+        const turn = spec.kind === "rotate" ? ((mirrored ? -spec.angle : spec.angle) * Math.PI) / 180 : 0;
+        const patches = spec.kind === "reflect" ? groupChange(infos, reflectMatrix(axisInsideCharacter(spec.angle, Number(symbolObjectNow?.rotation || 0), mirrored)), origin).patches
+          : spec.kind === "rotate" ? groupChange(infos, [Math.cos(turn), Math.sin(turn), -Math.sin(turn), Math.cos(turn)], origin).patches
+          : one ? [{ scaleX: r4(one.sx * spec.fx), scaleY: r4(one.sy * spec.fy) }] : groupChange(infos, [spec.fx, 0, 0, spec.fy], origin).patches;
+        const writes: Array<(data: EditorData) => void> = [];
+        symbolBatch.current = writes;
+        try {
+          plans.forEach((plan, index) => {
+            if (plan.grown) setSymbolKeys(plan.layer, plan.grown);
+            setSymbolValue(plan.layer, plan.target, patches[index], plan.prop);
+          });
+        } finally { symbolBatch.current = null; }
+        writes.forEach((write) => write(data));
+      });
+      return;
+    }
+    const owner = selectedObjectIds.length === 1 ? draft.objects.find((item) => item.id === selectedObjectIds[0] && item.type === "character") : undefined;
+    if (owner && activeCharacterPart) {
+      const key = activeCharacterPart, members = partMembers(key), access = transformAccessRef.current;
+      const several = (change: { rotation?: number; scale?: number }) => (isMultiPartKey(key) && access ? access.partPatches(owner, key, change) : {});
+      const limit = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+      // Several parts: where each one goes is worked out now, for each change (about the middle of the selection).
+      open((data, spec) => {
+        const item = data.objects.find((object) => object.id === owner.id);
+        if (!item) return;
+        if (spec.kind === "reflect") {
+          const axis = axisInsideCharacter(spec.angle, Number(owner.rotation || 0), Boolean(owner.flipX)), [a, b, c, d] = reflectMatrix(axis);
+          // Half a turn moves each part to the other side of the middle: half of that move is where the part is from the middle.
+          const opposite = several({ rotation: 180 });
+          for (const member of members) {
+            const now = resolvePartTransformAtTime(owner, member, playhead), over = opposite[member];
+            const vx = over ? (now.offsetX - (over.offsetX ?? now.offsetX)) / 2 : 0, vy = over ? (now.offsetY - (over.offsetY ?? now.offsetY)) / 2 : 0;
+            const next = reflectOrientation({ rotation: Number(now.rotation || 0), flipX: Boolean(now.flipX), skewX: Number(now.skewX || 0), skewY: Number(now.skewY || 0) }, axis);
+            writePartTransform(item, member, { ...next, ...(over ? { offsetX: now.offsetX + a * vx + c * vy - vx, offsetY: now.offsetY + b * vx + d * vy - vy } : {}) }, playhead);
+          }
+          return;
+        }
+        const angle = spec.kind === "rotate" ? (owner.flipX ? -spec.angle : spec.angle) : 0;
+        const moved = spec.kind === "rotate" ? several({ rotation: angle }) : several({ scale: spec.fx });
+        const movedY = spec.kind === "scale" && spec.fx !== spec.fy ? several({ scale: spec.fy }) : moved;
+        for (const member of members) {
+          const now = resolvePartTransformAtTime(owner, member, playhead);
+          const place = moved[member] ? { offsetX: moved[member].offsetX ?? now.offsetX, offsetY: movedY[member]?.offsetY ?? now.offsetY } : {};
+          if (spec.kind === "rotate") writePartTransform(item, member, { ...place, rotation: wrapAngle(Number(now.rotation || 0) + angle) }, playhead);
+          else if (spec.fx === spec.fy) writePartTransform(item, member, { ...place, scale: limit(Number(now.scale ?? 1) * spec.fx, 0.02, 20) }, playhead);
+          else writePartTransform(item, member, { ...place, stretchX: limit(Number(now.stretchX ?? 1) * spec.fx, 0.02, 50), stretchY: limit(Number(now.stretchY ?? 1) * spec.fy, 0.02, 50) }, playhead);
+        }
+      });
+      return;
+    }
+    const layers: LayerNow[] = draft.objects
+      .filter((item) => selectedObjectIds.includes(item.id) && !item.locked && item.type !== "background" && item.type !== "audio" && item.type !== "empty")
+      .map((item) => {
+        const now = resolveObjectTransformAtTime(item, playhead);
+        return { item, x: now.x, y: now.y, scale: Math.max(0.02, Number(now.scale || 1)), rotation: Number(now.rotation || 0) };
+      });
+    if (!layers.length) { showNotice("Select a character or object first"); return; }
+    const xs = layers.map((layer) => layer.x), ys = layers.map((layer) => layer.y);
+    // One layer turned about its own middle: exactly there (not read off the screen).
+    const alone = layers.length === 1 && selectedObjectIds.length === 1 ? layers[0] : null;
+    const middle = alone && alone.item.type !== "character" && (alone.item.pivotX ?? 0.5) === 0.5 && (alone.item.pivotY ?? 0.5) === 0.5 ? { x: alone.x, y: alone.y } : null;
+    const pivot = transformAccessRef.current?.pivot();
+    // Mirrored about a point that is on the layer's own middle line: exactly there (the point is read off the screen).
+    if (kind === "reflect" && alone && pivot) {
+      if (Math.abs(pivot.x - alone.x) < 1) pivot.x = alone.x;
+      if (Math.abs(pivot.y - alone.y) < 1) pivot.y = alone.y;
+    }
+    const anchor = middle || pivot || { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+    open((data, spec) => {
+      transformInto(data, layerPatches(layers, spec, anchor));
+      if (spec.kind !== "scale") return;
+      for (const { item: before } of layers) {
+        const item = data.objects.find((object) => object.id === before.id);
+        if (item) keepLook(item, before, spec);
+      }
+    }, { corners: layers.some((layer) => cornersApply(layer.item)), strokes: layers.some((layer) => strokesApply(layer.item)), copyIds: layers.map((layer) => layer.item.id) });
+  };
+  openTransformDialogRef.current = openTransformDialog;
+  // ---- The Control bar (Illustrator's): the selection's options in the top bar; the document's when nothing is selected.
+  const controlBar = ((): ControlBarProps | null => {
+    if (!draft || !project) return null;
+    const transform = { read: readTransform, change: changeTransform, linked: transformLinked, onLinked: setTransformLinked, onPanel: () => setTransformOpen(true) };
+    const target = selectedObjectIds.join(",");
+    if (nativePoseOpen) return { label: "", target, pose: { linked: transformLinked, onLinked: setTransformLinked } };
+    const align = { run: runAlign, toStage: alignToStage, onToStage: setAlignToStage };
+    if (symbolView) return { label: symbolObjectNow?.name || "Character", target: selectedProps.join(","), ...(selectedProps.length ? { align, transform: { ...transform, rotation: true } } : {}) };
+    const colourOf = (colour?: string | null) => (colour && colour !== "none" ? normalizeHex(colour) || colour : null);
+    const items = draft.objects.filter((item) => selectedObjectIds.includes(item.id));
+    const visible = items.filter((item) => item.type !== "audio" && item.type !== "empty");
+    const one = visible.length === 1 ? visible[0] : null;
+    const textBits = (values: Partial<EditorObject>): ControlBarProps["text"] => ({
+      family: values.fontFamily || DEFAULT_FONT, css: fontCss(values.fontFamily), size: Number(values.fontSize || 52), align: values.textAlign || (one ? "center" : "left"),
+      onSize: (fontSize) => applyTextPatch({ fontSize }), onAlign: (textAlign) => applyTextPatch({ textAlign }), onPanel: () => setTextPanelOpen((open) => !open),
+    });
+    if (!visible.length) {
+      if (items.length) return { label: items[0].type === "audio" ? "Sound" : "Empty layer", target };
+      if (activeTool === "text") return { label: "Text", target: "next", text: textBits(textDefaults) };
+      // Stroke: the next drawing's (Illustrator).
+      return { label: "Document", target: "document", size: `${project.width} × ${project.height} px · ${project.fps || 30} fps`,
+        stroke: { colour: colourOf(drawStyle.strokeColor), title: "Stroke colour of the next drawing", onClick: () => { setActiveBox("stroke"); setDrawPicker("stroke"); } },
+        weight: { value: drawStyle.strokeWidth, title: "Stroke weight of the next drawing", onChange: (strokeWidth) => applyDrawStroke({ strokeWidth }), onPanel: () => setStrokeOpen((open) => !open) } };
+    }
+    if (one?.type === "character" && activeCharacterPart) return { label: partLabel(one, activeCharacterPart), target: `${target}/${activeCharacterPart}`, transform: { ...transform, rotation: true } };
+    const free = visible.filter((item) => !item.locked), ids = free.map((item) => item.id);
+    const levels = [...new Set(visible.map((item) => Math.round(Number(item.opacity ?? 1) * 100)))];
+    const locked = !free.length;
+    const shared: Partial<ControlBarProps> = {
+      opacity: { value: levels.length === 1 ? levels[0] : null, disabled: locked, onChange: (value) => mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.opacity = Math.max(0, Math.min(1, value / 100)); }) },
+    };
+    if (free.some((item) => item.type !== "background")) shared.align = align;
+    if (one && one.type !== "background" && !locked) shared.transform = transform;
+    const drawings = visible.every((item) => item.type === "drawing");
+    if (drawings && !locked) {
+      const first = visible[0];
+      const pick = (box: "fill" | "stroke") => () => { setActiveBox(box); setDrawPicker(box); };
+      return { label: one ? (one.symbolId ? "Symbol" : "Drawing") : `${visible.length} drawings`, target, ...shared,
+        fill: { colour: colourOf(first.fillColor), title: "Fill colour", onClick: pick("fill") }, stroke: { colour: colourOf(first.strokeColor), title: "Stroke colour", onClick: pick("stroke") },
+        weight: { value: Number(first.strokeWidth ?? drawStyle.strokeWidth), title: "Stroke weight", onChange: (strokeWidth) => applyDrawStroke({ strokeWidth }), onPanel: () => setStrokeOpen((open) => !open) } };
+    }
+    if (one?.type === "text" && !locked) {
+      const outline = colourOf(one.textStrokeColor);
+      return { label: "Text", target, ...shared, text: textBits(one),
+        fill: { colour: colourOf(one.fillColor) || "#ffffff", title: "Text colour", onClick: () => setTextFillStrokeOpen(true) },
+        stroke: { colour: outline, title: "Outline colour", onClick: () => setTextOutlineOpen(true) },
+        weight: { value: textStrokeWidth(one), title: outline ? "Outline weight" : "Outline weight (choose an outline colour first)", disabled: !outline, onChange: (width) => applyTextPatch({ textStrokeWidth: width }) } };
+    }
+    const NAMES: Partial<Record<EditorObject["type"], string>> = { character: "Character", background: "Background", prop: "Picture", drawing: "Drawing", text: "Text" };
+    return { label: one ? (one.type === "character" ? one.name : NAMES[one.type]) || one.name || "Layer" : `${visible.length} objects`, target, ...shared,
+      ...(one && !locked && (one.type === "character" || one.type === "prop") ? { onFlip: (angle: 0 | 90) => openTransformDialog("reflect", { kind: "reflect", angle }) } : {}) };
+  })();
+  // Preview: drawn from the original each time (not in the undo history). A change of nothing (100 %, 0°) leaves everything as it was.
+  const previewTransformDialog = (spec: DialogSpec | null) => {
+    if (!transformDialog) return;
+    const shown = spec && !isNothing(spec) ? spec : null;
+    if (transformDialog.native) { transformDialog.native.preview(shown); return; }
+    if (!shown) { setDraft(transformDialog.base); return; }
+    const next = clone(transformDialog.base);
+    transformDialog.change(next, shown);
+    setDraft(next);
+  };
+  const cancelTransformDialog = () => {
+    if (!transformDialog) return;
+    if (transformDialog.native) transformDialog.native.preview(null);
+    else { setDraft(transformDialog.base); setDirty(true); } // an autosave during the preview is undone by saving again
+    setTransformDialog(null);
+  };
+  const applyTransformDialog = (spec: DialogSpec, copy = false) => {
+    if (!transformDialog) return;
+    if (isNothing(spec)) { cancelTransformDialog(); return; }
+    if (transformDialog.native) transformDialog.native.apply(spec);
+    else {
+      const { base, change, copyIds } = transformDialog, stamp = Date.now();
+      setDraft(base);
+      mutate((data) => {
+        if (copy && copyIds) leaveCopies(data, copyIds, stamp);
+        change(data, spec);
+      });
+    }
+    setTransformDialog(null);
+  };
   /** A drawing tool (or Open Select) with a character open in place: it works inside the character (NativePoseEditor). */
   const nativeDrawTool: NativeDrawTool | null = nativePoseOpen && (activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || isShapeTool(activeTool) || activeTool === "direct") ? {
     mode: activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : isShapeTool(activeTool) ? activeTool : "direct",
@@ -6734,6 +6885,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         return;
       }
 
+      if (event.key === "Enter" && document.querySelector(MODAL_DIALOG)) return; // Return belongs to the open dialog
+      if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && (activeToolRef.current === "scale" || activeToolRef.current === "rotate" || activeToolRef.current === "reflect")) {
+        // Scale, Rotate or Reflect tool + Return = its dialog (Illustrator; Shift+Return too).
+        event.preventDefault();
+        if (!event.repeat) openTransformDialogRef.current(activeToolRef.current);
+        return;
+      }
       if (event.key === "Enter" && activeToolRef.current === "pen") return; // the Pen tool ends its path with Return
       if (event.key === "Enter" && activeToolRef.current === "pencil") {
         // Pencil + Return = Pencil Tool Options (Illustrator).
@@ -6747,32 +6905,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (!blockedByDontShow("eyedropper-options", "Return")) setDropperOptionsOpen(true);
         return;
       }
-      if (event.key === "Enter" && activeToolRef.current === "reflect") {
-        // Reflect tool + Enter = the Reflect dialog (Illustrator); otherwise Enter plays (Animate).
-        event.preventDefault();
-        if (!blockedByDontShow("reflect", "Return")) openReflectRef.current();
-        return;
-      }
       if (event.key === "Enter" && activeToolRef.current === "text" && !editingTextRef.current) {
         event.preventDefault();
         if (textPanelOpenRef.current) setTextPanelOpen(false); else if (!blockedByDontShow("text", "Return")) setTextPanelOpen(true);
         return;
       }
-      if (event.key === "Enter" && symbolViewRef.current) {
-        // Inside a pose Return plays and pauses the pose's own timeline (as its play button does): a native pose open in place plays in
-        // its editor, the older pose view by its own state.
-        event.preventDefault();
-        if (nativePoseOpenRef.current) { setNativePlayToggle((count) => count + 1); return; }
-        setSymbolView((state) => (state ? { ...state, playing: !state.playing } : state));
-        return;
-      }
-      if (event.key === "Enter") {
-        event.preventDefault();
-        setFrameSelection(null); // playback moves the playhead: the frame selection ends
-        if (!isPlaying && atLastFrame) setPlayhead(0);
-        setPlaying(!isPlaying);
-        return;
-      }
+      // Any other tool: Return does nothing (Space plays, below), and does not press a button clicked before it.
+      if (event.key === "Enter") { event.preventDefault(); return; }
 
       const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       // Direct Selection has points selected: the arrows nudge them (components/DirectOverlay), not the layers.
@@ -6838,6 +6977,53 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [activeCharacterPart, characterIsolated, draft, duration, isPlaying, moveCharacterPart, moveObjects, mutate, partReplacementBrowserOpen, playhead, selectedObjectId, selectedObjectIds, setPlaying, stepOutObjectGroup, stepOutPartIsolation, transformCharacterPart]);
+
+  // A tap of Space plays and pauses: the scene, or inside a pose the pose's own timeline (a native pose open in place plays in its editor,
+  // the older pose view by its own state). Held down it is the Hand tool (⌘Space: Zoom), so it plays on release, and only when the press
+  // was short with no mouse button or other key in it.
+  const togglePlayRef = useRef<() => void>(() => undefined);
+  togglePlayRef.current = () => {
+    if (symbolViewRef.current) {
+      if (nativePoseOpenRef.current) setNativePlayToggle((count) => count + 1);
+      else setSymbolView((state) => (state ? { ...state, playing: !state.playing } : state));
+      return;
+    }
+    setFrameSelection(null); // playback moves the playhead: the frame selection ends
+    if (!isPlaying && atLastFrame) setPlayhead(0);
+    setPlaying(!isPlaying);
+  };
+  useEffect(() => {
+    let pressedAt: number | null = null, mouseDown = false;
+    const down = (event: KeyboardEvent) => {
+      if (event.code === "Space" && event.repeat) return;
+      pressedAt = event.code === "Space" && !mouseDown && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+        && !scaleRotateOpenRef.current && !isTypingTarget(event.target) && !document.querySelector(MODAL_DIALOG) ? event.timeStamp : null;
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || pressedAt === null) return;
+      const tapped = event.timeStamp - pressedAt < SPACE_TAP_MS;
+      pressedAt = null;
+      event.preventDefault(); // a button clicked before it keeps the focus: Space must not press that too
+      if (tapped) togglePlayRef.current();
+    };
+    const pointerDown = () => { mouseDown = true; pressedAt = null; };
+    const pointerUp = () => { mouseDown = false; };
+    const away = () => { mouseDown = false; pressedAt = null; };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("pointerdown", pointerDown, true);
+    window.addEventListener("pointerup", pointerUp, true);
+    window.addEventListener("pointercancel", pointerUp, true);
+    window.addEventListener("blur", away);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("pointerdown", pointerDown, true);
+      window.removeEventListener("pointerup", pointerUp, true);
+      window.removeEventListener("pointercancel", pointerUp, true);
+      window.removeEventListener("blur", away);
+    };
+  }, []);
 
   const addOrUpdatePartKeyframe = useCallback((id: string, partKey: CharacterPartKey, time = playhead) => {
     mutate((data) => {
@@ -7682,9 +7868,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <HeaderUserIcon />
         </div>
       </header>
-      {reflectOpen && (
-        <ReflectDialog target={reflectTarget} canCopy={!reflectTarget} onPreview={previewReflect} onApply={applyReflect} onCancel={cancelReflect} />
-      )}
+      {transformDialog?.kind === "scale" && <ScaleDialog canCorners={transformDialog.corners} canStrokes={transformDialog.strokes} onPreview={previewTransformDialog} onApply={applyTransformDialog} onCancel={cancelTransformDialog} />}
+      {transformDialog?.kind === "rotate" && <RotateDialog onPreview={previewTransformDialog} onApply={applyTransformDialog} onCancel={cancelTransformDialog} />}
+      {transformDialog?.kind === "reflect" && <ReflectDialog canCopy={Boolean(transformDialog.copyIds)} onPreview={previewTransformDialog} onApply={applyTransformDialog} onCancel={cancelTransformDialog} />}
       {textPanelOpen && (
         <TextPanel values={textTarget || textDefaults} installed={installedFamilies} textToolActive={activeTool === "text"} anchorRef={textRailRef}
           onTextTool={() => { setActiveTool("text"); setRailHighlight("text"); }} onChange={applyTextPatch}
@@ -7733,17 +7919,18 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "new", label: "New file", shortcut: transformShortcut === "⌘T" ? "⌘ N" : "⌥ ⌘ N", icon: <NewFileIcon />, title: "Start a new project", onSelect: newFile },
             ]} />
           <ToolGroup label="Edit" panelTitle="Edit" panelClassName="cb-edit-flyout cb-vflyout" openOnClick
-            icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
+            icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "rotate" ? <RotateIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
             active={railHighlight === "edit"} onPress={() => setRailHighlight("edit")}
-            title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S)" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
+            title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S), then Enter for the Scale dialog" : lastEditTool === "rotate" ? "Rotate tool (R): drag to turn the selection; Enter for the Rotate dialog" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
             onPrimary={() => setActiveTool(lastEditTool)}
             items={[
               // One dark box: Transform while its panel is open, else the current tool.
               { id: "select", label: "Select", shortcut: "V", icon: <SelectIcon />, active: !transformOpen && activeTool === "select", onSelect: () => setActiveTool("select") },
               { id: "direct", label: "Open Select", shortcut: "A", icon: <DirectSelectIcon />, active: !transformOpen && activeTool === "direct", title: "Direct Selection (A, Illustrator): click a point (Shift adds) or a segment; drag points, handles and segments; a marquee picks points; arrows nudge, Delete removes them. Hold ⌘ with the Pen or Pencil for it", onSelect: () => setActiveTool("direct") },
               { id: "transform", label: "Transform", shortcut: spacedShortcut(transformShortcut), icon: <TransformIcon />, active: transformOpen, title: "Open or close the Transform panel", onSelect: () => setTransformOpen((open) => !open) },
-              { id: "scale", label: "Scale", shortcut: "S", icon: <ScaleIcon />, active: !transformOpen && activeTool === "scale", onSelect: () => setActiveTool("scale") },
-              { id: "reflect", label: "Reflect", shortcut: "O", icon: <ReflectIcon />, active: !transformOpen && activeTool === "reflect", onSelect: () => setActiveTool("reflect") },
+              { id: "scale", label: "Scale", shortcut: "S", icon: <ScaleIcon />, active: !transformOpen && activeTool === "scale", title: "Scale tool (S): drag to scale; Enter for the Scale dialog", onSelect: () => setActiveTool("scale") },
+              { id: "rotate", label: "Rotate", shortcut: "R", icon: <RotateIcon />, active: !transformOpen && activeTool === "rotate", title: "Rotate tool (R): drag to turn; Enter for the Rotate dialog", onSelect: () => setActiveTool("rotate") },
+              { id: "reflect", label: "Reflect", shortcut: "O", icon: <ReflectIcon />, active: !transformOpen && activeTool === "reflect", title: "Reflect tool (O): Enter for the Reflect dialog", onSelect: () => setActiveTool("reflect") },
             ]} />
           <ToolGroup label="Text" icon={<TextIcon />} active={railHighlight === "text"} onPress={() => setRailHighlight("text")} buttonRef={textRailRef}
             title="Text tool (T): click the canvas to type; double-click, hold, or T then Return, for the Text panel"
@@ -7899,6 +8086,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             }}
             onCancel={() => setTextFillStrokeOpen(false)} />
         )}
+        {textOutlineOpen && textTarget && (
+          <ColourPicker initial={normalizeHex(textTarget.textStrokeColor) || "#000000"}
+            onOk={(hex) => { setTextOutlineOpen(false); applyTextPatch({ textStrokeColor: hex }); }} onCancel={() => setTextOutlineOpen(false)} />
+        )}
         {adjust && (
           <AdjustColourDialog hasShadow={adjust.hasShadow} targetLabel={adjust.label} onPreview={previewAdjust} onCreate={createAdjust} onCancel={cancelAdjust} />
         )}
@@ -7971,12 +8162,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 );
               })()}
             </div>
-            {/* The empty bar: it will show the properties of the selected tool. */}
+            {/* A drawing tool's own options, else the Control bar (the selection's). */}
             <div className="cb-tool-props-bar" aria-label="Tool properties">
-              {(activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || isShapeTool(activeTool)) && <DrawOptionsBar tool={isShapeTool(activeTool) ? "shape" : activeTool}
+              {drawToolActive && <DrawOptionsBar tool={isShapeTool(activeTool) ? "shape" : activeTool}
                 weight={activeTool === "brush" ? brushWeight : drawStyle.strokeWidth} onWeight={(value) => (activeTool === "brush" ? applyBrushWeight(value) : applyDrawStroke({ strokeWidth: value }))}
                 profile={drawProfile} rounds={profileRounds} onProfile={(profile) => applyDrawStroke({ profile })}
                 brushes={brushPrefs.list} brush={brushPrefs.selected} brushTip={brushPrefs.tip} onBrush={(id) => applyBrush({ select: id })} />}
+              {!drawToolActive && controlBar && <ControlBar {...controlBar} />}
             </div>
             {/* New / Open / Save / Export live in the tool rail's File group; only the export status stays here. */}
             <div className="cb-editor-project-actions">
@@ -8006,38 +8198,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 </span>
               )}
               {render?.status === "failed" && <button className="cb-render-error" title={render.error || "Export failed"} onClick={() => showNotice(`Export failed: ${render.error || "Unknown error"}`, "error")}>Export Error</button>}
-            </div>
-            <div className="cb-canvas-zoom-toolbar" ref={zoomToolbarRef} title="Editor viewport zoom. Hold Space + drag to pan.">
-              {/* option 2: one up/down stepper instead of − and ＋; "Fit" lives in the menu */}
-              <span className="cb-zoom-stepper" role="group" aria-label="Canvas zoom steps">
-                <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => setViewZoom((value) => value * 1.25)}>
-                  <svg viewBox="0 0 14 8" aria-hidden="true"><path d="M1 7l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                </button>
-                <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => setViewZoom((value) => value / 1.25)}>
-                  <svg viewBox="0 0 14 8" aria-hidden="true"><path d="M1 1l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                </button>
-              </span>
-              <button type="button" ref={zoomValueRef} className="cb-canvas-zoom-value" aria-haspopup="menu" aria-expanded={zoomMenuOpen} onClick={() => setZoomMenuOpen((open) => !open)}>
-                Canvas {Math.round(canvasFitScale * canvasZoom * 100)}%
-                <svg className="cb-zoom-chevron" viewBox="0 0 14 8" aria-hidden="true"><path d="M1 1l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              </button>
-              <Popover open={zoomMenuOpen} anchorRef={zoomValueRef} onClose={() => setZoomMenuOpen(false)} align="end" offset={14} className="cb-canvas-zoom-menu cb-zoom-menu-v2" aria-label="Canvas zoom">
-                <button type="button" role="menuitem" className={canvasZoom === 1 ? "current" : ""} onClick={() => { fitView(); setZoomMenuOpen(false); }}>Fit in Window</button>
-                {[25, 50, 75, 100, 200, 500, 1000, 1500, 2000].map((percent) => (
-                  <button key={percent} type="button" role="menuitem" className={canvasZoom !== 1 && Math.round(canvasFitScale * canvasZoom * 100) === percent ? "current" : ""}
-                    onClick={() => { setViewZoom((percent / 100) / Math.max(0.01, canvasFitScale)); setZoomMenuOpen(false); }}>
-                    {percent}%
-                  </button>
-                ))}
-              </Popover>
-              <button type="button" className={`cb-canvas-grid-toggle ${transparencyGrid ? "active" : ""}`} aria-pressed={transparencyGrid} aria-label="Transparency grid"
-                title="Transparency grid (Shift+T) — hides the canvas colour so transparent areas show" onClick={() => setTransparencyGrid((value) => !value)}>
-                <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor"><rect x="1.5" y="1.5" width="13" height="13" strokeWidth="1.2" /><path d="M6 1.5v13M10.5 1.5v13M1.5 6h13M1.5 10.5h13" strokeWidth=".7" /></g></svg>
-              </button>
-              <button type="button" className={`cb-canvas-grid-toggle ${clipToStage ? "active" : ""}`} aria-pressed={clipToStage} aria-label="Clip content outside the Stage"
-                title="Clip content outside the Stage" onClick={toggleClipToStage}>
-                <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" strokeWidth="1.2"><rect x="4" y="4" width="8" height="8" /><path d="M4 .5V4H.5M12 15.5V12h3.5M15.5 4H12V.5M.5 12H4v3.5" /></g></svg>
-              </button>
             </div>
           </div>
 
@@ -8170,6 +8330,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               colourFrameAccessRef={colourFrameAccessRef}
               partsAccessRef={partsAccessRef}
               viewCenterRef={viewCenterRef}
+              rotateTool={activeTool === "rotate"}
+              transformAccessRef={transformAccessRef}
               layerGeometryRef={layerGeometryRef}
               blockDoubleClick={stageColourTool || boxPicking || Boolean(frPicking)}
               symbolView={stageSymbolView}
@@ -8219,6 +8381,42 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             {symbolView && nativeInPlace && <div ref={setNativeStageHost} className="cb-native-stage-host" data-testid="native-stage-host" style={{ position: "absolute", inset: 0, zIndex: 40 }} />}
           </div>
 
+          {/* The canvas zoom bar lives at the right end of the timeline header (scene and poses alike), so the top bar is free. */}
+          {headSlot && createPortal(
+            <div className="cb-canvas-zoom-toolbar" ref={zoomToolbarRef} title="Editor viewport zoom. Hold Space + drag to pan.">
+              {/* option 2: one up/down stepper instead of − and ＋; "Fit" lives in the menu */}
+              <span className="cb-zoom-stepper" role="group" aria-label="Canvas zoom steps">
+                <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => setViewZoom((value) => value * 1.25)}>
+                  <svg viewBox="0 0 14 8" aria-hidden="true"><path d="M1 7l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => setViewZoom((value) => value / 1.25)}>
+                  <svg viewBox="0 0 14 8" aria-hidden="true"><path d="M1 1l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+              </span>
+              <button type="button" ref={zoomValueRef} className="cb-canvas-zoom-value" aria-haspopup="menu" aria-expanded={zoomMenuOpen} onClick={() => setZoomMenuOpen((open) => !open)}>
+                <span className="cb-zoom-word">Canvas </span>{Math.round(canvasFitScale * canvasZoom * 100)}%
+                <svg className="cb-zoom-chevron" viewBox="0 0 14 8" aria-hidden="true"><path d="M1 1l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+              <Popover open={zoomMenuOpen} anchorRef={zoomValueRef} onClose={() => setZoomMenuOpen(false)} placement="top" align="end" offset={14} className="cb-canvas-zoom-menu cb-zoom-menu-v2" aria-label="Canvas zoom">
+                <button type="button" role="menuitem" className={canvasZoom === 1 ? "current" : ""} onClick={() => { fitView(); setZoomMenuOpen(false); }}>Fit in Window</button>
+                {[25, 50, 75, 100, 200, 500, 1000, 1500, 2000].map((percent) => (
+                  <button key={percent} type="button" role="menuitem" className={canvasZoom !== 1 && Math.round(canvasFitScale * canvasZoom * 100) === percent ? "current" : ""}
+                    onClick={() => { setViewZoom((percent / 100) / Math.max(0.01, canvasFitScale)); setZoomMenuOpen(false); }}>
+                    {percent}%
+                  </button>
+                ))}
+              </Popover>
+              <button type="button" className={`cb-canvas-grid-toggle ${transparencyGrid ? "active" : ""}`} aria-pressed={transparencyGrid} aria-label="Transparency grid"
+                title="Transparency grid (Shift+T) — hides the canvas colour so transparent areas show" onClick={() => setTransparencyGrid((value) => !value)}>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor"><rect x="1.5" y="1.5" width="13" height="13" strokeWidth="1.2" /><path d="M6 1.5v13M10.5 1.5v13M1.5 6h13M1.5 10.5h13" strokeWidth=".7" /></g></svg>
+              </button>
+              <button type="button" className={`cb-canvas-grid-toggle ${clipToStage ? "active" : ""}`} aria-pressed={clipToStage} aria-label="Clip content outside the Stage"
+                title="Clip content outside the Stage" onClick={toggleClipToStage}>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" strokeWidth="1.2"><rect x="4" y="4" width="8" height="8" /><path d="M4 .5V4H.5M12 15.5V12h3.5M15.5 4H12V.5M.5 12H4v3.5" /></g></svg>
+              </button>
+            </div>,
+            headSlot,
+          )}
           {symbolView && nativeInPlace ? (() => {
             const object = draft.objects.find((item) => item.id === symbolView.objectId);
             if (nativeInPlace === "checking") return <div className="cb-native-timeline-host" data-testid="native-checking" style={{ display: "grid", placeItems: "center", color: "#888", font: "12px system-ui" }}>Opening the pose…</div>;
@@ -8238,6 +8436,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     crumbs={[scene.name || "Scene", object.name || "Character"]}
                     onStepOut={() => setSymbolView(null)}
                     onSave={(edits) => saveNativePose(target, edits)}
+                    transformRef={nativeTransformRef}
                     colourPick={stageColourTool || frPicking || boxPicking ? handleStageColorPress : null}
                     onColourFrame={(frame) => { nativeColourRef.current = frame ? { objectId: target.objectId, frame } : null; }}
                     onScope={setNativeScope}

@@ -1,4 +1,6 @@
 import type { CharacterKeyframe, EditorObject } from "@/types";
+// The timeline's frame grid: the project's frame rate.
+import { sceneFps as GRID_FPS } from "./frameRate";
 
 /**
  * Timeline layers that hold several objects (Merge Layers, Animate style). Objects keep their own
@@ -7,8 +9,6 @@ import type { CharacterKeyframe, EditorObject } from "@/types";
  */
 export const layerKeyOf = (object: EditorObject) => object.layer || object.id;
 
-/** The timeline's frame grid (Timeline.tsx FPS). */
-const GRID_FPS = 30;
 /**
  * Is a layer drawn at this time? The same frames the timeline shows as its span: from its start
  * frame up to the frame before start + length (the next frame is a blank frame, as in Animate).
@@ -91,7 +91,7 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
     const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
     // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
     const rowKeys = isGroupRow(key) ? undefined : Array.from(members.reduce((map, item) => {
-      const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * 30);
+      const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * GRID_FPS);
       map.set(frame, (map.get(frame) ?? true) && item.type === "empty");
       return map;
     }, new Map<number, boolean>())).map(([frame, blank]) => ({ frame, blank }));

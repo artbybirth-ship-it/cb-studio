@@ -6,9 +6,9 @@
  * converts older edits the first time (when every one of them converts), and saves every change on the placed character as it is made
  * (object.nativePose), so there is no Done: Undo takes changes back. Characters without a .fla keep the older pose timeline.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
-import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool } from "./NativePoseEditor";
+import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool, type NativeTransform } from "./NativePoseEditor";
 import type { NativeLibrary } from "./LibraryPanel";
 import { loadNativeDoc, type NativeLoaded } from "../lib/native/loadDoc";
 import { registerLibrary } from "../lib/native/library";
@@ -18,7 +18,7 @@ import { convertLegacyEdits } from "../lib/native/legacyConvert";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint }: {
   /** The scene engine paints the pose in the character's place (Stage C4d-3); see NativePoseEditor. */
   enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
   flaUrl: string; item: string; poseName: string;
@@ -37,6 +37,8 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   onStepOut: () => void;
   /** Every change, as the edits now are (null: nothing edited any more). */
   onSave: (edits: NativeEdits | null) => void;
+  /** The Scale and Rotate dialogs work on the picked parts through this (NativePoseEditor). */
+  transformRef?: MutableRefObject<NativeTransform | null>;
   colourPick?: ((clientX: number, clientY: number, keys: { altKey: boolean; shiftKey: boolean }) => void) | null;
   onColourFrame?: (frame: NativeColourFrame | null) => void;
   /** The colour scope of the parts picked in the editor (null: the whole character). */
@@ -63,7 +65,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   onLibrary?: (library: NativeLibrary | null) => void;
   /** The pose editor has drawn the pose (the scene stops showing the character underneath it). */
   onDrawn?: () => void;
-  /** Enter / Return in the scene editor: plays or pauses the pose. */
+  /** A tap of Space in the scene editor: plays or pauses the pose. */
   playToggle?: number;
 }) {
   const [loaded, setLoaded] = useState<NativeLoaded | null>(null);
@@ -142,7 +144,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   }
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
-      uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
+      uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} transformRef={transformRef} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
       placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );

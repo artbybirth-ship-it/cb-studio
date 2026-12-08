@@ -152,7 +152,7 @@ export async function getProject(id: string): Promise<Project | null> {
   return store.projects.find((project) => project.id === id) || null;
 }
 
-export async function createProject(title: string, width: number, height: number): Promise<Project> {
+export async function createProject(title: string, width: number, height: number, fps = 30): Promise<Project> {
   return updateStore((store) => {
     const created = now();
     const projectId = randomUUID();
@@ -171,6 +171,7 @@ export async function createProject(title: string, width: number, height: number
       title: title.slice(0, 200),
       width,
       height,
+      fps,
       status: "draft",
       thumbnail_url: "",
       scenes: [scene],

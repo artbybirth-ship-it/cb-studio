@@ -367,7 +367,8 @@ def render_project(self, job_id: str, export_format: str = "mp4", still_time: fl
         capture_height -= capture_height % 2
         # Use the exact realized scale after even-pixel rounding.
         capture_scale = min(capture_width / width, capture_height / height)
-        fps = max(8, min(int(os.getenv("RENDER_FPS", "30")), 30))
+        # The project's own frame rate (Create new project › FPS).
+        fps = max(1, min(int(project.fps or 30), 60))
         still = fmt in ("jpeg", "png")
         if fmt == "gif":
             fps = GIF_FPS
@@ -416,7 +417,7 @@ def render_project(self, job_id: str, export_format: str = "mp4", still_time: fl
                     for scene_index, scene in enumerate(scenes):
                         duration = max(0.1, float(scene.duration_seconds or 0.1))
                         times = ([min(duration, max(0.0, float(still_time or 0)))] if still
-                                 else [min(duration, index / fps) for index in range(max(1, math.ceil(duration * fps)))])
+                                 else [min(duration, index / fps) for index in range(max(1, math.ceil(duration * fps - 0.05)))])
                         # GIF: every scene's frames in one numbered sequence (one GIF, one palette).
                         frames_dir = work_dir / ("gif-frames" if fmt == "gif" else f"scene-{scene_index:03d}/frames")
                         start = next_frame if fmt == "gif" else 1

@@ -59,7 +59,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   listProjects: () => request<Project[]>(`${API}/projects`),
   getProject: (id: string) => request<Project>(`${API}/projects/${id}`),
-  createProject: (title: string, width = 1280, height = 720) => request<Project>(`${API}/projects`, { method: "POST", body: JSON.stringify({ title, width, height }) }),
+  createProject: (title: string, width = 1280, height = 720, fps = 30) => request<Project>(`${API}/projects`, { method: "POST", body: JSON.stringify({ title, width, height, fps }) }),
   addScene: (projectId: string) => request<Scene>(`${API}/projects/${projectId}/add_scene`, { method: "POST" }),
   deleteScene: (sceneId: string) => request<void>(`${API}/scenes/${sceneId}`, { method: "DELETE" }),
   uploadProjectThumbnail: (projectId: string, image: Blob) => {

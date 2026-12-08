@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { sceneFps } from "@/lib/frameRate";
 import { ColourSwatch } from "./ColourPicker";
 import { scrubProps } from "@/lib/scrub";
 import { partLabel } from "@/lib/partLabels";
@@ -135,7 +136,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
   const bodyTint = (colorOverrides.skin || defaultSkinColor).toUpperCase();
   const rgb = hexToRgb(activeColor);
   const keyframes = useMemo(() => [...(character.keyframes || [])].sort((a, b) => a.time - b.time), [character.keyframes]);
-  const currentFrame = Math.round(playhead * 30);
+  const currentFrame = Math.round(playhead * sceneFps);
   const activePartKeyframes = useMemo(() => effectivePart ? [...(character.partKeyframes?.[effectivePart] || [])].sort((a, b) => a.time - b.time) : [], [character.partKeyframes, effectivePart]);
   const activePartTransform = effectivePart ? resolvePartTransformAtTime(character, effectivePart, playhead) : null;
   const libraryCategory = effectivePart ? resolveReplacementCategory(effectivePart) : null;
@@ -633,7 +634,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
         {showReferenceStyleBrowserPanel ? renderHtml5Browser(showVisualReferenceBrowser ? "part" : "whole") : <>
         <section className="cb-character-summary">
           <img src={character.previewUrl || EMPTY_PREVIEW} alt={character.name} />
-          <div><strong>{character.name}</strong><span>{character.actionName || "Talking"}</span><small>30 FPS · {Math.round((character.actionDurationMs || 0) / 1000 * 30)} frames · {((character.actionDurationMs || 0) / 1000).toFixed(2)} sec</small></div>
+          <div><strong>{character.name}</strong><span>{character.actionName || "Talking"}</span><small>{sceneFps} FPS · {Math.round((character.actionDurationMs || 0) / 1000 * sceneFps)} frames · {((character.actionDurationMs || 0) / 1000).toFixed(2)} sec</small></div>
         </section>
 
         <div className="cb-source-lock-banner">
@@ -744,7 +745,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
             </div>
             {activePartKeyframes.length > 0 && <div className="cb-keyframe-list">
               {activePartKeyframes.map((frame) => <div key={frame.id} className="cb-keyframe-row">
-                <button className="cb-keyframe-jump" onClick={() => onSeek(frame.time)}>◆ <b>{Math.round(frame.time * 30)}f</b><span>{frame.time.toFixed(2)}s</span></button>
+                <button className="cb-keyframe-jump" onClick={() => onSeek(frame.time)}>◆ <b>{Math.round(frame.time * sceneFps)}f</b><span>{frame.time.toFixed(2)}s</span></button>
                 <small>ΔX {Math.round(frame.offsetX)} · ΔY {Math.round(frame.offsetY)} · R {Math.round(frame.rotation)}° · S {Math.round((frame.scale ?? 1) * 100)}%{frame.flipX ? " · FLIP" : ""}</small>
                 <button className="danger" title="Delete body-part keyframe" onClick={() => onDeletePartKeyframe(effectivePart, frame.id)}>×</button>
               </div>)}
@@ -786,7 +787,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
           {keyframes.length > 0 && <div className="cb-keyframe-list">
             {keyframes.map((frame, index) => (
               <div key={frame.id} className="cb-keyframe-row">
-                <button className="cb-keyframe-jump" onClick={() => onSeek(frame.time)}>◆ <b>{Math.round(frame.time * 30)}f</b><span>{frame.time.toFixed(2)}s</span></button>
+                <button className="cb-keyframe-jump" onClick={() => onSeek(frame.time)}>◆ <b>{Math.round(frame.time * sceneFps)}f</b><span>{frame.time.toFixed(2)}s</span></button>
                 <small>X {Math.round(frame.x)} · Y {Math.round(frame.y)}</small>
                 <button className="danger" title="Delete keyframe" onClick={() => onDeleteKeyframe(frame.id)}>×</button>
               </div>

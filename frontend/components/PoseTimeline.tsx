@@ -8,6 +8,8 @@
  * labels and sounds, folders that open and close, masked and guided layers indented under their mask or guide.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+// The panel counts time in the scene's frames: one of them is one frame of the pose.
+import { sceneFps as FPS } from "@/lib/frameRate";
 import Timeline, { EaseControl, selectionLayerIds, type FrameOp, type FrameSelection, type PoseActions, type PoseSpan, type TimelineLayer } from "./Timeline";
 import { PoseLibraryPictures, ValueField, type FlaFrame, type FlaLayer, type PoseTimelineProps } from "./poseTimelineParts";
 import { useTimelineHead } from "./TimelineHead";
@@ -18,8 +20,6 @@ import type { SymbolValueKey } from "@/types";
 
 type Props = PoseTimelineProps;
 
-/** The panel counts time in the scene's frames (30 a second): one of them is one frame of the pose. */
-const FPS = 30;
 const idOf = (index: number) => `L${index}`;
 const indexOf = (id: string) => Number(id.slice(1));
 const short = (name: string) => name.split("/").pop() || name;

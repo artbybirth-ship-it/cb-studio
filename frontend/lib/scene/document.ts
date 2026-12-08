@@ -20,11 +20,12 @@
  */
 import type { CharacterKeyframe, EditorData, EditorObject, ProjectLibrary } from "@/types";
 import { layerKeyOf } from "../layerRows";
+// The timeline's frame grid: the project's frame rate (a live value, see lib/frameRate.ts).
+import { sceneFps as SCENE_FPS } from "../frameRate";
+export { SCENE_FPS };
 
 export const SCENE_FORMAT = "cb-scene-timeline" as const;
 export const SCENE_VERSION = 1;
-/** The timeline's frame grid (lib/layerRows GRID_FPS, Timeline.tsx). */
-export const SCENE_FPS = 30;
 
 /** [a, b, c, d, tx, ty]: x' = a·x + c·y + tx, y' = b·x + d·y + ty (canvas setTransform order, as lib/native). */
 export type Matrix = [number, number, number, number, number, number];

@@ -11,10 +11,6 @@
  * editor's: degrees clockwise on screen.
  */
 
-export type ReflectAxis = "horizontal" | "vertical" | "angle";
-
-export const axisAngle = (axis: ReflectAxis, angle: number) => (axis === "horizontal" ? 0 : axis === "vertical" ? 90 : angle);
-
 /** Degrees in (−180, 180]. */
 export const wrapDegrees = (value: number) => {
   let next = ((value % 360) + 360) % 360;
@@ -31,6 +27,12 @@ export const reflectOrientation = ({ rotation, flipX, skewX, skewY }: Orientatio
   skewX: skewX ? -skewX : 0,
   skewY: skewY ? -skewY : 0,
 });
+
+/** The mirror across a line at `angle`, as a matrix [a, b, c, d] (screen y points down). */
+export const reflectMatrix = (angle: number): [number, number, number, number] => {
+  const t = (-2 * angle * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return [c, s, s, -c];
+};
 
 /** A point mirrored across the line through (cx, cy) at `angle` (screen y points down). */
 export const reflectPoint = (x: number, y: number, cx: number, cy: number, angle: number) => {

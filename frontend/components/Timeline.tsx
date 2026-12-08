@@ -1,9 +1,13 @@
 "use client";
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+// Frames a second on the panel: the project's frame rate.
+import { sceneFps as FPS } from "@/lib/frameRate";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { CharacterKeyframe, EditorObject, Scene } from "@/types";
 import { canShareLayer, isGroupRow } from "@/lib/layerRows";
+import { holdHeadSlot } from "@/lib/headSlot";
+import { useSqueeze } from "@/lib/squeeze";
 import { DEFAULT_HEAD, HeadSwitches, TransportControls, ZoomControl, fitZoom, type TimelineHeadState } from "@/components/TimelineHead";
 
 /** Frames selected on one or more layers (inclusive, 0-based frame indexes). layerId is the
@@ -115,7 +119,7 @@ type Props = {
   headNoMulti?: boolean;
   /** In place of the layer tools (a pose's: new layer, from the library, duplicate, folder, hide, lock, delete, reset). */
   layerTools?: ReactNode;
-  /** The ruler marks seconds every this many frames (a pose's own fps; the scene's is 30). */
+  /** The ruler marks seconds every this many frames (a pose's own fps; the scene's is the project's). */
   labelFps?: number;
   /** The open pose's rows (layers with poseRow): what its frames, keyframes, folders and layer drags do. */
   pose?: PoseActions;
@@ -157,7 +161,6 @@ const ToolIcon = ({ kind }: { kind: "menu" | "folder" | "add" | "hide" | "show" 
   </g></svg>
 );
 
-const FPS = 30;
 const iconFor = (type: EditorObject["type"]) => type === "audio" ? "♫" : type === "background" ? "▧" : type === "text" ? "T" : type === "prop" ? "◇" : type === "empty" ? "○" : "♙";
 const DEFAULT_ZOOM = 27; // ≈ 11 px per frame, like Animate's default frame width
 const cellWidthFor = (zoom: number) => 4 + (Math.max(1, Math.min(100, zoom)) / 100) * 26;
@@ -570,6 +573,9 @@ type DragState = {
 /** A layer being dragged by its name: the gap (0 = above the top layer) it would drop into. */
 type LayerDrag = { id: string; originY: number; active: boolean; gap: number | null; into?: string | null };
 
+/** How the timeline header makes room (.cb-head[data-squeeze] in globals.css), tried in this order. */
+const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
+
 export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
@@ -592,6 +598,11 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const tracksRef = useRef<HTMLDivElement | null>(null);
+  const headSlot = useRef<HTMLElement | null>(null);
+  const holdSlot = useCallback((element: HTMLDivElement | null) => holdHeadSlot(element, headSlot), []);
+  // The header gives up its least needed parts, one by one, only while it is short of room (see .cb-head[data-squeeze]).
+  const headRef = useRef<HTMLDivElement | null>(null);
+  useSqueeze(headRef, HEAD_SQUEEZE);
 
   // Frame grid geometry (Animate): fixed-width frame cells; empty cells continue past the last
   // frame so a keyframe can be added there, but the playhead never goes past the last frame.
@@ -606,10 +617,15 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const labels = useMemo(() => {
     const result: Array<{ frame: number; text: string; second: boolean }> = [];
     const second = Math.max(1, Math.round(labelFps));
-    for (let frame = labelStep; frame <= cells; frame += labelStep) result.push({ frame, text: frame % second === 0 ? `${frame / second}s` : String(frame), second: frame % second === 0 });
-    for (let frame = second; frame <= cells; frame += second) if (frame % labelStep !== 0) result.push({ frame, text: `${frame / second}s`, second: true });
+    // Seconds first (every one that fits), then frame numbers that do not run into a second (24 fps: "1s" and 25).
+    const every = second * Math.max(1, Math.ceil(26 / (second * cell)));
+    for (let frame = every; frame <= cells; frame += every) result.push({ frame, text: `${frame / second}s`, second: true });
+    for (let frame = labelStep; frame <= cells; frame += labelStep) {
+      const past = frame % every;
+      if (past !== 0 && past * cell >= 20 && (every - past) * cell >= 20) result.push({ frame, text: String(frame), second: false });
+    }
     return result;
-  }, [cells, labelStep, labelFps]);
+  }, [cell, cells, labelStep, labelFps]);
 
   useEffect(() => {
     const tracks = tracksRef.current;
@@ -1173,9 +1189,9 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
 
   return (
     <section className="cb-timeline cb-frame-timeline" style={{ ["--cb-layer-panel-width" as string]: `${layerPanelWidth}px`, ["--cb-cell" as string]: `${cell}px`, ["--cb-lane-width" as string]: `${laneWidth}px` }}>
-      <div className={`cb-timeline-toolbar cb-head ${crumbs ? "has-crumbs" : ""}`}>
+      <div ref={headRef} className={`cb-timeline-toolbar cb-head ${crumbs ? "has-crumbs" : ""}`}>
         {crumbs ? (
-          <nav className="cb-symbol-crumbs cb-timeline-crumbs" aria-label="Where you are">
+          <nav className="cb-symbol-crumbs cb-timeline-crumbs" aria-label="Where you are" title={crumbs.items.join(" › ")}>
             {crumbs.items.map((crumb, index) => (
               <span key={`${index}-${crumb}`}>
                 {index > 0 && <i aria-hidden="true">›</i>}
@@ -1212,6 +1228,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         </div>
         <TransportControls playing={isPlaying} onFirst={() => goToFrame(0)} onPrev={() => goToFrame(playheadFrame - 1)}
           onPlay={() => { clearFrameSelection(); onPlay(); }} onNext={() => goToFrame(playheadFrame + 1)} onLast={() => goToFrame(lastFrame)}>{counter}</TransportControls>
+        {/* The canvas zoom bar (drawn here by the editor): what the canvas shows, beside how it plays. */}
+        <div className="cb-head-view" ref={holdSlot} />
       </div>
 
       <div className="cb-layer-panel-resizer" style={{ left: `${layerPanelWidth - 3}px` }} onMouseDown={beginLayerPanelResize} title="Drag left/right to resize Layers panel" />

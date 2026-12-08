@@ -11,6 +11,9 @@ export const DirectSelectIcon = () => (
 export const ScaleIcon = () => (
   <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" strokeMiterlimit="10"><rect x="7.5" y="13.5" width="11" height="11" /><path d="M12.5 8.5h11v11" strokeDasharray="2 1.6" /><path d="M15.5 16.5l9-9M19.5 7.5h5v5" /></g></svg>
 );
+export const RotateIcon = () => (
+  <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" strokeMiterlimit="10"><path d="M23.6 12.6A8.5 8.5 0 1 0 24.5 16.5" /><path d="M24.5 7.5v5.5h-5.5" /></g></svg>
+);
 export const ReflectIcon = () => (
   <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6v20" stroke="currentColor" strokeWidth="1.1" strokeDasharray="2 1.8" /><path d="M14 10l-7 12h7z" fill="currentColor" /><path d="M18 10l7 12h-7z" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round" /></svg>
 );

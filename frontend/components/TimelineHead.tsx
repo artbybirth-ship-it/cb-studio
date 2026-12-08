@@ -266,7 +266,7 @@ export function TransportControls({ playing, onFirst, onPrev, onPlay, onNext, on
     <div className="cb-head-transport">
       <button type="button" className="cb-head-first" onClick={onFirst} title="First frame" aria-label="First frame"><FirstArt /></button>
       <button type="button" className="cb-head-prev" onClick={onPrev} title="Previous frame (,)" aria-label="Previous frame"><PrevArt /></button>
-      <button type="button" className="cb-head-play" onClick={onPlay} title="Play / Stop (Enter)" aria-label={playing ? "Pause" : "Play"}>{playing ? <PauseArt /> : <PlayArt />}</button>
+      <button type="button" className="cb-head-play" onClick={onPlay} title="Play / Stop (Space)" aria-label={playing ? "Pause" : "Play"}>{playing ? <PauseArt /> : <PlayArt />}</button>
       <button type="button" className="cb-head-next" onClick={onNext} title="Next frame (.)" aria-label="Next frame"><NextArt /></button>
       <button type="button" className="cb-head-last" onClick={onLast} title="Last frame" aria-label="Last frame"><LastArt /></button>
       {children}

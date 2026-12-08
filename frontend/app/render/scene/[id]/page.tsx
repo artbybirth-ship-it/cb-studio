@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { setSceneFps } from "@/lib/frameRate";
 import { useParams } from "next/navigation";
 import StageCanvas from "@/components/StageCanvas";
 import type { Project, Scene } from "@/types";
@@ -45,6 +46,7 @@ export default function RenderScenePage() {
         if (!projectResponse.ok) throw new Error(`Project request failed (${projectResponse.status})`);
         const loadedProject = await projectResponse.json() as Project;
         if (cancelled) return;
+        setSceneFps(loadedProject.fps);
         setScene(loadedScene);
         setProject(loadedProject);
       } catch (cause) {

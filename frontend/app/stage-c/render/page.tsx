@@ -7,6 +7,7 @@
  * films it and compares it with today's editor and MP4 frames. Not used by the app.
  */
 import { useEffect, useRef } from "react";
+import { setSceneFps } from "@/lib/frameRate";
 import type { EditorData } from "@/types";
 import { toScene } from "@/lib/scene/document";
 import { drawScene, prepareScene } from "@/lib/scene/render";
@@ -34,7 +35,8 @@ export default function StageCRenderPage() {
       const sceneId = params.get("scene");
       if (!sceneId) throw new Error("Missing scene id");
       const scene = await (await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, { cache: "no-store" })).json() as { project: string; duration_seconds: number; editor_data: EditorData };
-      const project = await (await fetch(`/api/projects/${encodeURIComponent(scene.project)}`, { cache: "no-store" })).json() as { width: number; height: number };
+      const project = await (await fetch(`/api/projects/${encodeURIComponent(scene.project)}`, { cache: "no-store" })).json() as { width: number; height: number; fps?: number };
+      setSceneFps(project.fps);
       const width = Number(params.get("width")) || project.width || 1920, height = Number(params.get("height")) || project.height || 1080;
       const scale = Number(params.get("scale")) || 1;
       const el = canvas.current!;

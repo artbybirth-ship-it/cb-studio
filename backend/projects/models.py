@@ -1,4 +1,5 @@
 import uuid
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 def default_editor_data():
@@ -13,6 +14,8 @@ class Project(models.Model):
     title = models.CharField(max_length=200)
     width = models.PositiveIntegerField(default=1280)
     height = models.PositiveIntegerField(default=720)
+    # Frames a second (Create new project): the timeline's frames and the MP4's. Projects from before it was asked for: 30.
+    fps = models.PositiveSmallIntegerField(default=30, db_default=30, validators=[MinValueValidator(1), MaxValueValidator(60)])
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="draft")
     thumbnail_url = models.URLField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -43,6 +43,7 @@
         var canvas = document.getElementById('scene');
         canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
         canvas.style.width = canvas.width + 'px'; canvas.style.height = canvas.height + 'px';
+        window.CBScene.setSceneFps(project.fps); // the project's frame rate (before its scene is read)
         var doc = window.CBScene.toScene(scene.editor_data || {background:'#ffffff', objects:[]}, scene.duration_seconds);
         var prepared = await window.CBScene.prepareScene(doc);
         // A character the engine cannot draw stops the export with the reason (as the MP4 page always has), never a video without it.

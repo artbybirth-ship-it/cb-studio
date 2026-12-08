@@ -5,7 +5,7 @@
  */
 export type DontShowId =
   | "pen" | "brush" | "circle" | "rect" | "polygon" | "star" | "grid" | "stroke" | "library" | "pencil-options" | "eyedropper-options" | "text"
-  | "find-replace" | "adjust" | "scale-rotate" | "reflect" | "transform";
+  | "find-replace" | "adjust" | "scale-rotate" | "transform";
 
 const KEY = "cb.dontShowAgain.v1";
 const listeners = new Set<() => void>();

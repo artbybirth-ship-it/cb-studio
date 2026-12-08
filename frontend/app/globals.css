@@ -1974,33 +1974,42 @@ button{cursor:pointer}
 .cb-global-topbar>div:last-child{margin-left:auto;display:flex;gap:10px;align-items:center}
 .cb-editor-topbar .cb-top-actions{margin-left:auto}
 .cb-project-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.38);display:block}
-.cb-create-modal{position:absolute;top:50%;left:50%;width:min(605px,calc(100vw - 24px));background:#535353;color:#e5e5e5;border:0;border-radius:17px;box-shadow:0 12px 35px #0007;overflow:hidden;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px}
-.cb-create-drag{height:55px;border-bottom:1px solid #6d6d6d;padding:0 47px;display:flex;align-items:center;cursor:grab;touch-action:none;user-select:none}
-.cb-create-drag:active{cursor:grabbing}
-.cb-create-drag strong{font-size:15px;font-weight:500;color:#fff}
-.cb-create-content{padding:25px 35px 34px 47px}
-.cb-create-name{display:grid;grid-template-columns:82px minmax(0,1fr);align-items:center;gap:0;margin-bottom:40px;color:#ececec}
-.cb-create-name input{height:34px;border:0;outline:0;border-radius:25px;background:#373737;color:#fff;padding:0 17px;font-size:14px;min-width:0}
-.cb-create-name input::placeholder{color:#999}
-.cb-create-size-row{display:grid;grid-template-columns:82px 190px minmax(0,1fr);gap:0;align-items:start}
-.cb-create-size-label{padding-top:11px}
-.cb-create-size-fields{display:grid;gap:12px}
-.cb-create-size-fields label{display:flex;align-items:center;gap:7px;color:#aaa;font-size:12px}
-.cb-create-size-fields input{width:102px;height:35px;border:0;border-radius:25px;background:#373737;color:#e8e8e8;text-align:center;font-size:13px;outline:0;min-width:0;appearance:textfield}
-.cb-create-size-fields input::-webkit-inner-spin-button,.cb-create-size-fields input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.cb-create-orientation{display:grid;gap:11px;min-width:0}
-.cb-create-orientation button{height:35px;border-radius:25px;background:#393939;border:2px solid transparent;color:#eee;display:flex;align-items:center;justify-content:center;gap:11px;font-size:14px;cursor:pointer}
-.cb-create-orientation button.selected,.cb-create-presets button.selected{border-color:#438cff!important;background:#393939!important}
-.cb-orient-landscape{display:inline-block;width:22px;height:14px;border:1.5px solid currentColor;border-radius:5px}
-.cb-orient-portrait{display:inline-block;width:14px;height:22px;border:1.5px solid currentColor;border-radius:5px}
-.cb-create-presets{display:flex;justify-content:center;gap:8px;margin:35px 0 39px}
-.cb-create-presets button{background:transparent;border:2px solid transparent;border-radius:11px;color:#c5c5c5;min-width:125px;max-width:155px;min-height:91px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:11px;padding:9px 8px;cursor:pointer;font-size:12px;white-space:nowrap}
-.cb-create-video-icon{width:54px;height:37px;display:grid;place-items:center;font-size:22px;line-height:1;color:#eee;border:1.5px solid #ddd;border-radius:11px}
-.cb-create-footer{display:flex;justify-content:flex-end;gap:10px}
-.cb-create-footer button{height:37px;min-width:116px;border-radius:23px;border:0;color:white;cursor:pointer;font-size:14px}
-.cb-create-footer .cancel{background:#393939}.cb-create-footer .create{background:#438cff}.cb-create-footer .create:disabled{opacity:.55;cursor:wait}
-.cb-create-error{font-size:12px;color:#ffc5c5;margin:-18px 0 15px}
-@media(max-width:650px){.cb-create-content{padding:18px 18px 25px}.cb-create-drag{padding:0 22px}.cb-create-name{grid-template-columns:80px 1fr;margin-bottom:25px}.cb-create-size-row{grid-template-columns:78px minmax(0,1fr);row-gap:18px}.cb-create-orientation{grid-column:2}.cb-create-presets{margin:23px 0;gap:0}.cb-create-presets button{min-width:0;flex:1;font-size:10px;padding:8px 2px;white-space:normal}.cb-create-footer button{min-width:90px}.cb-create-modal{max-height:calc(100dvh - 24px);overflow-y:auto}.cb-admin-topbar.cb-global-topbar,.cb-editor-topbar,.cb-home-topbar{padding:0 12px!important}.cb-editor-topbar .cb-opening-logo img{width:115px}}
+/* Create new project ("create new project.svg", 7 Dec 2026): the design's own sizes and places, 1 unit = 1 px */
+.cb-create-modal{position:absolute;top:50%;left:50%;width:673.8px;height:524.7px;background:#535353;color:#fff;border:0;border-radius:19px;box-shadow:7px 7px 30px rgba(0,0,0,.5);overflow:hidden;font:300 16px/20px "Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.cb-create-drag{box-sizing:border-box;height:61px;border-bottom:1px solid #757575;padding:0 54px 3px;display:flex;align-items:center;touch-action:none;user-select:none}
+.cb-create-drag strong{font-size:16px;font-weight:400;color:#fff}
+.cb-create-content input{box-sizing:border-box;height:36px;min-width:0;border:0;outline:0;border-radius:18px;background:#3a3a3a;color:#fff;font:inherit;text-align:center}
+.cb-create-content :is(input,button):focus-visible{box-shadow:0 0 0 1.5px #1f86fb}
+.cb-create-name,.cb-create-size-label,.cb-create-size,.cb-create-fps,.cb-create-orientation button,.cb-create-presets button,.cb-create-error,.cb-create-footer{position:absolute;display:flex;align-items:center;white-space:nowrap}
+.cb-create-name{left:54.5px;top:89.2px;width:551.3px;justify-content:space-between}
+.cb-create-name input{width:461.9px;padding:0 27px;text-align:left}
+.cb-create-name input::placeholder{color:#7f7f7e;opacity:1}
+.cb-create-size-label{left:54.3px;top:177.5px}
+.cb-create-size{left:144.9px;gap:6.6px;color:#b5b4b4;font-size:14px}
+.cb-create-size.width{top:171.6px}.cb-create-size.height{top:220.3px}
+.cb-create-size input{width:112.2px;font-size:16px}
+.cb-create-orientation button{height:24px;padding:0;border:0;border-radius:12px;background:none;color:#fff;font:inherit;cursor:pointer}
+.cb-create-orientation .horizontal{left:340.3px;top:177.2px}.cb-create-orientation .vertical{left:339.3px;top:226.4px}
+.cb-create-radio{box-sizing:border-box;display:grid;place-items:center;width:15.8px;height:15.8px;margin-right:11.5px;border:.7px solid #fff;border-radius:50%}
+.cb-create-orientation .vertical .cb-create-radio{margin-right:7.5px}
+.cb-create-orientation [aria-checked="true"] .cb-create-radio::after{content:"";width:6.6px;height:6.6px;border-radius:50%;background:#fff}
+.cb-create-orient-icon{box-sizing:border-box;width:23.7px;height:15.4px;margin-left:5px;border:1px solid #fff;border-radius:5.5px}
+.cb-create-orientation .vertical .cb-create-orient-icon{width:15.4px;height:23.7px}
+.cb-create-fps{right:68px;top:220.3px;gap:9.5px}
+.cb-create-fps input{width:80.1px}
+.cb-create-presets button{top:298.8px;box-sizing:border-box;width:167.2px;height:102.4px;margin:-1px;padding:0 0 1.5px;flex-direction:column;justify-content:center;gap:14px;border:2px solid transparent;border-radius:12px;background:none;color:#b5b4b4;font:inherit;font-size:15.6px;cursor:pointer}
+.cb-create-presets button:nth-child(1){left:51.3px}.cb-create-presets button:nth-child(2){left:268.2px}.cb-create-presets button:nth-child(3){left:474px}
+.cb-create-presets button:hover{background:rgba(58,58,58,.5)}
+.cb-create-presets button.selected{border-color:#1f86fb;background:#3a3a3a}
+.cb-create-video-icon{display:block;width:58.6px;height:39.8px;overflow:visible}
+.cb-create-footer{right:38px;top:446.3px;gap:10.3px}
+.cb-create-footer button{width:129.7px;height:38.4px;border:0;border-radius:19.2px;color:#fff;font:inherit;font-weight:400;cursor:pointer}
+.cb-create-footer .cancel{background:#3a3a3a}.cb-create-footer .create{background:#1f86fb}
+.cb-create-footer button:hover{filter:brightness(1.12)}.cb-create-footer .create:disabled{opacity:.55;cursor:wait}
+.cb-create-error{left:54px;right:54px;top:414px;margin:0;color:#ffc5c5;font-size:13px;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:700px),(max-height:550px){.cb-create-modal{zoom:.8}}
+@media(max-width:560px),(max-height:440px){.cb-create-modal{zoom:.55}}
+@media(max-width:650px){.cb-admin-topbar.cb-global-topbar,.cb-editor-topbar,.cb-home-topbar{padding:0 12px!important}.cb-editor-topbar .cb-opening-logo img{width:115px}}
 
 
 /* v112 — targeted visual corrections only. */
@@ -2009,10 +2018,6 @@ button{cursor:pointer}
 /* Lighten the page behind the project dialog while keeping the dialog crisp. */
 .cb-project-backdrop{background:rgba(255,255,255,.7)!important;isolation:isolate}
 .cb-create-modal{z-index:1}
-/* Consistent icon/text alignment for both landscape and portrait choices. */
-.cb-create-orientation button{display:grid;grid-template-columns:24px minmax(0,88px);justify-content:center;align-items:center;column-gap:10px;text-align:left}
-.cb-create-orientation button .cb-orient-landscape,.cb-create-orientation button .cb-orient-portrait{justify-self:center;align-self:center;box-sizing:border-box;flex-shrink:0}
-
 /* Editor layout follows the supplied new-project workspace design. */
 .cb-editor-grid{height:calc(100dvh - 56px);grid-template-columns:64px minmax(0,1fr) var(--cb-side-panel-width,clamp(440px,28vw,535px));gap:10px;padding:0 20px 0 10px}
 .cb-editor-topbar{padding-left:18px}
@@ -2874,7 +2879,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-dragging{transition:none!important}
 .cb-create-modal{transform:translate(-50%,-50%)}
 .cb-scale-rotate-dialog{transform:translate(-50%,-50%)}
-.cb-create-drag,.cb-create-drag:active{cursor:move}
+.cb-create-drag{cursor:move}
 /* While Find and Replace picks a colour, its title bar can still be grabbed to uncover the canvas. */
 .cb-fr-backdrop.picking .cb-fr-dialog>header{pointer-events:auto}
 .cb-tone-head{display:flex;align-items:center;justify-content:space-between;margin:-9px -11px 0;padding:9px 11px 2px}
@@ -2948,38 +2953,6 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-cp-swatch.cb-native-color-picker{width:90px;height:90px;border-radius:10px;border-color:#525a7c}
 .cb-text-color .cb-cp-swatch{width:26px;height:26px;border-radius:4px}
 
-/* v166 — Reflect dialog (components/ReflectDialog.tsx), after the supplied design; same reduced scale as Find and Replace */
-.cb-rf-backdrop{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;background:rgba(0,0,0,.18)}
-.cb-rf-dialog{width:min(448px,calc(100vw - 32px));border-radius:22px;background:#535353;color:#fff;box-shadow:0 18px 50px rgba(0,0,0,.45);overflow:hidden;font-family:inherit}
-.cb-rf-dialog>header{height:47px;display:grid;place-items:center;background:#403e3c;font-size:21px;font-weight:600;letter-spacing:.01em}
-.cb-rf-body{display:grid;gap:22px;padding:26px 28px 26px 27px}
-.cb-rf-axes{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:12px}
-.cb-rf-radio{display:inline-flex;align-items:center;gap:12px;font-size:21px;font-weight:300;cursor:pointer}
-.cb-rf-radio input{appearance:none;-webkit-appearance:none;flex:0 0 19px;width:19px;height:19px;margin:0;border:1.5px solid #fff;border-radius:50%;cursor:pointer}
-.cb-rf-radio input:checked{background:radial-gradient(circle,#2f66d8 0 5.6px,transparent 6.4px)}
-.cb-rf-radio input:focus-visible{outline:2px solid #8ca3f8;outline-offset:2px}
-.cb-rf-radio svg{width:19px;height:19px;margin-left:8px;color:#fff;flex:0 0 auto}
-.cb-rf-angle{display:flex;align-items:center;gap:16px}
-.cb-rf-anglebox{display:inline-flex;align-items:center;justify-content:center;width:90px;height:33px;border-radius:10px;background:#403e3c}
-.cb-rf-anglebox input{width:46px;border:0;background:transparent;color:#fff;font:inherit;font-size:18px;font-weight:300;text-align:right;outline:none;padding:0}
-.cb-rf-anglebox i{font-style:normal;font-size:18px;font-weight:300;align-self:flex-start;margin-top:4px}
-.cb-rf-anglebox:focus-within{box-shadow:0 0 0 1.5px #8ca3f8}
-.cb-rf-anglebox:has(input[aria-invalid="true"]){box-shadow:0 0 0 1.5px #e05252}
-.cb-rf-dial{width:54px;height:54px;color:#a9a9a9;cursor:grab;touch-action:none;flex:0 0 auto}
-.cb-rf-dial:active{cursor:grabbing}
-.cb-rf-dial svg{display:block;width:100%;height:100%}
-.cb-rf-check{display:inline-flex;align-items:center;gap:12px;font-size:21px;font-weight:300;cursor:pointer;justify-self:start}
-.cb-rf-check input{appearance:none;-webkit-appearance:none;width:17px;height:17px;margin:0;border-radius:3px;background:#fff;cursor:pointer;display:grid;place-items:center}
-.cb-rf-check input:checked{background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23333' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/13px no-repeat}
-.cb-rf-check input:focus-visible{outline:2px solid #8ca3f8;outline-offset:2px}
-.cb-rf-actions{display:flex;justify-content:flex-end;gap:18px;margin-top:8px}
-.cb-rf-actions button{min-width:103px;height:33px;padding:0 18px;border:0;border-radius:17px;color:#fff;font:inherit;font-size:20px;font-weight:300;cursor:pointer}
-.cb-rf-cancel{background:#403e3c}
-.cb-rf-cancel:hover{background:#4a4846}
-.cb-rf-ok{background:#2f66d8}
-.cb-rf-ok:hover:not(:disabled){background:#3a72e6}
-.cb-rf-ok:disabled{opacity:.45;cursor:not-allowed}
-.cb-rf-actions button:focus-visible{outline:2px solid #8ca3f8;outline-offset:2px}
 
 /* v167 — part box side handles: stretch width (left/right) or height (top/bottom); same black squares as the corners.
    Above the skew strips (40) and the corners' hover zones (48), which cover the whole edge of a small box;
@@ -3117,8 +3090,8 @@ body.cb-scrubbing,body.cb-scrubbing *{cursor:ew-resize!important;user-select:non
 .cb-panel-close{display:inline-grid;place-items:center;flex:0 0 22px;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:#646464;cursor:pointer}
 .cb-panel-close svg{width:11px;height:11px}
 .cb-panel-close:hover,.cb-panel-close:focus-visible{color:#fff;background:rgba(255,255,255,.08)}
-.cb-text-panel-float>header,.cb-export-panel>header,.cb-transform-panel header,.cb-tool-flyout-head,.cb-fr-dialog>header,.cb-cp-dialog>header,.cb-rf-dialog>header,.cb-scale-rotate-header{position:relative}
-.cb-text-panel-float>header>.cb-panel-close,.cb-export-panel>header>.cb-panel-close,.cb-transform-panel header>.cb-panel-close,.cb-tool-flyout-head>.cb-panel-close,.cb-fr-dialog>header>.cb-panel-close,.cb-cp-dialog>header>.cb-panel-close,.cb-rf-dialog>header>.cb-panel-close,.cb-scale-rotate-header>.cb-panel-close{position:absolute;left:10px;top:50%;transform:translateY(-50%)}
+.cb-text-panel-float>header,.cb-export-panel>header,.cb-transform-panel header,.cb-tool-flyout-head,.cb-fr-dialog>header,.cb-cp-dialog>header,.cb-scale-rotate-header{position:relative}
+.cb-text-panel-float>header>.cb-panel-close,.cb-export-panel>header>.cb-panel-close,.cb-transform-panel header>.cb-panel-close,.cb-tool-flyout-head>.cb-panel-close,.cb-fr-dialog>header>.cb-panel-close,.cb-cp-dialog>header>.cb-panel-close,.cb-scale-rotate-header>.cb-panel-close{position:absolute;left:10px;top:50%;transform:translateY(-50%)}
 .cb-tool-flyout-head>.cb-panel-close{left:6px;width:18px;height:18px}
 .cb-ai-animate-panel>header .cb-panel-close{margin-left:-6px}
 
@@ -4141,11 +4114,9 @@ input.cb-bs-rename{width:180px;height:18px;top:9px;padding:0 4px;border:0;border
 .cb-symbol-library{height:392px}
 .cb-symbol-library>.cb-dont-show{flex:0 0 auto;padding:10px 0 11px 20px}
 /* Dialogs with their own inner padding: the box lines up with their content. */
-.cb-fr-dialog .cb-dont-show,.cb-rf-dialog .cb-dont-show,.cb-adjust-dialog .cb-dont-show{padding:14px 0 0}
+.cb-fr-dialog .cb-dont-show,.cb-adjust-dialog .cb-dont-show{padding:14px 0 0}
 .cb-scale-rotate-dialog .cb-dont-show{grid-column:1 / -1;padding:4px 0 0}
 .cb-transform-panel .cb-dont-show{padding:10px 0 2px}
-.cb-rf-dialog .cb-dont-show{gap:12px;font-size:17px}
-.cb-rf-dialog .cb-dont-show-box{width:17px;height:17px}
 .cb-pen-panel .cb-pen-panel-grid{padding-bottom:20px}
 .cb-pen-panel .cb-dont-show{padding:4px 0 20px 24px}
 
@@ -4216,3 +4187,183 @@ span.cb-eo-twist{cursor:default}
 .cb-dont-show.cb-expand-row:disabled{opacity:.4;cursor:not-allowed}
 .cb-text-select.cb-text-expand{justify-content:center;margin:6px 0 0;padding:0}
 .cb-text-select.cb-text-expand:disabled{opacity:.45;cursor:not-allowed}
+
+/* Scale and Rotate dialogs (components/TransformDialogs.tsx), placed as in "Scale and rotate new.svg". No shade behind them: the canvas shows the preview. */
+.cb-td-backdrop{position:fixed;inset:0;z-index:2000;display:grid;place-items:center}
+.cb-td-dialog{position:relative;width:294.6px;border-radius:12.6px;background:#535353;box-shadow:0 0 18px rgba(0,0,0,.75);font:300 12.6px/1 system-ui,sans-serif;letter-spacing:-.01em;-webkit-font-smoothing:antialiased;outline:none}
+.cb-td-dialog.cb-td-scale{height:295.8px}
+.cb-td-dialog.cb-td-rotate{height:161.8px}
+.cb-td-dialog>header{position:relative;height:30.8px;border-top:1px solid #535353;border-radius:12.6px 12.6px 0 0;background:#262626;background-clip:padding-box;color:#fff;font-weight:400;font-size:13px;padding-bottom:1px;display:grid;place-items:center}
+.cb-td-dialog>header>.cb-panel-close{position:absolute;left:8px;top:50%;transform:translateY(-50%)}
+.cb-td-dialog button:focus-visible{outline:1.5px solid #8ca3f8;outline-offset:2px}
+.cb-td-box,.cb-td-radio,.cb-td-label,.cb-td-check,.cb-td-button,.cb-td-dial,.cb-td-anglebox,.cb-td-menu{position:absolute}
+.cb-td-dialog .cb-td-box{width:69.66px;height:23.64px;min-height:0;margin:0;padding:0 0 0 3px;border:0;border-radius:11.82px;background:#3a3a3a;color:#fff;font:inherit;text-align:center;outline:none;box-shadow:none}
+.cb-td-dialog .cb-td-box:focus{box-shadow:0 0 0 1px #8ca3f8}
+.cb-td-uniform{left:28.3px;top:52.9px}
+.cb-td-both{left:28.3px;top:85.1px}
+.cb-td-across{left:101.5px;top:125.7px}
+.cb-td-down{left:101.5px;top:159.7px}
+.cb-td-radio{left:105.8px;height:24px;display:flex;align-items:center;gap:6.6px;padding:0;border:0;background:transparent;color:#b4b4b4;font:inherit;white-space:nowrap;cursor:pointer}
+.cb-td-radio span{width:12.8px;height:12.8px;border:.5px solid #fff;border-radius:50%;display:grid;place-items:center}
+.cb-td-radio[aria-checked="true"] span::after{content:"";width:5.4px;height:5.4px;border-radius:50%;background:#fff}
+.cb-td-r1{top:52.9px}
+.cb-td-r2{top:85.1px}
+.cb-td-label{color:#b4b4b4;white-space:nowrap}
+.cb-td-l1,.cb-td-l2{right:200.6px}
+.cb-td-l1{top:130px}
+.cb-td-l2{top:164px}
+.cb-td-check{height:20px;display:flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:#b4b2ac;font:inherit;font-size:11.7px;white-space:nowrap;cursor:pointer}
+.cb-td-check>span{width:12.4px;height:12.4px;border:.63px solid #fff;border-radius:1.67px;box-sizing:border-box}
+.cb-td-check>span svg{display:block;width:100%;height:100%}
+.cb-td-check:disabled{opacity:.42;cursor:default}
+.cb-td-corners{left:26.1px;top:205.4px}
+.cb-td-strokes{left:131.3px;top:205.4px}
+.cb-td-scale .cb-td-preview{left:26.1px;top:247.4px}
+.cb-td-rotate .cb-td-preview{left:27.8px;top:110.4px}
+.cb-td-button{width:79.4px;height:27px;padding:0;border:.5px solid transparent;border-radius:13.5px;color:#fff;font:inherit;font-weight:400;font-size:13px;cursor:pointer}
+.cb-td-cancel{left:104.3px;background:#3a3a3a;border-color:#7f7e7e}
+.cb-td-cancel:hover{background:#444}
+.cb-td-ok{left:189.8px;background:#2a65d8}
+.cb-td-ok:hover{background:#3a72e6}
+.cb-td-scale .cb-td-button{top:246.6px}
+.cb-td-rotate .cb-td-button{top:109.6px}
+.cb-td-rotate .cb-td-cancel{left:106px}
+.cb-td-rotate .cb-td-ok{left:191.5px}
+.cb-td-dial{left:30.07px;top:49.57px;width:41.66px;height:41.66px;cursor:grab;touch-action:none}
+.cb-td-dial:active{cursor:grabbing}
+.cb-td-dial svg,.cb-td-steps svg{display:block;width:100%;height:100%;pointer-events:none}
+.cb-td-anglebox{left:79px;top:59.4px;width:88.66px;height:23.64px;border-radius:11.82px;background:#3a3a3a}
+.cb-td-steps{position:absolute;left:0;top:0;width:23.64px;height:23.64px;border-radius:50%;background:#606060;overflow:hidden}
+.cb-td-steps svg{position:absolute;inset:0}
+.cb-td-steps button{position:absolute;left:0;width:100%;height:50%;padding:0;border:0;background:transparent;cursor:pointer}
+.cb-td-steps button:first-child{top:0}
+.cb-td-steps button:nth-child(2){top:50%}
+.cb-td-steps button:hover{background:rgba(255,255,255,.14)}
+.cb-td-dialog .cb-td-angle{position:absolute;left:24px;top:0;width:33px;height:100%;min-height:0;margin:0;padding:0;border:0;background:transparent;color:#fff;font:inherit;font-size:12.2px;text-align:center;outline:none;box-shadow:none}
+.cb-td-anglebox:focus-within{box-shadow:0 0 0 1px #8ca3f8}
+.cb-td-more{position:absolute;left:57.2px;top:0;width:31.4px;height:100%;padding:0;border:0;border-left:1px solid #606060;border-radius:0 11.82px 11.82px 0;background:transparent;display:grid;place-items:center;cursor:pointer}
+.cb-td-more svg{width:12px;height:7px;transform:translate(-1px,1.2px)}
+.cb-td-shade{position:fixed;inset:0;z-index:1}
+.cb-td-menu{left:103px;top:86px;z-index:2;width:64.7px;max-height:228px;padding:4px 0;border-radius:8px;background:#3a3a3a;box-shadow:0 4px 14px rgba(0,0,0,.5);display:grid}
+.cb-td-menu button{height:20px;padding:0 10px;border:0;background:transparent;color:#fff;font:inherit;font-size:12.2px;text-align:right;cursor:pointer}
+.cb-td-menu button:hover,.cb-td-menu button[aria-selected="true"]{background:#2a65d8}
+.cb-td-angle-label{left:174.5px;top:63.6px}
+/* Reflect ("reflect.svg"): the same parts as Scale and Rotate, inside an Axis frame. */
+.cb-td-dialog.cb-td-reflect{height:232.8px}
+.cb-td-axis{position:absolute;left:18.63px;top:54.59px;width:256.25px;height:112.53px;border:1px solid #3a3a3a;border-radius:7.35px;pointer-events:none}
+.cb-td-axis>span{position:absolute;left:12.97px;top:-9.06px;width:33.96px;height:16.94px;background:#535353;color:#b3b3b3;font-size:13px;display:grid;place-items:center}
+.cb-td-reflect .cb-td-radio{top:72.6px}
+.cb-td-reflect .cb-td-radio svg{position:absolute;top:50%;overflow:visible}
+.cb-td-reflect .cb-td-horizontal{left:35.75px;width:97px}
+.cb-td-reflect .cb-td-vertical{left:165.76px;width:88px}
+.cb-td-reflect .cb-td-horizontal svg{left:80.46px;width:16.62px;height:22.96px;margin-top:-10.61px}
+.cb-td-reflect .cb-td-vertical svg{left:68.67px;width:20.2px;height:12.62px;margin-top:-5.44px}
+.cb-td-reflect .cb-td-dial{left:34.93px;top:111.77px}
+.cb-td-reflect .cb-td-anglebox{left:83.89px;top:121.56px}
+.cb-td-reflect .cb-td-menu{left:107.9px;top:148.2px}
+.cb-td-reflect .cb-td-angle-label{left:179.4px;top:125.8px}
+.cb-td-reflect .cb-td-preview{left:26.1px;top:184.4px}
+.cb-td-reflect .cb-td-button{top:183.6px}
+.cb-td-reflect .cb-td-ok{background:#3a64d0}
+.cb-td-reflect .cb-td-ok:hover{background:#4a73dd}
+
+/* The canvas zoom bar at the right end of the timeline header (scene and poses), as in the user's mockup: the same grey tab, flush
+   with the header's right edge and bottom; the top bar is left free for the tool's options. */
+/* Its own width comes from the timeline, never from what it holds (or it would widen the whole editor). */
+.cb-timeline .cb-timeline-toolbar.cb-head{contain:inline-size;min-width:0}
+.cb-head-view{flex:none;align-self:stretch;display:flex;align-items:flex-end;margin:0 -16px 0 14px}
+.cb-head-view:empty{display:none}
+.cb-head-view>.cb-canvas-zoom-toolbar{display:flex;align-items:center;flex:none;height:40px;margin:0;border-radius:10px 0 0 0;white-space:nowrap}
+.cb-head-view>.cb-canvas-zoom-toolbar *{white-space:nowrap}
+.cb-head .cb-canvas-zoom-toolbar :is(button,span){font:inherit}
+.cb-head .cb-canvas-zoom-toolbar .cb-canvas-zoom-value{font-size:12px}
+/* The whole path while it fits; short of room, only its last name (level 5). */
+.cb-timeline-toolbar.cb-head>.cb-timeline-crumbs{min-width:max-content}
+.cb-timeline-crumbs span{flex:none}
+.cb-head[data-squeeze~="5"] .cb-timeline-crumbs span:last-child{flex:0 1 auto;min-width:0}
+.cb-timeline-crumbs span>:is(button,b){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb-timeline-crumbs span>i{flex:none}
+/* Short of room (Timeline measures it, HEAD_SQUEEZE): 1 "47%" without the word; 2 the timeline zoom slider (its − + stay); 3 the
+   canvas zoom arrows (the % list and ⌘+ / ⌘− stay); 4 the header starts over the layer names; 5 reset / fit, only the last name of the path; 6 the timeline zoom; 7 the frame counter; 8 last: narrower gaps. */
+.cb-head[data-squeeze~="1"] .cb-zoom-word{display:none}
+.cb-head[data-squeeze~="1"] .cb-head-view .cb-canvas-zoom-value{min-width:0!important}
+.cb-head[data-squeeze~="2"] .cb-head-slider{display:none}
+.cb-head[data-squeeze~="3"] .cb-head-view .cb-zoom-stepper{display:none}
+.cb-timeline .cb-timeline-toolbar.cb-head[data-squeeze~="4"]{padding-left:12px}
+.cb-head[data-squeeze~="5"] :is(.cb-head-reset,.cb-head-fit){display:none}
+.cb-timeline-toolbar.cb-head[data-squeeze~="5"]>.cb-timeline-crumbs{min-width:min(48px,max-content)}
+.cb-head[data-squeeze~="5"] .cb-timeline-crumbs span:not(:last-child),.cb-head[data-squeeze~="5"] .cb-timeline-crumbs span:last-child>i{display:none}
+.cb-head[data-squeeze~="6"] .cb-head-zoom,.cb-head[data-squeeze~="6"] .cb-head-zoom+.cb-head-sep{display:none}
+.cb-head[data-squeeze~="7"] .cb-symbol-counter{display:none}
+.cb-timeline .cb-timeline-toolbar.cb-head[data-squeeze~="8"]>.cb-head-sep{margin:0 5px}
+/* The loop / onion switches keep their size: the header makes room as above, never by laying them over each other. */
+.cb-head .cb-head-middle{min-width:max-content}
+/* The top bar: the options bar now runs to the right end. */
+.cb-project-tab-row>.cb-tool-props-bar{border-radius:10px 15px 0 0}
+.cb-project-tab-row>.cb-editor-project-actions:empty{display:none}
+.cb-project-tab-row>.cb-tool-props-bar:has(+.cb-editor-project-actions:not(:empty)){border-top-right-radius:0}
+.cb-project-tab-row>.cb-tool-props-bar+.cb-editor-project-actions:not(:empty){align-self:stretch;margin-left:0;padding:0 8px;background:#535353;border-radius:0 15px 0 0}
+
+/* The Control bar (components/ControlBar): the selection's options in the top bar, in the look of the drawing tools' options there. */
+.cb-control-bar{flex:1 1 auto;contain:inline-size;min-width:0;overflow:hidden;padding:0 16px;display:flex;align-items:center;gap:14px;color:#eee;font:400 10.5px/1 system-ui,sans-serif;white-space:nowrap}
+/* From the right corner towards the left (the first option is in the corner); each option itself reads as usual. */
+.cb-control-bar{direction:rtl}
+.cb-control-bar>*{flex:none;direction:ltr}
+.cb-ctl-size,.cb-ctl-hint{color:#c9c9c9;font-size:11px}
+.cb-ctl-group{display:flex;align-items:center;gap:6px}
+.cb-ctl-num{display:flex;align-items:center;gap:4px;color:#cfcfcf}
+.cb-ctl-num>span{display:grid}
+.cb-ctl-num>span svg{width:13px;height:13px}
+.cb-ctl-num input{width:46px;height:22px;min-height:0;margin:0;padding:0 3px;border:0;border-radius:5px;background:#3f3f3f;color:#fff;font:300 11px/1 system-ui,sans-serif;text-align:center;cursor:ew-resize;outline:none}
+.cb-ctl-num input:focus{box-shadow:0 0 0 1px #8ca3f8;cursor:text}
+.cb-ctl-num input:disabled{opacity:.5;cursor:default}
+.cb-ctl-chev,.cb-ctl-icon,.cb-ctl-link,.cb-ctl-aligns button{flex:none;width:22px;height:22px;min-width:0;padding:0;border:0;border-radius:5px;background:#3f3f3f;color:#fff;display:grid;place-items:center;cursor:pointer}
+.cb-ctl-chev{width:18px;margin-left:-3px}
+.cb-ctl-chev svg,.cb-ctl-font svg{width:10px;height:6px;flex:none}
+:is(.cb-ctl-chev,.cb-ctl-icon,.cb-ctl-aligns button,.cb-ctl-font):hover:not(:disabled){background:#4a4a4a}
+.cb-ctl-chev:disabled{opacity:.5;cursor:default}
+.cb-ctl-icon svg{width:16px;height:16px}
+.cb-ctl-link{width:14px;background:transparent;color:#9a9a9a}
+.cb-ctl-link svg{width:16px;height:16px}
+.cb-ctl-link.on{color:#fff}
+.cb-ctl-swatch{width:20px;height:20px;min-width:0;padding:0;border:0;border-radius:3px;background:transparent;cursor:pointer}
+.cb-ctl-swatch svg{display:block;width:20px;height:20px}
+.cb-ctl-word{padding:3px 0;border:0;background:transparent;color:#eee;font:inherit;text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer}
+.cb-ctl-word:hover{color:#fff;text-decoration-style:solid}
+.cb-ctl-font{height:22px;width:112px;padding:0 7px;border:0;border-radius:5px;background:#3f3f3f;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:6px;cursor:pointer}
+.cb-ctl-font span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;line-height:1.4}
+.cb-ctl-aligns{display:flex;gap:2px}
+.cb-ctl-aligns button{background:transparent;color:#bbb}
+.cb-ctl-aligns button[aria-checked="true"]{background:#3a3a3a;color:#fff}
+.cb-ctl-aligns svg{width:14px;height:14px}
+.cb-control-bar :is(button,input):focus-visible{outline:1.5px solid #8ca3f8;outline-offset:1px}
+.cb-ctl-transform{display:none}
+.cb-control-bar[data-squeeze~="1"] .cb-ctl-boxes{display:none}
+.cb-control-bar[data-squeeze~="1"] .cb-ctl-transform{display:block}
+.cb-control-bar[data-squeeze~="2"] :is(.cb-ctl-aligns,.cb-ctl-size){display:none}
+.cb-control-bar[data-squeeze~="2"] .cb-ctl-font{width:56px}
+.cb-control-bar[data-squeeze~="3"] :is(.cb-ctl-transform,.cb-ctl-flips){display:none}
+.cb-control-bar[data-squeeze~="4"] .cb-ctl-type{display:none}
+.cb-control-bar[data-squeeze~="5"] .cb-ctl-text{display:none}
+.cb-control-bar[data-squeeze~="6"] .cb-ctl-chev:not(.cb-ctl-align-more){display:none}
+.cb-control-bar[data-squeeze~="7"] :is(.cb-ctl-fill,.cb-ctl-hint){display:none}
+.cb-control-bar[data-squeeze~="8"]{gap:9px;padding:0 10px}
+.cb-control-bar[data-squeeze~="8"] .cb-ctl-align-icon{display:none}
+.cb-control-bar[data-squeeze~="8"] .cb-ctl-align-more{width:44px;margin:0;display:flex;align-items:center;justify-content:center;gap:2px}
+.cb-control-bar[data-squeeze~="8"] .cb-ctl-align-more span{display:block}
+.cb-ctl-aligning{gap:1px}
+.cb-ctl-align-icon{width:25px;height:22px;min-width:0;padding:0;border:0;border-radius:4px;background:transparent;color:#d6d6d6;cursor:pointer}
+.cb-ctl-align-icon svg{display:block;width:37px;height:28.5px;margin:-3px -6px}
+.cb-ctl-align-icon:hover:not(:disabled){background:#3f3f3f;color:#fff}
+.cb-ctl-align-icon:disabled{opacity:.35;cursor:default}
+.cb-ctl-align-more{margin-left:2px}
+.cb-ctl-align-more span{display:none}
+.cb-ctl-align-more span svg{width:24px;height:18px}
+.cb-ctl-swatch:disabled{opacity:.35;cursor:default}
+.cb-ctl-text.off{opacity:.45}
+.cb-ctl-menu{min-width:76px;padding:4px;border-radius:8px;background:#2b2b2b;box-shadow:0 6px 18px rgba(0,0,0,.55)}
+.cb-ctl-menu button{display:block;width:100%;padding:6px 10px;border:0;border-radius:5px;background:transparent;color:#ddd;font:300 12px/1 system-ui,sans-serif;text-align:left;cursor:pointer}
+.cb-ctl-menu button:hover{background:#444}.cb-ctl-menu button.active{color:#fff;background:#3a3a3a}
+.cb-ctl-card{border-radius:12px;background:#535353;box-shadow:0 0 13px rgba(0,0,0,.75);color:#eee;font:400 10.5px/1 system-ui,sans-serif}
+.cb-ctl-align{width:396px;padding:0 0 22px}
+.cb-ctl-pose-card{display:flex;align-items:center;gap:7px;padding:12px 14px}
