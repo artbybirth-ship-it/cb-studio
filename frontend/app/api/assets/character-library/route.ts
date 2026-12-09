@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { CHARACTER_BRIDGE_VERSION, POSE_LENGTH_VERSION, attachFlaTimelines, characterPackageFingerprint, deleteLocalCharacterLibrary, duplicateLocalCharacterLibrary, installLocalCharacterLibrary, refreshPoseLengths, upgradeCharacterPackageBridges, withCharacterCategory, withUniqueActionIds } from "@/lib/server/localCharacterLibrary";
 import { listCharacterPackages, localMediaRoot, updateCharacterPackage, type LocalCharacterPackage } from "@/lib/server/localStore";
+import { setRigCode, setRigFixes, setRigNames, type RigCodeRequest } from "@/lib/server/characterRig";
 import path from "path";
 import { FLA_TIMELINE_VERSION } from "@/lib/server/flaTimeline";
 import { isAdminAuthenticated } from "@/lib/server/adminAuth";
@@ -102,11 +103,15 @@ export async function DELETE(request: Request) {
 // My characters: save the recolour rules every future use of the character starts with.
 export async function PATCH(request: Request) {
   try {
-    const body = await request.json() as { packageId?: string; colorReplacements?: unknown };
+    const body = await request.json() as { packageId?: string; colorReplacements?: unknown; actionId?: string; rigNames?: unknown; rigRemoved?: unknown; rigFixes?: unknown } & RigCodeRequest;
     const packageId = String(body.packageId || "");
     const pkg = (await listCharacterPackages()).find((item) => item.id === packageId);
     if (!pkg) return NextResponse.json({ detail: "Character library package not found" }, { status: 404 });
-    if (pkg.scope !== "custom") return NextResponse.json({ detail: "Only My characters can be recoloured in the library" }, { status: 403 });
+    if (pkg.scope !== "custom") return NextResponse.json({ detail: "Only My characters can be changed in the library" }, { status: 403 });
+    // Auto rig: the character's name code (renames its folders) or the names of one pose's parts.
+    if (body.rigFixes !== undefined) return NextResponse.json(await setRigFixes(packageId, body));
+    if (body.rigCode !== undefined) return NextResponse.json(await setRigCode(packageId, body));
+    if (body.rigNames !== undefined || body.rigRemoved !== undefined) return NextResponse.json(await setRigNames(packageId, body));
     const rules = cleanColorRules(body.colorReplacements);
     await updateCharacterPackage(packageId, { colorReplacements: rules });
     return NextResponse.json({ packageId, colorReplacements: rules });

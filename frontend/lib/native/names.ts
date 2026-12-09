@@ -26,7 +26,8 @@ export function autoNames(timeline: Timeline): AutoNames {
   const out: AutoNames = new Map();
   let count = 0;
   timeline.layers.forEach((layer, index) => {
-    if (layer.type === "folder") return;
+    // (A layer a character fix made is not in the file: it names nothing.)
+    if (layer.type === "folder" || layer.moved) return;
     const rows: Row[] = [];
     let prev: Row | undefined, prevKey: Layer["frames"][number] | undefined;
     for (const k of layer.frames) {

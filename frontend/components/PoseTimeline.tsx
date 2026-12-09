@@ -40,7 +40,7 @@ const ToolSvg = ({ d, children }: { d?: string; children?: React.ReactNode }) =>
 );
 
 function PoseTimelineView(props: Props) {
-  const { crumbs, symbol, frame, playing, layerEdit, onLayerEdit, onDuplicateLayers, onListLibrary, onAddSymbol, onAddPicture, onUploadPicture, onNotice,
+  const { crumbs, layerTitles, symbol, frame, playing, layerEdit, onLayerEdit, onDuplicateLayers, onListLibrary, onAddSymbol, onAddPicture, onUploadPicture, onNotice,
     editable, keyValues, pickedProp, pickedProps, onPickLayers, onFrameOp, canPaste, shapeTweens, onSelectLayer, onSelectKey, onSetValue, onSeek, onPlay,
     onCrumb, onStepInto, onSetEase, onPreviewEase, onSetKeys, onCopyKey } = props;
   const [head, changeHead] = useTimelineHead();
@@ -83,7 +83,7 @@ function PoseTimelineView(props: Props) {
     });
     const gone = (layerEdit?.deletedProps || []).filter((prop) => (layer.props || []).includes(prop));
     return {
-      id: idOf(row.id), type: "drawing", name: row.name, x: 0, y: 0,
+      id: idOf(row.id), type: "drawing", name: layerTitles?.[row.id] ?? row.name, x: 0, y: 0,
       hidden: hiddenSet.has(row.id), locked: lockedSet.has(row.id),
       poseRow: {
         kind: layer.type, depth: row.depth, open: !closed.has(row.id), spans,

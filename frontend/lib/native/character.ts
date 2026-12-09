@@ -10,6 +10,7 @@
  * move the character.
  */
 import type { NativeEdits } from "./store";
+import { fixesOf, settleFixes } from "./fixes";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, type PartEdit } from "./render";
@@ -142,7 +143,7 @@ export type NativeCharacter = {
    * Where the drawing's ink lies at source time `seekMs`, in box units (0..1 is the 720 × 960 box; art drawn past it, e.g. with the drawing
    * tools inside the character, goes below 0 or past 1). Looked for up to one box beyond each side; null when nothing is drawn.
    */
-  extent(seekMs: number, fit?: Fit | null): { x0: number; y0: number; x1: number; y1: number } | null;
+  extent(seekMs: number, fit?: Fit | null, detail?: number): { x0: number; y0: number; x1: number; y1: number } | null;
   /** What the Animate player's colour finder answers, for this drawing (the colour tools use these when the native drawing is what is on screen). (x, y) are 0..1 over the 720 × 960 box. */
   colourAt(x: number, y: number, scope: string): { picked: string; original: string; current: string } | null;
   palette(scope: string): ColourEntry[];
@@ -257,7 +258,12 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       renderer.setPartEdits(partEditsNow);
       renderer.setOnlyParts(onlyNow);
       if (source.width && source.height) renderer.stage = { width: source.width, height: source.height };
-      for (const edit of edits) for (const [name, timeline] of Object.entries(edit.symbols)) if (loaded.doc.symbols.has(name)) renderer.overrides.set(name, timeline);
+      for (const edit of edits) {
+        const own = new Map(Object.entries(edit.symbols).filter(([name]) => loaded.doc.symbols.has(name)));
+        // Saved before the character's fixes (lib/native/fixes): brought in line with them.
+        settleFixes(own, fixesOf(loaded.doc), (name) => loaded.doc.symbols.get(name)?.timeline);
+        for (const [name, timeline] of own) renderer.overrides.set(name, timeline);
+      }
       fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
       state = { source, renderer, loaded };
       // Edits on pieces inside parts are found by the export's shape names: read them before the first draw.
@@ -310,7 +316,7 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       renderer.drawSymbol(ctx, source.item, frame);
       last = { frame, fit };
     },
-    extent(seekMs, fitOverride) {
+    extent(seekMs, fitOverride, detail = 0.2) {
       if (!state || typeof OffscreenCanvas === "undefined") return null;
       const { source, renderer, loaded } = state;
       const timeline = renderer.timelineOf(source.item);
@@ -319,10 +325,10 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       const raw = Math.floor((seekMs / 1000) * source.fps + 1e-6);
       const frame = object.loopMode === "loop" ? raw % frames : Math.min(frames - 1, raw);
       const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
-      const key = `${frame}|${fit.s}|${fit.tx}|${fit.ty}`;
+      const key = `${frame}|${fit.s}|${fit.tx}|${fit.ty}|${detail}`;
       if (extents.has(key)) return extents.get(key)!;
-      // The box with a box's room on every side, at a fifth of its size: enough to see where the ink ends.
-      const k = 0.2, W = Math.round(BOX_W * 3 * k), H = Math.round(BOX_H * 3 * k);
+      // The box with a box's room on every side, at a fifth of its size unless asked finer: enough to see where the ink ends.
+      const k = detail, W = Math.round(BOX_W * 3 * k), H = Math.round(BOX_H * 3 * k);
       const scratch = new OffscreenCanvas(W, H), ctx = scratch.getContext("2d", { willReadFrequently: true });
       if (!ctx) return null;
       ctx.setTransform(fit.s * k, 0, 0, fit.s * k, (fit.tx + BOX_W) * k, (fit.ty + BOX_H) * k);

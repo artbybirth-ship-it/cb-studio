@@ -5,6 +5,7 @@
 import { FLA_READER_STAMP, readFla, type FlaDocument } from "../fla/xfl";
 import { decodeBitmap } from "../fla/bitmaps";
 import { NativeRenderer } from "./render";
+import { FIXES_FILE, fixDocument, parseFixes } from "./fixes";
 
 export type NativeLoaded = { doc: FlaDocument; renderer: NativeRenderer };
 
@@ -79,6 +80,21 @@ const noteLoad = (url: string, kept: boolean, ms: number, doc: FlaDocument) => {
   (w.__CBS_FLA_UNREAD__ ||= {})[url] = () => Number((doc.symbols as { unreadCount?: number }).unreadCount ?? 0);
 };
 
+/** The fixes file next to a .fla ("" when there is none). */
+async function fixesTextOf(flaUrl: string): Promise<string> {
+  try {
+    const response = await fetch(`${flaUrl.slice(0, flaUrl.lastIndexOf("/") + 1)}${FIXES_FILE}`, { cache: "no-store" });
+    return response.ok ? await response.text() : "";
+  } catch { return ""; }
+}
+const hashOf = (text: string) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+
+/** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
+export async function forgetKeptDoc(url: string): Promise<void> {
+  const db = await keptDocs();
+  try { db?.transaction(STORE, "readwrite").objectStore(STORE).delete(url); } catch { /* read again next time anyway (the key has the fixes) */ }
+}
+
 export function loadNativeDoc(url: string, onProgress?: (fraction: number) => void): Promise<NativeLoaded> {
   let found = cache.get(url);
   if (!found) {
@@ -89,17 +105,22 @@ export function loadNativeDoc(url: string, onProgress?: (fraction: number) => vo
       const file = url.split("/").pop() || "character.fla";
       let name = file;
       try { name = decodeURIComponent(file); } catch { /* keep the raw name */ }
-      // The same file (size and date) read by the same code: the kept document.
+      // The character's fixes (Auto rig "Move up", lib/native/fixes), kept next to its .fla.
+      const fixesText = await fixesTextOf(url);
+      const fixes = parseFixes(fixesText || "{}");
+      // The same file (size and date) read by the same code, with the same fixes: the kept document.
       const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
-      const key = size && date ? `${FLA_READER_STAMP}|${size}|${date}` : "";
+      const key = size && date ? `${FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
       const kept = key ? await keptDoc(url, key) : null;
       if (kept) {
         response.body?.cancel().catch(() => undefined);
+        fixDocument(kept, fixes);
         const loaded = await loadedFrom(kept);
         noteLoad(url, true, performance.now() - started, kept);
         return loaded;
       }
       const doc = await readFla(await response.blob(), name, onProgress);
+      fixDocument(doc, fixes);
       if (key) keepDoc(url, key, doc);
       const loaded = await loadedFrom(doc);
       noteLoad(url, false, performance.now() - started, doc);

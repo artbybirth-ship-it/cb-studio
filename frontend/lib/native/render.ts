@@ -875,6 +875,8 @@ export class NativeRenderer {
   }
 
   private drawElement(ctx: Ctx, el: FlaElement, offset: number, override?: { m?: Matrix; alpha?: number }, autoName = "") {
+    // Moved up out of here (lib/native/fixes): drawn by its own layer in the symbol above.
+    if (el.k === "instance" && el.movedUp) return;
     const only = this.onlyState(el, autoName);
     if (only === "skip") return;
     if (el.k === "shape") {

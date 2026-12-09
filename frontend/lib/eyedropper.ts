@@ -11,6 +11,7 @@
  *
  * Everything is copied by value (a fresh object for each target), so no two objects share an editable part.
  */
+import { capOf, joinOf, plainEnds } from "./drawStroke";
 import type { ArrowHead, BrushKind, BrushTip, EditorObject, StrokeProfile } from "../types";
 
 /** The parts of a look the Eyedropper Options dialog can tick on or off, the same list for Picks Up and for Applies. */
@@ -104,10 +105,12 @@ export function readAppearance(object: EditorObject, picks: DropperFilter = DROP
     if (picks.fill) look.fill = str(object.fillColor);
     if (picks.strokeColour) look.stroke = drawingStroke(object);
     if (picks.strokeWeight) look.strokeWidth = num(object.strokeWidth);
-    if (picks.strokeCap) look.strokeCap = object.strokeCap ?? null;
-    if (picks.strokeJoin) look.strokeJoin = object.strokeJoin ?? null;
+    if (picks.strokeCap) look.strokeCap = capOf(object) ?? object.strokeCap ?? null;
+    if (picks.strokeJoin) look.strokeJoin = object.strokeRound == null ? object.strokeJoin ?? null : joinOf(object);
     if (picks.strokeDash) look.dash = object.strokeDash != null ? { dash: Number(object.strokeDash), gap: num(object.strokeGap), dash2: num(object.strokeDash2), gap2: num(object.strokeGap2) } : null;
-    if (picks.strokeShape) look.shape = object.strokeProfile && object.strokeProfile !== "uniform" ? { profile: object.strokeProfile, round: num(object.strokeRound) } : object.strokeRound != null ? { profile: "uniform", round: Number(object.strokeRound) } : null;
+    // An older drawing's Round edge comes over as it is only when no cap looks like it.
+    const round = capOf(object) ? null : num(object.strokeRound);
+    if (picks.strokeShape) look.shape = (object.strokeProfile && object.strokeProfile !== "uniform") || round != null ? { profile: object.strokeProfile || "uniform", round } : null;
     if (picks.arrows) look.arrows = { start: object.arrowStart && object.arrowStart !== "none" ? object.arrowStart : null, end: object.arrowEnd && object.arrowEnd !== "none" ? object.arrowEnd : null };
     if (picks.brush) look.brush = object.brushKind ? { kind: object.brushKind, tip: object.brushTip ?? null } : null;
     return look;
@@ -159,6 +162,8 @@ export function applyAppearance(target: EditorObject, look: Appearance, applies:
     if (strokeOk) {
       if (has("stroke") && applies.strokeColour) item.strokeColor = look.stroke || "none";
       if (has("strokeWidth") && applies.strokeWeight && look.strokeWidth != null) item.strokeWidth = look.strokeWidth;
+      // An older Round edge on this drawing gives way to the cap and corner, unless it is the very one that comes over.
+      if (((has("strokeCap") && applies.strokeCap) || (has("strokeJoin") && applies.strokeJoin)) && (look.shape?.round == null || look.shape.round !== item.strokeRound)) plainEnds(item);
       if (has("strokeCap") && applies.strokeCap) set(item, "strokeCap", look.strokeCap);
       if (has("strokeJoin") && applies.strokeJoin) set(item, "strokeJoin", look.strokeJoin);
       if (has("dash") && applies.strokeDash) {

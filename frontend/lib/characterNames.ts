@@ -86,6 +86,8 @@ export const cleanCharacterName = (raw: string) => cleanTokens(raw).text || Stri
 /** Clean every character and pose name. Poses that only differed by "copy" get the next free number. */
 export const cleanLibraryNames = (characters: Html5CharacterLibraryCharacter[]): Html5CharacterLibraryCharacter[] =>
   characters.map((character) => {
+    // Auto rig: named with the character's code ("Sardar 01SR"); shown exactly so.
+    if (character.rig?.code) return { ...character, actions: character.actions.map((action) => ({ ...action, characterName: character.name })) };
     const name = character.userNamed ? character.name : cleanCharacterName(character.name);
     const cleaned = character.actions.map((action) => ({ action, ...cleanTokens(action.actionName, true) }));
     const used = new Set<string>();

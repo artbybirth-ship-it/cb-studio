@@ -24,6 +24,20 @@ export type Html5CharacterLibraryAction = {
   }>;
 };
 
+/** The names given to a pose's parts: by the library symbol a part sits in, then by its place there (lib/rig.ts placeKey). Without the code. */
+export type RigNames = Record<string, Record<string, string>>;
+export type CharacterRig = {
+  /** The letters every name of this character ends in ("SR"); "" on a copy that has none yet. */
+  code: string;
+  /** The character's name before the code. */
+  plainName: string;
+  /** By pose (action id): its number, its name before the code, its parts' names, and the library symbols taken out of its Library
+   *  (ones it does not use; [] when the user chose to keep them). */
+  poses: Record<string, { no: number; plain: string; names: RigNames; removed?: string[] }>;
+  /** Folders renamed by the code, one list for each time, as [from, to] inside the package. */
+  moves?: Array<Array<[string, string]>>;
+};
+
 export type Html5CharacterLibraryCharacter = {
   id: string;
   name: string;
@@ -39,5 +53,7 @@ export type Html5CharacterLibraryCharacter = {
   colorReplacements?: ColorReplacement[];
   /** Named by the user (a duplicate made in Find and Replace): shown exactly as typed, never cleaned. */
   userNamed?: boolean;
+  /** Auto rig: the character's name code and the names given to its parts (lib/rig.ts). */
+  rig?: CharacterRig;
   actions: Html5CharacterLibraryAction[];
 };

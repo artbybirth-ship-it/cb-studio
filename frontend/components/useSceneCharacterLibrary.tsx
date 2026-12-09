@@ -14,10 +14,12 @@ import { NativePreview, type LibraryModel } from "./LibraryPanel";
 import { resolvePoseSource } from "@/lib/native/resolve";
 import { loadNativeDoc, type NativeLoaded } from "@/lib/native/loadDoc";
 import { NativeRenderer } from "@/lib/native/render";
+import { symbolPlayer, type SymbolPlayer } from "@/lib/native/symbolPlayer";
 import { registerLibrary } from "@/lib/native/library";
 import { applyEdits } from "@/lib/native/store";
 import { libraryItems, folderOf, leafOf } from "@/lib/native/libraryOps";
 import type { Timeline } from "@/lib/fla/xfl";
+import { endingOf, namesOfPose, withEnding } from "@/lib/rig";
 
 /** The folder the poses are listed in, shown before the file's own folders. */
 export const POSES_FOLDER = "Poses";
@@ -106,7 +108,15 @@ export function useSceneCharacterLibrary(object: EditorObject | null, character:
   return useMemo<LibraryModel | null>(() => {
     if (!object || object.type !== "character" || !character) return null;
     const poses = character.actions.map((action) => ({ id: `${POSE_PREFIX}${action.id}`, name: action.actionName.replace(/_/g, " "), folder: POSES_FOLDER }));
-    const items = (ready?.items || []).map((name) => ({ id: `${ITEM_PREFIX}${name}`, name: readable(leafOf(name)), folder: folderOf(name) }));
+    // Auto rig: a pose's symbols by the names given to them, with the code.
+    const titles = new Map<string, string>();
+    if (ready && character.rig?.code) for (const action of character.actions) {
+      const pose = ready.poses.get(action.id), ending = endingOf(character.rig, action.id);
+      if (!pose || !ending) continue;
+      const names = namesOfPose((item) => ready.renderer.overrides.get(item) ?? ready.renderer.doc.symbols.get(item)?.timeline, pose, character.rig.poses[action.id].names || {});
+      for (const [item, name] of names.items) if (!titles.has(item)) titles.set(item, withEnding(name, ending));
+    }
+    const items = (ready?.items || []).map((name) => ({ id: `${ITEM_PREFIX}${name}`, name: titles.get(name) ?? readable(leafOf(name)), folder: folderOf(name) }));
     const readOnly = () => actionsRef.current.onNotice("To change this character's symbols, double-click the character to open its pose.");
     return {
       kind: "character",
@@ -117,9 +127,13 @@ export function useSceneCharacterLibrary(object: EditorObject | null, character:
       entries: [...poses, ...items],
       folders: [POSES_FOLDER],
       usesOf: () => new Map(),
-      preview: (id) => {
+      player: ready ? (id) => {
+        const item = id.startsWith(POSE_PREFIX) ? ready.poses.get(id.slice(POSE_PREFIX.length)) : id.slice(ITEM_PREFIX.length);
+        return item ? symbolPlayer(ready.renderer, item) : null;
+      } : undefined,
+      preview: (id, size) => {
         const item = id.startsWith(POSE_PREFIX) ? ready?.poses.get(id.slice(POSE_PREFIX.length)) : id.slice(ITEM_PREFIX.length);
-        return ready && item ? <NativePreview item={item} draw={draw} /> : null;
+        return ready && item ? <NativePreview item={item} draw={draw} size={size} /> : null;
       },
       dragType: REFERENCE_CHARACTER_TYPE,
       // Only a pose goes onto the canvas (a new placed character in that pose); a symbol of the file stays in it.
@@ -170,7 +184,8 @@ export type ProjectCharacterPoses = {
   /** The characters' folders (paths). */
   folders: string[];
   isFolder: (path: string) => boolean;
-  preview: (id: string) => ReactNode;
+  preview: (id: string, size?: number) => ReactNode;
+  player: (id: string) => SymbolPlayer | null;
 };
 
 /**
@@ -253,7 +268,8 @@ export function useProjectCharacterPoses(objects: EditorObject[] | null, findCha
       poses: list,
       folders,
       isFolder: (path: string) => folders.some((folder) => path === folder || path.startsWith(`${folder}/`)),
-      preview: (id: string) => (thumbs.has(id) ? <NativePreview item={id} draw={draw} /> : null),
+      preview: (id: string, size?: number) => (thumbs.has(id) ? <NativePreview item={id} draw={draw} size={size} /> : null),
+      player: (id: string) => { const thumb = thumbs.get(id); return thumb ? symbolPlayer(thumb.renderer, thumb.item) : null; },
     };
   }, [list, thumbs, draw]);
 }

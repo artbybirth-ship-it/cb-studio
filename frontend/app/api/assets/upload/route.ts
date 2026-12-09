@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import path from "path";
 import { NextResponse } from "next/server";
 import type { Asset } from "@/types";
+import { MAX_PICTURE_BYTES } from "@/lib/pictureFiles";
 import { addAsset, getProject, saveMediaFile } from "@/lib/server/localStore";
 
 export const runtime = "nodejs";
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
     if (kind === "font" && !FONT_EXTENSIONS.has(path.extname(file.name).toLowerCase())) {
       return NextResponse.json({ detail: "font upload must be a .ttf, .otf, .woff or .woff2 file" }, { status: 400 });
     }
-    const maxSize = kind === "background" ? 50 * 1024 * 1024 : 30 * 1024 * 1024;
+    const maxSize = kind === "background" ? MAX_PICTURE_BYTES : 30 * 1024 * 1024;
     if (file.size > maxSize) return NextResponse.json({ detail: `file is too large; max ${maxSize / (1024 * 1024)} MB` }, { status: 400 });
 
     const id = randomUUID();

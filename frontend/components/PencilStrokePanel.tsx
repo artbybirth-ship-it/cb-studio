@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArrowHead, StrokeProfile } from "@/types";
 import PanelClose from "@/components/PanelClose";
 import { scrubProps } from "@/lib/scrub";
 import { cornerAnchor } from "@/lib/drawing";
-import { ARROWHEADS, ROUND_MAX, STROKE_PROFILES, drawingShapes } from "@/lib/drawStroke";
+import { ARROWHEADS, STROKE_CAPS, STROKE_JOINS, STROKE_PROFILES, drawingShapes, type StrokeCap, type StrokeJoin } from "@/lib/drawStroke";
 import DontShowAgain from "./DontShowAgain";
 
 /** Dashed Line: on / off, then dash, gap, dash, gap (pt). The numbers stay when it is turned off. */
@@ -13,10 +13,10 @@ export type DashState = { on: boolean; dash: number; gap: number; dash2: number;
 const WEIGHTS = [0.25, 0.5, 0.75, 1, 2];
 
 /** A stroke on a straight line, drawn by the canvas's own code (lib/drawStroke): the panel's previews. */
-export function StrokePreview({ profile = "uniform", round = 0, weight, length, arrowStart, arrowEnd, viewBox, className }: {
-  profile?: StrokeProfile; round?: number; weight: number; length: number; arrowStart?: ArrowHead; arrowEnd?: ArrowHead; viewBox: string; className?: string;
+export function StrokePreview({ profile = "uniform", weight, length, arrowStart, arrowEnd, viewBox, className }: {
+  profile?: StrokeProfile; weight: number; length: number; arrowStart?: ArrowHead; arrowEnd?: ArrowHead; viewBox: string; className?: string;
 }) {
-  const { shapes } = drawingShapes({ strokeColor: "#000000", strokeWidth: weight, strokeProfile: profile, strokeRound: round, arrowStart, arrowEnd }, [{ anchors: [cornerAnchor(0, 0), cornerAnchor(length, 0)], closed: false }]);
+  const { shapes } = drawingShapes({ strokeColor: "#000000", strokeWidth: weight, strokeProfile: profile, strokeCap: "butt", arrowStart, arrowEnd }, [{ anchors: [cornerAnchor(0, 0), cornerAnchor(length, 0)], closed: false }]);
   return (
     <svg className={className} viewBox={viewBox} aria-hidden="true">
       {shapes.map((shape, index) => <path key={index} d={shape.d} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} strokeDasharray={shape.dash} strokeLinecap={shape.cap} opacity={shape.opacity} strokeLinejoin="round" />)}
@@ -24,8 +24,8 @@ export function StrokePreview({ profile = "uniform", round = 0, weight, length, 
   );
 }
 /** The previews use the design's own units ("pen.pdf": a 104.58 × 7.22 stroke in a 116.19 × 31.13 tile). */
-export const ProfilePreview = ({ profile, round, className }: { profile: StrokeProfile; round: number; className?: string }) => (
-  <StrokePreview className={className} profile={profile} round={round} weight={7.22} length={104.58} viewBox="-5.81 -15.565 116.19 31.13" />
+export const ProfilePreview = ({ profile, className }: { profile: StrokeProfile; className?: string }) => (
+  <StrokePreview className={className} profile={profile} weight={7.22} length={104.58} viewBox="-5.81 -15.565 116.19 31.13" />
 );
 const ArrowPreview = ({ which, kind }: { which: "start" | "end"; kind: ArrowHead }) => (
   <StrokePreview className="cb-ps-arrow-preview" weight={1} length={19.13} arrowStart={which === "start" ? kind : undefined} arrowEnd={which === "end" ? kind : undefined} viewBox="-6.25 -8.87 30.46 17.75" />
@@ -86,14 +86,47 @@ export function LevelSlider({ value, onChange, label = "Smooth Level", title = "
   );
 }
 
+/** Cap's and Corner's pictures, in the design's own coordinates ("new stroke design.svg"), each in its 27.53 square. */
+const art = (box: string, shape: string, line: string, dot: [number, number]) => (
+  <svg viewBox={`${box} 27.53 27.53`} aria-hidden="true">
+    <path d={shape} /><path d={line} fill="none" stroke="#4f80ff" strokeWidth=".75" /><rect x={dot[0]} y={dot[1]} width="2.58" height="2.58" fill="#fff" stroke="#4f80ff" strokeWidth=".5" />
+  </svg>
+);
+const CAP_ART: Record<StrokeCap, ReactNode> = {
+  butt: art("158.06 106.56", "M169.27 112.51h10.37v15.64h-10.37z", "M169.46 120.33h10.18", [168.17, 119.04]),
+  round: art("185.59 106.56", "M198.92 112.51h8.69v15.64h-8.69a7.82 7.82 0 0 1 0-15.64z", "M197.42 120.33h10.19", [196.13, 119.04]),
+  square: art("213.12 106.56", "M219.06 112.51h16.43v15.64h-16.43z", "M225.3 120.33h10.19", [224.01, 119.04]),
+};
+const CORNER_ART: Record<StrokeJoin, ReactNode> = {
+  miter: art("158.06 168.46", "M175.27 190.79h-12v-17.13h17.11v12h-5.11z", "M169.27 190.79v-11.13h11.11", [167.98, 178.37]),
+  round: art("185.59 168.46", "M202.8 191.73h-12V180.6a6 6 0 0 1 6-6h11.11v12h-5.11z", "M196.8 191.73V180.6h11.11", [195.51, 179.31]),
+  bevel: art("213.12 168.46", "M230.72 191.73h-12V180.6l6-6h11.11v12h-5.11z", "M224.72 191.73V180.6h11.11", [223.43, 179.31]),
+};
+function Choice<T extends string>({ label, options, art, value, disabled, onPick }: { label: string; options: { id: T; label: string }[]; art: Record<T, ReactNode>; value: T | null; disabled: boolean; onPick: (id: T) => void }) {
+  return (
+    <div className={`cb-ps-choice cb-ps-choice-${label.toLowerCase()} ${disabled ? "off" : ""}`} role="radiogroup" aria-label={label}>
+      <span>{label}</span>
+      {options.map((item) => (
+        <button key={item.id} type="button" role="radio" aria-checked={value === item.id} aria-label={item.label} disabled={disabled}
+          title={disabled ? "A brush makes its own ends and corners" : item.label} onClick={() => onPick(item.id)}>{art[item.id]}</button>
+      ))}
+    </div>
+  );
+}
+
 type Props = {
   left: number;
   top: number;
   onClose: () => void;
   profile: StrokeProfile;
-  rounds: Record<StrokeProfile, number>;
   onProfile: (profile: StrokeProfile) => void;
-  onRound: (profile: StrokeProfile, value: number) => void;
+  /** null: an older drawing with ends no cap looks like. */
+  cap: StrokeCap | null;
+  onCap: (cap: StrokeCap) => void;
+  corner: StrokeJoin;
+  onCorner: (corner: StrokeJoin) => void;
+  /** A brushed line (its brush makes its ends): Cap and Corner are greyed out. */
+  brushed: boolean;
   expanded: boolean;
   onExpanded: (expanded: boolean) => void;
   weight: number;
@@ -121,13 +154,13 @@ const SHOW_OPTIONS: { id: string; label: string; key?: string; tick?: boolean }[
 type Pop = "menu" | "weight" | "start" | "end" | null;
 
 /**
- * The Stroke dialog (Draw › Stroke, alt+S; first drawn as "pen.pdf"'s Pencil Stroke): the stroke shapes with their
- * Round edge, and behind the ☰ menu's Show options: Weight, Arrowheads and Dashed Line. Every change sets the next
+ * The Stroke dialog (Draw › Stroke, alt+S; "new stroke design.svg"): the stroke shapes, Cap and Corner, and behind
+ * the ☰ menu's Show options: Weight, Arrowheads and Dashed Line. Every change sets the next
  * Pen, Pencil, Circle and Rectangle lines and the selected drawing (EditorShell). It is not tied to a tool; the
  * Pencil's own settings are in Pencil Tool Options. Sizes are the design's, at 1 SVG unit = 1.4646px.
  */
 export default function PencilStrokePanel(props: Props) {
-  const { profile, rounds, expanded, weight, arrows, dash } = props;
+  const { profile, expanded, weight, arrows, dash } = props;
   const [pop, setPop] = useState<Pop>(null);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -191,19 +224,15 @@ export default function PencilStrokePanel(props: Props) {
         </span>
       </header>
 
-      <span className="cb-ps-round-label">Round edge</span>
       <div className="cb-ps-list" role="listbox" aria-label="Strokes">
-        {STROKE_PROFILES.map((item, index) => (
-          <div key={item.id} className={`cb-ps-row ${profile === item.id ? "active" : ""}`} style={{ top: 70.9 + index * 47.38 }}>
-            {profile === item.id && <svg className="cb-ps-check" viewBox="0 0 21.3 14" aria-hidden="true"><polyline points="21.3 0 7.32 14 0 6.66" fill="none" stroke="#fff" strokeWidth="1.46" strokeMiterlimit="10" /></svg>}
-            <button type="button" role="option" aria-selected={profile === item.id} className="cb-ps-tile" title={item.label} onClick={() => props.onProfile(item.id)}>
-              <ProfilePreview profile={item.id} round={rounds[item.id]} />
-            </button>
-            <NumField className="cb-ps-box cb-ps-round" style={{ top: 8.5 + index * 0.82 }} label={`${item.label}: Round edge (50% = fully round ends)`} value={rounds[item.id]} suffix="%" min={0} max={ROUND_MAX} onChange={(value) => props.onRound(item.id, value)} />
-          </div>
+        {STROKE_PROFILES.map((item) => (
+          <button key={item.id} type="button" role="option" aria-selected={profile === item.id} className="cb-ps-tile" title={item.label} onClick={() => props.onProfile(item.id)}>
+            <ProfilePreview profile={item.id} />
+          </button>
         ))}
       </div>
-      <i className="cb-ps-scroll" aria-hidden="true" />
+      <Choice label="Cap" options={STROKE_CAPS} art={CAP_ART} value={props.brushed ? null : props.cap} disabled={props.brushed} onPick={props.onCap} />
+      <Choice label="Corner" options={STROKE_JOINS} art={CORNER_ART} value={props.brushed ? null : props.corner} disabled={props.brushed} onPick={props.onCorner} />
 
       {expanded && (
         <div className="cb-ps-options">

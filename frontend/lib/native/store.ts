@@ -6,6 +6,7 @@
  */
 import type { FlaDocument, Timeline } from "../fla/xfl";
 import { libraryUsedBy, type ImportedLibrary } from "./library";
+import { fixesOf, settleFixes } from "./fixes";
 
 export const NATIVE_FORMAT = "cb-native-pose-edits";
 export const NATIVE_VERSION = 2;
@@ -64,10 +65,14 @@ export function parseEdits(text: string): NativeEdits {
 /** Puts saved edits into a working copy; symbols the document no longer has are skipped and returned. */
 export function applyEdits(doc: FlaDocument, edits: NativeEdits, working: Map<string, Timeline>): string[] {
   const missing: string[] = [];
+  const own = new Map<string, Timeline>();
   for (const [name, timeline] of Object.entries(edits.symbols)) {
     if (!doc.symbols.has(name)) { missing.push(name); continue; }
-    working.set(name, timeline);
+    own.set(name, timeline);
   }
+  // Saved before the character's fixes (or after one was taken back): brought in line with them.
+  settleFixes(own, fixesOf(doc), (name) => doc.symbols.get(name)?.timeline);
+  for (const [name, timeline] of own) working.set(name, timeline);
   if (edits.libraryState) { const next = withLibraryState(working, edits.libraryState); working.clear(); for (const [k, v] of next) working.set(k, v); }
   return missing;
 }

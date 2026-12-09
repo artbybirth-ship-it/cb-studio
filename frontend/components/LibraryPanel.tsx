@@ -5,6 +5,8 @@ import type { EditorObject } from "@/types";
 import PanelClose from "@/components/PanelClose";
 import { pathsBounds } from "@/lib/drawing";
 import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
+import type { SymbolPlayer } from "@/lib/native/symbolPlayer";
+import { PLAIN_DRAWING, usePickedSymbols } from "@/lib/pickedSymbols";
 import DontShowAgain from "./DontShowAgain";
 
 /** A symbol's drawings as one small picture (each drawing where it stands in the symbol). */
@@ -49,8 +51,12 @@ export type LibraryModel = {
   folders: string[];
   /** Instances of each item (worked out when asked: Select all unused, Delete, a row's tooltip). */
   usesOf: () => Map<string, number>;
-  /** The thumbnail of an item. */
-  preview: (id: string) => ReactNode;
+  /** The thumbnail of an item, `size` px. */
+  preview: (id: string, size?: number) => ReactNode;
+  /** How an item plays in the preview at the top (null: its thumbnail, still). The same function until the library changes. */
+  player?: (id: string) => SymbolPlayer | null;
+  /** The parts picked in the open pose are ticked here (lib/pickedSymbols). */
+  followsStage?: boolean;
   /** What a row carries when dragged (onto the canvas, or the pose inside a character). */
   dragType: string;
   /** Folders start closed (a character's library has many). */
@@ -112,6 +118,8 @@ function queuePreview(job: () => void) {
 
 export function NativePreview({ item, draw, size = 34 }: { item: string; draw: (item: string, canvas: HTMLCanvasElement) => void; size?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  // Drawn again only at a few sizes, not at every step of the thumbnail slider.
+  const res = [68, 136, 272].find((px) => px >= size * 2) ?? 400;
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -125,8 +133,8 @@ export function NativePreview({ item, draw, size = 34 }: { item: string; draw: (
     }, { root: canvas.closest(".cb-lib-list"), rootMargin: "120px 0px" });
     observer.observe(canvas);
     return () => { gone = true; observer.disconnect(); };
-  }, [item, draw]);
-  return <canvas ref={ref} width={size * 2} height={size * 2} style={{ width: size, height: size }} />;
+  }, [item, draw, res]);
+  return <canvas ref={ref} width={res} height={res} style={{ width: size, height: size }} />;
 }
 
 const isTyping = (target: EventTarget | null) => {
@@ -147,9 +155,74 @@ const TrashGlyph = () => (
   </svg>
 );
 
+// ---- List view / Grid view and the size of the thumbnails, remembered.
+type LibraryView = { view: "list" | "grid"; list: number; grid: number };
+const VIEW_KEY = "cb-library-view";
+const VIEW_DEFAULT: LibraryView = { view: "list", list: 39, grid: 92 };
+const VIEW_SIZES = { list: [24, 140], grid: [56, 220] } as const;
+const savedView = (): LibraryView | null => {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(VIEW_KEY) || "null");
+    if (!saved) return null;
+    const size = (which: "list" | "grid") => Math.max(VIEW_SIZES[which][0], Math.min(VIEW_SIZES[which][1], Number(saved[which]) || VIEW_DEFAULT[which]));
+    return { view: saved.view === "grid" ? "grid" : "list", list: size("list"), grid: size("grid") };
+  } catch { return null; }
+};
+const ListGlyph = () => <svg viewBox="0 0 14 12" aria-hidden="true"><path d="M1 1.5h2M1 6h2M1 10.5h2M5 1.5h8M5 6h8M5 10.5h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" /></svg>;
+const GridGlyph = () => <svg viewBox="0 0 13 13" aria-hidden="true"><g fill="currentColor"><rect width="5.5" height="5.5" rx="1" /><rect x="7.5" width="5.5" height="5.5" rx="1" /><rect y="7.5" width="5.5" height="5.5" rx="1" /><rect x="7.5" y="7.5" width="5.5" height="5.5" rx="1" /></g></svg>;
+
+/** The preview at the top (Animate's): the symbol picked below, with Play / Stop. It goes on playing from one symbol to the next. */
+const NOTE_H = 20; // the line under the drawing (.cb-lib-stage padding-bottom)
+function PreviewStage({ entry, model, drawing }: { entry: LibraryEntry | null; model: LibraryModel; drawing: boolean }) {
+  const [playing, setPlaying] = useState(false);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const stage = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const id = entry?.id ?? null, make = model.player;
+  const player = useMemo(() => { try { return id && make ? make(id) : null; } catch { return null; } }, [id, make]);
+  useEffect(() => {
+    const box = stage.current;
+    if (!box) return;
+    const fit = () => setSize({ w: box.clientWidth, h: Math.max(0, box.clientHeight - NOTE_H) });
+    const watch = new ResizeObserver(fit);
+    watch.observe(box);
+    fit();
+    return () => watch.disconnect();
+  }, []);
+  const moves = Boolean(player && player.frames > 1), running = playing && moves;
+  useEffect(() => {
+    const target = canvas.current;
+    if (!target || !player || !size.w || !size.h) return;
+    target.width = Math.round(size.w * 2);
+    target.height = Math.round(size.h * 2);
+    player.draw(target, 0);
+    if (!running) return;
+    const start = performance.now();
+    let last = 0, next = 0;
+    const step = () => {
+      const frame = Math.floor(((performance.now() - start) / 1000) * player.fps) % player.frames;
+      if (frame !== last) { last = frame; target.dataset.frame = String(frame); player.draw(target, frame); }
+      next = requestAnimationFrame(step);
+    };
+    next = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(next);
+  }, [player, running, size.w, size.h]);
+  const note = !entry ? (drawing ? "The part picked is a drawing, not a symbol" : "Pick a symbol to see it here") : !player ? "" : player.kind === "self" ? `Its own movement · ${player.frames} frames` : player.kind === "pose" ? `How it moves in the pose · ${player.frames} frames` : "Does not move";
+  return (
+    <div className="cb-lib-stage" ref={stage}>
+      {player ? <canvas ref={canvas} data-kind={player.kind} /> : entry && <span className="cb-lib-stage-still">{model.preview(entry.id, Math.max(40, Math.min(size.w, size.h) - 24))}</span>}
+      <span className="cb-lib-stage-note">{note}</span>
+      <button type="button" className="cb-lib-play" disabled={!moves && !running} aria-pressed={running} aria-label={running ? "Stop" : "Play"}
+        title={running ? "Stop" : moves ? "Play: see how this symbol moves" : "This symbol does not move"} onClick={() => setPlaying((now) => !now || !moves)}>
+        <svg viewBox="0 0 12 12" aria-hidden="true">{running ? <rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor" /> : <path d="M2.5 1.2v9.6L10.8 6z" fill="currentColor" />}</svg>
+      </button>
+    </div>
+  );
+}
+
 type Geometry = { left: number; top: number; width: number; height: number };
 const GEOMETRY_KEY = "cb-library-geometry";
-const MIN_W = 240, MIN_H = 220;
+const MIN_W = 250, MIN_H = 360;
 /** Inside the window: not smaller than a usable panel, never wider or taller than the window, the title bar always reachable. */
 function clampGeometry(g: Geometry): Geometry {
   const vw = typeof window === "undefined" ? 1600 : window.innerWidth, vh = typeof window === "undefined" ? 1000 : window.innerHeight;
@@ -220,6 +293,19 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   // A different library (the scene's, a character's): nothing of the other stays picked or opened.
   useEffect(() => { setSelected([]); setPickedFolder(null); setToggled(new Set()); setRenaming(null); setRenamingFolder(null); setPropsFor(null); }, [model.kind, model.title]);
 
+  const [view, setView] = useState<LibraryView>(() => savedView() ?? VIEW_DEFAULT);
+  useEffect(() => { try { window.localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* private window */ } }, [view]);
+  const [geom, setGeom] = useState(() => {
+    let saved: Geometry | null = null;
+    try { saved = JSON.parse(window.localStorage.getItem(GEOMETRY_KEY) || "null"); } catch { saved = null; }
+    const at = saved && [saved.left, saved.top, saved.width, saved.height].every(Number.isFinite) ? saved : { left, top, width: 300, height: 560 };
+    // The first time with the preview: room for it above the list.
+    return clampGeometry(savedView() ? at : { ...at, height: Math.max(560, at.height) });
+  });
+  // No bigger than leaves room for the name in this panel (a wider panel: bigger thumbnails).
+  const grid = view.view === "grid", [smallest, most] = VIEW_SIZES[view.view], largest = Math.max(smallest + 10, Math.min(most, geom.width - (grid ? 78 : 205)));
+  const thumb = Math.min(largest, view[view.view]);
+
   const { entries } = model;
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
   const folders = useMemo(() => {
@@ -250,6 +336,33 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   // Ticks only on items that still exist (a deleted or undone item drops out).
   useEffect(() => { setSelected((list) => { const next = list.filter((id) => byId.has(id)); return next.length === list.length ? list : next; }); }, [byId]);
   useEffect(() => { if (pickedFolder && !folders.includes(pickedFolder)) setPickedFolder(null); }, [folders, pickedFolder]);
+
+  // Inside a pose: the parts picked on the stage are ticked here, their folders opened, the first one scrolled to.
+  const stagePicked = usePickedSymbols();
+  const follow = model.followsStage ? stagePicked.filter((id) => byId.has(id)) : [];
+  const drawing = Boolean(model.followsStage) && stagePicked === PLAIN_DRAWING;
+  const followKey = follow.join("\n");
+  const list = useRef<HTMLDivElement>(null);
+  const scrollTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (drawing) { setPickedFolder(null); setSelected([]); return; }
+    if (!follow.length) return;
+    setPickedFolder(null);
+    setSelected(follow);
+    setAnchor(follow[0]);
+    const paths = new Set<string>();
+    for (const id of follow) for (let path = byId.get(id)?.folder; path; path = folderOf(path)) paths.add(path);
+    setToggled((set) => { const next = new Set(set); for (const path of paths) if (openAtStart(path)) next.delete(path); else next.add(path); return next; });
+    scrollTo.current = follow[0];
+  }, [stagePicked, followKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Another view or size: what is picked stays in sight.
+  useEffect(() => { if (selected[0]) scrollTo.current = selected[0]; }, [grid, thumb]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const id = scrollTo.current, found = id && list.current?.querySelector(`[data-lib-id="${CSS.escape(id)}"]`);
+    if (!found) return;
+    scrollTo.current = null;
+    found.scrollIntoView({ block: "nearest" });
+  });
 
   const ticked = selected.map((id) => byId.get(id)).filter((e): e is LibraryEntry => Boolean(e));
   const anyLocked = ticked.some((e) => e.locked);
@@ -335,11 +448,6 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   }, []);
 
   // ---- Where the panel stands and how big it is (Animate: drag the title bar to move it, an edge or a corner to size it); kept for next time.
-  const [geom, setGeom] = useState(() => {
-    let saved: Geometry | null = null;
-    try { saved = JSON.parse(window.localStorage.getItem(GEOMETRY_KEY) || "null"); } catch { saved = null; }
-    return clampGeometry(saved && [saved.left, saved.top, saved.width, saved.height].every(Number.isFinite) ? saved : { left, top, width: 300, height: 358 });
-  });
   useEffect(() => {
     const fit = () => setGeom((g) => clampGeometry(g));
     window.addEventListener("resize", fit);
@@ -420,13 +528,13 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
     const on = selected.includes(entry.id);
     const carried = model.dragData ? model.dragData(entry.id) : entry.id;
     return (
-      <div key={entry.id} className={`cb-lib-row ${on ? "on" : ""}`} style={indent(depth)} draggable={renaming !== entry.id && carried != null}
+      <div key={entry.id} data-lib-id={entry.id} className={`cb-lib-row ${on ? "on" : ""}`} style={grid ? undefined : indent(depth)} draggable={renaming !== entry.id && carried != null}
         onClick={(event) => { event.stopPropagation(); pick(entry.id, event); }}
         onDoubleClick={(event) => { event.stopPropagation(); if (!entry.locked) model.onEdit(entry.id); }}
         onDragStart={(event) => { if (carried == null) { event.preventDefault(); return; } event.dataTransfer.setData(model.dragTypeOf?.(entry.id) ?? model.dragType, carried); if (!ro) event.dataTransfer.setData("application/x-cb-library-items", JSON.stringify(dragIds(entry.id))); event.dataTransfer.effectAllowed = ro ? "copy" : "copyMove"; }}
         onMouseEnter={(event) => { const own = model.rowTitle?.(entry.id); if (own) { event.currentTarget.title = own; return; } const uses = model.usesOf().get(entry.id) || 0; event.currentTarget.title = `${entry.name} · ${uses} instance${uses === 1 ? "" : "s"}${entry.locked ? " · locked" : ""} — ${model.kind === "character" ? "drag onto the pose to add it as a layer" : "drag onto the canvas to place it"}; double-click to edit it`; }}>
         <span className="cb-lib-check">{on && <Tick />}</span>
-        <span className="cb-lib-thumb">{model.preview(entry.id)}</span>
+        <span className="cb-lib-thumb">{model.preview(entry.id, thumb - 5)}</span>
         {renaming === entry.id
           ? <input className="cb-lib-rename" autoFocus defaultValue={entry.name} aria-label="Symbol name"
               onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
@@ -463,7 +571,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   const renderLevel = (folder: string | undefined, depth: number): ReactNode => (
     <>
       {subfolders(folder).map((sub) => folderRow(sub, depth))}
-      {entriesIn(folder).map((e) => row(e, depth))}
+      {grid ? entriesIn(folder).length > 0 && <div className="cb-lib-grid" style={{ paddingLeft: depth * 16 }}>{entriesIn(folder).map((e) => row(e, depth))}</div> : entriesIn(folder).map((e) => row(e, depth))}
     </>
   );
 
@@ -471,7 +579,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   const panelStyle = { left: geom.left, top: geom.top, width: geom.width, height: geom.height };
   return (
     <Fragment>
-      <div className="cb-symbol-library" style={panelStyle} role="dialog" aria-label="Library" data-library-kind={model.kind}>
+      <div className="cb-symbol-library" style={panelStyle} role="dialog" aria-label="Library" data-own-drag="" data-library-kind={model.kind}>
         {["n", "s", "e", "w", "ne", "nw", "se", "sw"].map((edge) => <div key={edge} className={`cb-lib-resize ${edge}`} aria-hidden="true" onPointerDown={(event) => startGeometryDrag(event, edge)} />)}
         <header onPointerDown={onHeaderDown} title={`${model.title ? `${model.title} — ` : ""}drag to move the Library; drag an edge or a corner to size it`}>
           <PanelClose onClose={onClose} label="Close Library" />
@@ -489,7 +597,8 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
           </label>
         )}
         {model.note && <p className="cb-lib-note">{model.note}</p>}
-        <div className={`cb-lib-list ${overFolder === "" ? "drop" : ""}`} {...folderDrop(undefined)} onClick={() => { setSelected([]); setPickedFolder(null); }}>
+        <PreviewStage entry={ticked[0] ?? null} model={model} drawing={drawing} />
+        <div ref={list} className={`cb-lib-list ${grid ? "grid" : thumb > 55 ? "tall" : ""} ${overFolder === "" ? "drop" : ""}`} style={{ ["--lib-thumb" as string]: `${thumb}px` }} {...folderDrop(undefined)} onClick={() => { setSelected([]); setPickedFolder(null); }}>
           {renderLevel(undefined, 0)}
           {!entries.length && !folders.length && <p className="cb-lib-empty">{model.emptyNote || "Select drawings and press F8 (or +) to make a symbol."}</p>}
         </div>
@@ -497,6 +606,12 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
           <button type="button" disabled={ro} onClick={() => model.onNewFolder(pickedFolder || undefined, ticked.length ? ticked.map((e) => e.id) : undefined)} title="New Folder (the ticked items move into it)" aria-label="New Folder"><FolderGlyph /></button>
           <button type="button" disabled={ro} onClick={newSymbol} title="New Symbol… (⌥N)" aria-label="New Symbol"><PlusGlyph /></button>
           <button type="button" disabled={!canDelete} onClick={run.remove} title="Delete (⌥Delete)" aria-label="Delete"><TrashGlyph /></button>
+          <span className="cb-lib-views">
+            <button type="button" className={grid ? "" : "on"} aria-pressed={!grid} onClick={() => setView((now) => ({ ...now, view: "list" }))} title="List view" aria-label="List view"><ListGlyph /></button>
+            <button type="button" className={grid ? "on" : ""} aria-pressed={grid} onClick={() => setView((now) => ({ ...now, view: "grid" }))} title="Grid view" aria-label="Grid view"><GridGlyph /></button>
+            <input type="range" min={smallest} max={largest} value={thumb} aria-label="Thumbnail size" title="Thumbnail size"
+              onChange={(event) => { const px = Number(event.target.value); setView((now) => ({ ...now, [now.view]: px })); }} onPointerUp={(event) => event.currentTarget.blur()} />
+          </span>
         </footer>
         <DontShowAgain id="library" />
       </div>

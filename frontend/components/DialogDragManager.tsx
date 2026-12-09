@@ -5,14 +5,15 @@ import { useEffect } from "react";
 /**
  * Makes every floating box movable, app-wide, with no code in the box itself:
  *  - a dialog (`role="dialog"`) drags by its direct `<header>`;
- *  - anything else drags by an element marked `data-drag-handle`.
+ *  - anything else drags by an element marked `data-drag-handle`;
+ *  - a box marked `data-own-drag` moves itself (the Library) and is left alone, or it would move twice as far as the mouse.
  * The box that moves is the handle's parent (or the nearest `data-drag-box`). The offset is the CSS
  * `translate` property, so a box's own `transform` (e.g. centring) keeps working. Positions are
  * remembered per box for the session; double-clicking the handle puts the box back. Part of the
  * handle always stays on screen.
  */
 
-const HANDLE = '[role="dialog"] > header, [data-drag-handle]';
+const HANDLE = '[role="dialog"]:not([data-own-drag]) > header, [data-drag-handle]';
 // Pressing these inside a handle uses them instead of dragging.
 const INTERACTIVE = 'button, input, select, textarea, a, label, [role="option"], [role="menuitem"], [contenteditable="true"]';
 const STORAGE_KEY = "cb-dialog-positions";

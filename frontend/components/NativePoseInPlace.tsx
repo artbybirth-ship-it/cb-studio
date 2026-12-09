@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
-import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool, type NativeTransform } from "./NativePoseEditor";
+import NativePoseEditor, { type NativeColourFrame, type NativeDrawTool, type NativeRig, type NativeTransform } from "./NativePoseEditor";
 import type { NativeLibrary } from "./LibraryPanel";
 import { loadNativeDoc, type NativeLoaded } from "../lib/native/loadDoc";
 import { registerLibrary } from "../lib/native/library";
@@ -18,7 +18,9 @@ import { convertLegacyEdits } from "../lib/native/legacyConvert";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, acceptPictures, pictureSize, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint, rig }: {
+  /** Auto rig (NativePoseEditor). */
+  rig?: NativeRig | null;
   /** The scene engine paints the pose in the character's place (Stage C4d-3); see NativePoseEditor. */
   enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
   flaUrl: string; item: string; poseName: string;
@@ -31,6 +33,9 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   /** The character's colour rules: the pose is drawn in the character's colours. */
   colours?: ColourRule[];
   uploadPicture?: (file: File) => Promise<string>;
+  /** See NativePoseEditor. */
+  acceptPictures?: (files: Iterable<File>) => Promise<File[]>;
+  pictureSize?: (width: number, height: number) => number | null;
   /** Where the stage and the timeline go. */
   hosts: { stage: HTMLElement; timeline: HTMLElement };
   crumbs: string[];
@@ -144,8 +149,8 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   }
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
-      uploadPicture={uploadPicture} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} transformRef={transformRef} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint}
+      uploadPicture={uploadPicture} acceptPictures={acceptPictures} pictureSize={pictureSize} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} transformRef={transformRef} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint} rig={rig}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }

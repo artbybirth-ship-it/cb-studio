@@ -51,6 +51,8 @@ export type PoseTimelineProps = {
   onNative?: () => void;
   /** Scene › character › … › this symbol; clicking one steps back out to it. */
   crumbs: string[];
+  /** Auto rig: the names of the layers' parts, by layer, shown instead of the layers' names. */
+  layerTitles?: Record<number, string>;
   symbol: FlaSymbol;
   frame: number;
   playing: boolean;

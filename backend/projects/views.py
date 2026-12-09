@@ -17,6 +17,7 @@ from .models import Asset, Project, RenderJob, Scene
 from .serializers import AssetSerializer, ProjectSerializer, RenderJobSerializer, SceneSerializer
 from .tasks import render_project
 from .character_library import CHARACTER_BRIDGE_VERSION, FLA_TIMELINE_VERSION, POSE_LENGTH_VERSION, attach_fla_timelines, duplicate_character_package, install_character_library_zip, package_fingerprint, refresh_pose_lengths, upgrade_package_bridges, with_character_category
+from .character_rig import set_rig_code, set_rig_fixes, set_rig_names, without_code
 from .media_library import LIBRARY_ASSET_KIND, LIBRARY_TYPES, delete_media_library_files, install_media_library_zip
 from .admin_auth import is_admin_authenticated
 
@@ -191,7 +192,15 @@ class AssetViewSet(viewsets.ModelViewSet):
             if not asset or not metadata.get("characterLibraryPackage"):
                 return Response({"detail": "Character library package not found"}, status=status.HTTP_404_NOT_FOUND)
             if metadata.get("scope") != "custom":
-                return Response({"detail": "Only My characters can be recoloured in the library"}, status=status.HTTP_403_FORBIDDEN)
+                return Response({"detail": "Only My characters can be changed in the library"}, status=status.HTTP_403_FORBIDDEN)
+            # Auto rig: the character's name code (renames its folders) or the names of one pose's parts.
+            if "rigCode" in request.data or "rigNames" in request.data or "rigRemoved" in request.data or "rigFixes" in request.data:
+                try:
+                    if "rigFixes" in request.data:
+                        return Response(set_rig_fixes(asset.pk, request.data))
+                    return Response(set_rig_code(asset.pk, request.data) if "rigCode" in request.data else set_rig_names(asset.pk, request.data))
+                except (ValueError, TypeError, OSError) as exc:
+                    return Response({"detail": str(exc) or "Could not rename the character"}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 rules = _clean_color_rules(request.data.get("colorReplacements"))
             except ValueError as exc:
@@ -249,6 +258,7 @@ class AssetViewSet(viewsets.ModelViewSet):
                 )
             except (ValueError, TypeError, OSError) as exc:
                 return Response({"detail": str(exc) or "Could not duplicate the character"}, status=status.HTTP_400_BAD_REQUEST)
+            characters = without_code(characters)
             metadata = {
                 **{key: value for key, value in source_metadata.items() if key not in ("characters", "packageId", "fingerprint")},
                 "packageId": new_hex,
@@ -430,7 +440,7 @@ class AssetViewSet(viewsets.ModelViewSet):
         if kind == "font" and Path(uploaded.name).suffix.lower() not in FONT_EXTENSIONS:
             return Response({"detail": "font upload must be a .ttf, .otf, .woff or .woff2 file"}, status=status.HTTP_400_BAD_REQUEST)
 
-        max_size = 50 * 1024 * 1024 if kind == "background" else 30 * 1024 * 1024
+        max_size = 200 * 1024 * 1024 if kind == "background" else 30 * 1024 * 1024
         if uploaded.size > max_size:
             limit_mb = max_size // (1024 * 1024)
             return Response({"detail": f"file is too large; max {limit_mb} MB"}, status=status.HTTP_400_BAD_REQUEST)

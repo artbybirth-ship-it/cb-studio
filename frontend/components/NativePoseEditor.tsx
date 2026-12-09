@@ -19,7 +19,7 @@ import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
 import { deleteLibraryItems, duplicateLibraryItems, folderOf, leafOf, libraryFolders, libraryItems, libraryUses, lockLibraryItems, newLibraryItem, renameLibraryItems, setLibraryFolders } from "../lib/native/libraryOps";
-import { IDENTITY, addPicture, importElements, invert, mul, poseScale, registerLibrary } from "../lib/native/library";
+import { IDENTITY, addPicture, importElements, importedOf, invert, mul, poseScale, registerLibrary } from "../lib/native/library";
 import { copyClip, readClip } from "../lib/native/clipboard";
 import { loadNativeDoc } from "../lib/native/loadDoc";
 import { EaseControl } from "./Timeline";
@@ -46,11 +46,46 @@ import { useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
 import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
 import { onPoseChange, showPoseNumbers, type PoseNumbers } from "@/lib/poseNumbers";
+import { PLAIN_DRAWING, showPickedSymbols } from "@/lib/pickedSymbols";
+import { symbolPlayer } from "@/lib/native/symbolPlayer";
 import { reflectMatrix } from "@/lib/reflect";
+import { DROP_STEP, filesOver, pixelPicture } from "@/lib/pictureFiles";
 import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
 import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor } from "../lib/drawing";
+import RigOverlay, { type RigTag } from "./RigOverlay";
+import { applyFix, cannotMoveUp, fixDocument, fixesOf, settleFixes, unfixDocument, withoutFixes, type PartFix } from "../lib/native/fixes";
+import { forgetKeptDoc } from "../lib/native/loadDoc";
+import { autoNamePose, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
+import type { RigNames } from "../lib/html5CharacterCatalog";
+
+/** Auto rig (lib/rig): the names of the open pose's parts. */
+export type NativeRig = {
+  /** Rigging mode is on. */
+  on: boolean;
+  names: RigNames;
+  /** What every part's name ends with ("01SR"); "" while the character has no name code. */
+  ending: string;
+  /** The character, with its code ("Sardar SR"). */
+  title: string;
+  onNames: (names: RigNames) => void;
+  /** Library symbols taken out of this pose's Library (ones it does not use); [] when the user chose to keep them, undefined: not asked yet. */
+  removed?: string[];
+  onRemoved: (removed: string[]) => void;
+  /** The names given in the character's other poses (Auto name learns from them). */
+  learned?: RigNames[];
+  /** Saves the character's fixes (Move up, lib/native/fixes) next to its .fla `flaUrl`; answers a message when it can't. */
+  onFixes?: (flaUrl: string, fixes: PartFix[]) => Promise<string | null>;
+  /** Right-click › Auto rig. */
+  onStart: () => void;
+  /** Change the name code. */
+  onTitle: () => void;
+  onExit: () => void;
+};
+
+/** Auto rig: parts already asked about being on the wrong side (once while the app is open; the blue Auto rig button asks again). */
+const wrongSideAsked = new Set<string>();
 
 const CELL = 12;
 const ROW = 24;
@@ -215,7 +250,9 @@ const NEAR_PT = 1e-3;
 export type NativeTransform = { preview: (change: NativeChange | null) => void; apply: (change: NativeChange) => void };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, embedded, crumbs, onStepOut, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool = null, onLibrary, enginePaint = null }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null }: {
+  /** In place: Auto rig, for a character that can have it. */
+  rig?: NativeRig | null;
   /** In place, with the scene engine on (Stage C4d-3): the pose is painted by the scene's engine, in the character's place in the scene's
    *  stack, through the painter registered here; this editor's own canvas keeps only the marks (points, the box being dragged). */
   enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
@@ -228,6 +265,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   onChange?: (edits: NativeEdits) => void;
   /** Stores a picture file from the computer with the project and answers its address (the scene editor); without it the picture's bytes are kept in the edits. */
   uploadPicture?: (file: File) => Promise<string>;
+  /** The picture files that may come in (says which can't, asks about very large ones). */
+  acceptPictures?: (files: Iterable<File>) => Promise<File[]>;
+  /** How big a picture of this size is dropped: screen (CSS) pixels per picture pixel, as on the scene's canvas; null when not known. */
+  pictureSize?: (width: number, height: number) => number | null;
   /** In place in the scene editor (Phase 6): the stage goes into `stage` (the canvas area), the toolbar and timeline into `timeline`. */
   embedded?: { stage: HTMLElement; timeline: HTMLElement } | null;
   /** In place: the names before the open pose (scene, character); a click on one, a double-click on empty stage at the pose's own level, steps out. */
@@ -276,6 +317,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** In place: changes when a tap of Space in the scene editor plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
 }) {
+  // In rigging mode a click on the stage picks the part to name: no drawing or colour tool.
+  const rigging = Boolean(embedded && rig?.on && rig.ending);
+  const drawTool = rigging ? null : drawToolGiven, colourPick = rigging ? null : colourPickGiven;
   const [hist, setHist] = useState<History<Working>>(() => {
     const map = new Map<string, Timeline>();
     if (initialEdits) applyEdits(doc, initialEdits, map);
@@ -1038,17 +1082,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [libMenu, setLibMenu] = useState<{ x: number; y: number } | null>(null);
   const [libFilter, setLibFilter] = useState("");
   /** The new layer goes above the picked layer, holds the element for the whole timeline, and is selected. One undo step. */
-  const addLayerWith = useCallback((el: FlaElement, name: string, above?: number) => {
-    if (!base) return;
+  // Several at once: a layer each (the last one on top), all selected.
+  const addLayersWith = (items: { el: FlaElement; name: string }[], above?: number) => {
+    if (!base || !items.length) return;
     const at = Math.max(0, Math.min(base.layers.length, above ?? layerIndex));
-    const layer: Layer = { name, fileName: "", type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: Math.max(1, base.length), elements: [el] }] };
-    const layers = insertLayer(base.layers, at, layer);
+    const layers = items.reduce((list, { el, name }) => insertLayer(list, at, { name, fileName: "", type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: Math.max(1, base.length), elements: [el] }] }), base.layers);
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
     setHist((h) => commit(h, map));
-    setLayerIndex(at); setElIndex(0); setOthers([]);
-    setNote(`New layer ${name}`);
-  }, [base, working, symbol, layerIndex]);
+    setLayerIndex(at); setElIndex(0); setOthers(items.slice(1).map((_, i) => ({ layer: at + 1 + i, el: 0 })));
+    setNote(items.length === 1 ? `New layer ${items[0].name}` : `${items.length} new layers`);
+  };
+  const addLayerWith = useCallback((el: FlaElement, name: string, above?: number) => addLayersWith([{ el, name }], above), [base, working, symbol, layerIndex]); // eslint-disable-line react-hooks/exhaustive-deps
   /** What the stage shows, in this level's own space (its middle and size): where a new layer's artwork goes. Set once the view is known. */
   const shownAreaRef = useRef<() => { c: [number, number]; w: number; h: number }>(() => ({ c: [0, 0], w: 500, h: 900 }));
   const viewCentre = (): [number, number] => shownAreaRef.current().c;
@@ -1071,7 +1116,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       let url = picture.url, bytes: Uint8Array | undefined;
       if (picture.file) {
         if (!picture.file.type.startsWith("image/")) { setNote("Pick a picture file"); return; }
-        if (uploadPicture) url = await uploadPicture(picture.file); else bytes = new Uint8Array(await picture.file.arrayBuffer());
+        const [allowed] = acceptPictures ? await acceptPictures([picture.file]) : [picture.file];
+        if (!allowed) { setNote(""); return; }
+        const { file } = await pixelPicture(allowed);
+        if (uploadPicture) url = await uploadPicture(file); else bytes = new Uint8Array(await file.arrayBuffer());
       }
       const added = await addPicture({ doc, renderer }, { url, bytes, name: picture.name.replace(/\.[a-z0-9]+$/i, "") });
       // Fitted into 40% of what the stage shows (never enlarged), centred.
@@ -1083,7 +1131,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setNote(error instanceof Error ? error.message : "Could not add the picture");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, renderer, uploadPicture, addLayerWith, view]);
+  }, [doc, renderer, uploadPicture, acceptPictures, addLayerWith, view]);
   /** A library symbol drawn small, framed on its ink (the Library panel's previews). */
   const drawLibraryPreview = useCallback((item: string, target: HTMLCanvasElement) => {
     const ctx = target.getContext("2d");
@@ -1104,15 +1152,39 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // The panel gets a model that changes only when the list does (not on every pan, zoom or edit: each send re-renders the whole editor);
   // its actions go through a ref, so they always work on the latest timelines.
   const libState = libraryStateOf(working);
-  const libItems = useMemo(() => libraryItems(doc, working), [doc, working, libraryKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const poseItem = stack[0].item, rigEnding = rig?.ending || "", rigNames = rig?.names, rigRemoved = rig?.removed;
+  // Auto rig: the symbols the pose uses; those it does not use can be taken out of its Library (kept with the character, for this pose).
+  const poseUses = useMemo(() => usedByPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem), [working, doc, poseItem]);
+  const libItems = useMemo(() => {
+    const all = libraryItems(doc, working);
+    if (!rigRemoved?.length) return all;
+    const gone = new Set(rigRemoved);
+    return all.filter((id) => !gone.has(id) || poseUses.has(id));
+  }, [doc, working, libraryKey, rigRemoved, poseUses]); // eslint-disable-line react-hooks/exhaustive-deps
   const libLocked = useMemo(() => new Set(libState.locked || []), [libState]);
-  const libraryListKey = `${libItems.join("\n")}|${JSON.stringify(libState)}`;
+  /** The Library's symbols this pose does not use (the file's own, not locked): Auto rig asks to take them out. */
+  const rigUnused = useMemo(() => {
+    const imported = importedOf(doc).symbols, made = new Set(libState.added || []);
+    return libItems.filter((id) => !poseUses.has(id) && !libLocked.has(id) && !imported[id] && !made.has(id));
+  }, [libItems, poseUses, libLocked, doc, libState]);
+  // Auto rig: what every symbol of the pose is called, with the character's code.
+  const poseNames = useMemo(() => (rigEnding && rigNames ? namesOfPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem, rigNames) : null),
+    [rigEnding, rigNames, working, doc, poseItem]);
+  const titleOf = (item: string) => { const name = poseNames?.items.get(item); return name ? withEnding(name, rigEnding) : readable(item); };
+  const libraryListKey = `${libItems.join("\n")}|${JSON.stringify(libState)}|${rigEnding}|${poseNames ? JSON.stringify([...poseNames.items]) : ""}`;
   const libraryAddRef = useRef(addSymbolLayer);
   libraryAddRef.current = addSymbolLayer;
   const libraryDrawRef = useRef(drawLibraryPreview);
   libraryDrawRef.current = drawLibraryPreview;
   const libraryDraw = useCallback((item: string, target: HTMLCanvasElement) => libraryDrawRef.current(item, target), []);
-  const libraryTitle = readable(stack[0]?.item || doc.name);
+  // The Library's preview plays the timelines as they are when it draws.
+  const libraryPlayerRef = useRef({ working, levels: stack.map((level) => level.item) });
+  libraryPlayerRef.current = { working, levels: stack.map((level) => level.item) };
+  const libraryPlayer = useCallback((item: string) => symbolPlayer(renderer, item, {
+    levels: libraryPlayerRef.current.levels,
+    prepare: () => { renderer.overrides.clear(); for (const [name, timeline] of libraryPlayerRef.current.working) renderer.overrides.set(name, timeline); },
+  }), [renderer]);
+  const libraryTitle = (rigEnding && poses[0]?.name) || readable(stack[0]?.item || doc.name);
   const libCommit = (map: Map<string, Timeline>) => setHist((h) => commit(h, map));
   /** Items the open pose stands on (the pose and the symbols stepped into): not deleted, renamed or moved while open. */
   const libOpen = () => new Set(stack.map((level) => level.item));
@@ -1153,6 +1225,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setStack((st) => [...st, { item: id, m: IDENTITY }]);
     },
     rename: (id: string, name: string) => {
+      // A part of a pose with a name code: its name goes with the character (Auto rig).
+      const spots = poseNames?.places.get(id);
+      if (spots) {
+        if (spots.length > 1) { say("This symbol is in several places: name each one in Auto rig (right-click the pose)"); return; }
+        const wrong = rigName(spots[0].symbol, spots[0].place, name);
+        if (wrong) say(wrong);
+        return;
+      }
       if (name.includes("/")) { say("A name can't have a / in it (that is how folders are written)"); return; }
       if (!libGuard([id], "renamed").length) return;
       libCommit(renameLibraryItems(doc, working, [[id, libJoin(folderOf(id), name)]]).working);
@@ -1216,14 +1296,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return {
       kind: "character",
       title: libraryTitle,
-      entries: items.map((id) => ({ id, name: readable(leafOf(id)), folder: folderOf(id), locked: locked.has(id) })).sort((a, b) => a.name.localeCompare(b.name)),
+      entries: items.map((id) => ({ id, name: poseNames?.items.has(id) ? titleOf(id) : readable(leafOf(id)), folder: folderOf(id), locked: locked.has(id) })).sort((a, b) => a.name.localeCompare(b.name)),
       folders: libraryFolders(items, state),
       usesOf: () => {
         const w = libWorkingRef.current;
         if (libUsesRef.current?.working !== w) libUsesRef.current = { working: w, uses: libraryUses(doc, w, libItemsRef.current) };
         return libUsesRef.current.uses;
       },
-      preview: (id) => <NativePreview item={id} draw={libraryDraw} />,
+      preview: (id, size) => <NativePreview item={id} draw={libraryDraw} size={size} />,
+      player: libraryPlayer,
+      followsStage: true,
       dragType: "application/x-cb-native-symbol",
       foldersStartClosed: true,
       newSymbolName: () => { let n = 1; while (doc.symbols.has(`Symbol ${n}`)) n += 1; return `Symbol ${n}`; },
@@ -1467,7 +1549,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     engine.redraw();
     return () => { engine.register(null); engineLiveRef.current = false; setEngineLive(false); };
   }, [enginePaints]);
-  const engineOwns = enginePaints && engineLive;
+  // (In rigging mode it is painted here as well, over the whitened scene.)
+  const engineOwns = enginePaints && engineLive && !rigging;
 
   useEffect(() => {
     const el = canvas.current;
@@ -1619,7 +1702,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (ps && hit && hit.layer === ps.layer && hit.el === ps.el) return;
     if (!hit) {
       if (stack.length > 1) setStack((st) => st.slice(0, -1));
-      else onStepOut?.();
+      else if (!rigging) onStepOut?.();
       return;
     }
     const layer = shown.layers[hit.layer];
@@ -1666,6 +1749,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const scopeNow = base && (elIndex != null || others.length) ? renderer.partScope(symbol, base, selected(), frame) : null;
   useEffect(() => { onScope?.(scopeNow); }, [onScope, scopeNow]);
   useEffect(() => () => onScope?.(null), [onScope]);
+  // The Library (⌘L) ticks the picked parts' symbols (not while the pose plays: a part may change symbols from frame to frame).
+  const pickedNow = embedded && base && !playing
+    ? [...new Set(selected().flatMap((o) => { const el = base.layers[o.layer] && resolveElements(base.layers[o.layer], frame)[o.el]; return el?.k === "instance" ? [el.item] : []; }))].join("\n") || (elIndex != null ? "drawing:" : "") : null;
+  const pickedItems = (text: string) => (text === "drawing:" ? PLAIN_DRAWING : text ? text.split("\n") : []);
+  useEffect(() => { if (pickedNow != null) showPickedSymbols(pickedItems(pickedNow)); }, [pickedNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A press on the stage shows them again (something else may have been picked in the Library since).
+  const pickedRef = useRef(pickedNow);
+  pickedRef.current = pickedNow;
+  const showPickedAgain = () => window.setTimeout(() => { if (pickedRef.current) showPickedSymbols(pickedItems(pickedRef.current)); }, 0);
+  useEffect(() => () => showPickedSymbols([]), []);
   const same = (a: Sel, b: Sel) => a.layer === b.layer && a.el === b.el;
 
   /** The drawn shape being point-edited (the main selected part, when point editing is on and it is a drawn shape on an unlocked layer), in `timeline`. */
@@ -1725,6 +1818,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const onStageContext = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!embedded) return;
     e.preventDefault();
+    if (rigging) return;
     focusRef.current = "stage";
     const rect = e.currentTarget.getBoundingClientRect();
     const hit = pick((e.clientX - rect.left) * (e.currentTarget.width / rect.width), (e.clientY - rect.top) * (e.currentTarget.height / rect.height));
@@ -1784,6 +1878,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return;
     }
     focusRef.current = "stage";
+    if (rigging) {
+      const found = pick(...toCanvas(e)), tag = found && rigParts.find((part) => part.layer === found.layer && part.el === found.el);
+      setRigPick(tag ? tag.place : null);
+      if (found && !tag) say("This is a plain drawing: only symbols are named");
+      return;
+    }
     if (anchorTool) { pressAnchorTool(e); return; }
     if (drawTool && toolInput.current) { toolInput.current.press(e); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
@@ -2258,7 +2358,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** The stage's border (none in place: the canvas lies exactly over the scene's). */
   const edge = embedded ? 0 : 1;
   const stageEl = (
-        <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }}>
+        <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }} onPointerUpCapture={showPickedAgain}>
         <canvas data-testid="stage" data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
           onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext}
           onPointerLeave={() => toolInput.current?.leave()} />
@@ -2285,7 +2385,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             </div>
           );
         })()}
-        {handleModel && canvas.current && !drawTool && (() => {
+        {handleModel && canvas.current && !drawTool && !rigging && (() => {
           // The box follows a drag in progress (the preview), the handles sit on it.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width;
           const G = drag?.kind === "handle" && drag.preview ? (() => { const h = drag.held[0], now = drag.preview!.get(h.layer); const m = now && resolveElements(now, frame)[h.el]?.m; return m ? mulM(m, invertM(h.m)) : null; })() : null;
@@ -2442,6 +2542,397 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const panelSymbol = useMemo(() => (shown ? flaSymbolOf(shown, { name: symbol, js: renderer.classOfItem(symbol), fps, original, classOf: (item) => renderer.classOfItem(item) }) : null),
     [shown, symbol, renderer, fps, original]);
   const say = useCallback((text: string) => { setNote(text); onNotice?.(text); }, [onNotice]);
+
+  // ---- Auto rig (lib/rig): the open level's parts, named on the stage.
+  const [rigPick, setRigPick] = useState<string | null>(null);
+  const [rigOver, setRigOver] = useState<string | null>(null);
+  /** Parts that may be the other side of a named one: asked about one by one. */
+  const [rigAsk, setRigAsk] = useState<Array<{ symbol: string; place: string; name: string; question?: string }>>([]);
+  useEffect(() => { setRigPick(null); setRigOver(null); setRigAsk([]); if (rigging) { setElIndex(null); setOthers([]); setPlaying(false); } }, [symbol, rigging]);
+
+  // Step 2: the symbols the pose does not use. Asked the first time (the answer is kept with the character); the blue button asks again.
+  const [rigUnusedAgain, setRigUnusedAgain] = useState(false);
+  useEffect(() => { if (!rigging) setRigUnusedAgain(false); }, [rigging]);
+  const askUnused = rigging && Boolean(rig) && rigUnused.length > 0 && (rig?.removed === undefined || rigUnusedAgain);
+  const rigHidden = useMemo(() => (rigRemoved || []).filter((id) => doc.symbols.has(id) && !poseUses.has(id)).length, [rigRemoved, doc, poseUses]);
+  const answerUnused = (remove: boolean) => {
+    setRigUnusedAgain(false);
+    if (!rig) return;
+    if (remove) {
+      rig.onRemoved([...new Set([...(rig.removed || []), ...rigUnused])]);
+      say(`${rigUnused.length} unused ${rigUnused.length === 1 ? "symbol was" : "symbols were"} taken out of this pose's Library (other poses and the .fla keep them)`);
+    } else if (rig.removed === undefined) rig.onRemoved([]);
+  };
+  const putBackUnused = () => {
+    if (!rig) return;
+    rig.onRemoved([]);
+    say(`${rigHidden} ${rigHidden === 1 ? "symbol is" : "symbols are"} back in this pose's Library`);
+  };
+  useEscClose(rigging, () => rig?.onExit());
+  useEscClose(rigging && stack.length > 1, () => setStack((st) => (st.length > 1 ? st.slice(0, -1) : st)));
+  useEscClose(rigAsk.length > 0, () => setRigAsk((list) => list.slice(1)));
+  useEscClose(askUnused, () => answerUnused(false));
+  type RigPart = { layer: number; el: number; item: string; place: string; inside: number; box: PartBox; x: number; y: number; /** The symbol whose parts are inside (through wrappers). */ inner?: string };
+  /** One part of the open level alone, on `ctx` with `m` (the level -> its pixels): the yellow outline. */
+  const drawPartAlone = (ctx: CanvasRenderingContext2D, part: { layer: number; el: number }, m: Matrix) => {
+    const layer = base?.layers[part.layer], state = layer && layerStateAt(layer, frame), element = layer && resolveElements(layer, frame)[part.el];
+    if (!base || !layer || !state || !element) return;
+    renderer.overrides.clear();
+    for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
+    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    renderer.drawTimeline(ctx, { name: "", layers: [{ ...layer, parent: null, type: "normal", frames: [{ i: state.key.i, d: state.key.d, elements: [element as FlaElement] }] }], length: base.length }, frame);
+  };
+  const rigTimelineOf = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
+  /** Into a placed part, through its wrappers (a symbol holding only one symbol, lib/rig unwrap): each level stepped through, and the last. */
+  const rigInto = (element: FlaElement | undefined, offset: number) => {
+    const levels: Array<{ item: string; m: Matrix; timeline: Timeline; frame: number; at?: { frame: number; layer: number; el: number } }> = [];
+    let el = element, off = offset, at: { frame: number; layer: number; el: number } | undefined;
+    for (let n = 0; n < 8 && el && el.k === "instance"; n += 1) {
+      const timeline = rigTimelineOf(el.item);
+      if (!timeline) break;
+      const f = innerFrame(el, off, timeline.length);
+      levels.push({ item: el.item, m: [...el.m] as Matrix, timeline, frame: f, at });
+      if (!wrappedOf(rigTimelineOf, el.item)) break;
+      const li = timeline.layers.findIndex((l) => l.type !== "folder" && l.type !== "guide" && resolveElements(l, f).length);
+      if (li < 0) break;
+      el = resolveElements(timeline.layers[li], f)[0];
+      off = layerStateAt(timeline.layers[li], f)?.offset ?? 0;
+      at = { frame: f, layer: li, el: 0 };
+    }
+    return levels;
+  };
+  /** The parts of a level (`item`, its timeline at `at`): where each is, and a point of it that shows (for its tag's arrow). Found by drawing them small. */
+  const rigPartsOf = (item: string, timeline: Timeline, at: number): RigPart[] => {
+    const found = partsAt(timeline, at);
+    renderer.overrides.clear();
+    for (const [name, tl] of working) renderer.overrides.set(name, tl);
+    // Wherever it lies (a pose may reach far from its registration point), roughly first.
+    const rough = inkBox((scratch) => renderer.drawSymbol(scratch as unknown as CanvasRenderingContext2D, item, at), { x0: -6000, y0: -6000, x1: 6000, y1: 6000 });
+    if (!rough) return [];
+    const ink = { x: rough.x - 24, y: rough.y - 24, w: rough.w + 48, h: rough.h + 48 };
+    const s = 260 / Math.max(ink.w, ink.h), w = Math.ceil(ink.w * s) + 4, h = Math.ceil(ink.h * s) + 4;
+    const probe = new OffscreenCanvas(w, h), ctx = probe.getContext("2d", { willReadFrequently: true })! as unknown as CanvasRenderingContext2D;
+    const owner = new Int16Array(w * h).fill(-1);
+    const boxes = new Map<number, PartBox>();
+    /** One part alone. */
+    const drawAlone = (part: { layer: number; el: number }, m: Matrix) => {
+      const layer = timeline.layers[part.layer], state = layer && layerStateAt(layer, at), element = layer && resolveElements(layer, at)[part.el];
+      if (!layer || !state || !element) return;
+      renderer.overrides.clear();
+      for (const [name, tl] of working) renderer.overrides.set(name, tl);
+      ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      renderer.drawTimeline(ctx, { name: "", layers: [{ ...layer, parent: null, type: "normal", frames: [{ i: state.key.i, d: state.key.d, elements: [element as FlaElement] }] }], length: timeline.length }, at);
+    };
+    for (let n = found.length - 1; n >= 0; n -= 1) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      drawAlone(found[n], [s, 0, 0, s, 2 - ink.x * s, 2 - ink.y * s]);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (let p = 0; p < w * h; p += 1) if (data[p * 4 + 3] > 60) {
+        owner[p] = n;
+        const x = p % w, y = (p / w) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      if (x1 >= 0) boxes.set(n, { x0, y0, x1: x1 + 1, y1: y1 + 1 });
+    }
+    const level = (x: number, y: number) => [(x - 2) / s + ink.x, (y - 2) / s + ink.y];
+    return found.flatMap((part, n) => {
+      const box = boxes.get(n);
+      if (!box) return [];
+      const mine: number[] = [];
+      for (let y = box.y0; y < box.y1; y += 1) for (let x = box.x0; x < box.x1; x += 1) if (owner[y * w + x] === n) mine.push(y * w + x);
+      let cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+      if (mine.length) {
+        const mx = mine.reduce((sum, p) => sum + (p % w), 0) / mine.length, my = mine.reduce((sum, p) => sum + ((p / w) | 0), 0) / mine.length;
+        let best = Infinity;
+        for (const p of mine) { const d = (p % w - mx) ** 2 + (((p / w) | 0) - my) ** 2; if (d < best) { best = d; cx = (p % w) + 0.5; cy = ((p / w) | 0) + 0.5; } }
+      }
+      const layer = timeline.layers[part.layer];
+      // Its own parts (a wrapper is seen through: its one symbol is no part of its own).
+      const last = rigInto(resolveElements(layer, at)[part.el], layerStateAt(layer, at)?.offset ?? 0).pop();
+      const inside = last ? partsAt(last.timeline, last.frame).length : 0;
+      const [x, y] = level(cx, cy), [x0, y0] = level(box.x0, box.y0), [x1, y1] = level(box.x1, box.y1);
+      return [{ ...part, inside, inner: last?.item, box: { x0, y0, x1, y1 }, x, y }];
+    });
+  };
+  /** The parts of the open level. */
+  const rigParts = useMemo((): RigPart[] => (!rigging || !base || playing ? [] : rigPartsOf(symbol, base, frame)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rigging, base, frame, playing, working, doc, renderer, symbol]);
+  const rigPose = rigging ? working.get(poseItem) ?? doc.symbols.get(poseItem)?.timeline : undefined;
+  const rigCount = rigPose ? (stack.length > 1 ? partsAt(rigPose, stack[1].at?.frame ?? 0) : rigParts).length : 0;
+  const rigMicro = useMemo(() => (rigging ? microCount(rigTimelineOf, poseItem) : 0), [rigging, working, doc, poseItem]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Auto name's last naming, to undo it (gone once a name is typed). */
+  const [rigUndo, setRigUndo] = useState<{ names: RigNames; named: number; left: number } | null>(null);
+  useEffect(() => { if (!rigging) setRigUndo(null); }, [rigging]);
+  /** The blue Auto name button: every part without a name gets one when it can be told what it is (lib/rig autoNamePose). */
+  const autoName = () => {
+    if (!rig || !poseNames || !base) return;
+    setRigAsk([]);
+    const levels: Parameters<typeof autoNamePose>[4] = [];
+    const isHead = (name: string | undefined) => Boolean(name && /^head\b/i.test(name));
+    // Inside the head (or a wrapper of it): the face's parts.
+    let inHead = false;
+    for (let i = stack.length - 1; i > 0 && !inHead; i -= 1) {
+      inHead = isHead(poseNames.items.get(stack[i].item));
+      if (wrappedOf(rigTimelineOf, stack[i - 1].item) !== stack[i].item) break;
+    }
+    levels.push({ symbol, parts: rigParts.map((part) => ({ place: part.place, box: part.box })), kind: symbol === poseItem ? "body" : inHead ? "head" : null });
+    // At the pose: the face too, once the head is known.
+    let names = rig.names;
+    if (symbol === poseItem) {
+      const first = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels);
+      const head = rigParts.find((part) => isHead(first.names[symbol]?.[part.place]));
+      const layer = head && base.layers[head.layer];
+      const into = head && layer ? rigInto(resolveElements(layer, frame)[head.el], layerStateAt(layer, frame)?.offset ?? 0).pop() : undefined;
+      if (into) levels.push({ symbol: into.item, parts: rigPartsOf(into.item, into.timeline, into.frame).map((part) => ({ place: part.place, box: part.box })), kind: "head" });
+    }
+    const done = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels);
+    names = done.names;
+    if (done.named) { setRigUndo({ names: rig.names, named: done.named, left: done.left }); rig.onNames(names); }
+    else setRigUndo(null);
+    say(done.named
+      ? `Auto name named ${done.named} ${done.named === 1 ? "part" : "parts"}.${done.left ? ` ${done.left} ${done.left === 1 ? "symbol was" : "symbols were"} not recognised: ${done.left === 1 ? "it is" : "they are"} still light grey, please name ${done.left === 1 ? "it" : "them"} yourself.` : ""}`
+      : done.left ? `No part could be recognised: ${done.left} ${done.left === 1 ? "symbol is" : "symbols are"} still light grey, please name them yourself.` : "Every part already has a name");
+  };
+  // ---- Move up (lib/native/fixes): a part taken out of the part holding it, to be a part of its own one level up; saved with the character.
+  const [movedNote, setMovedNote] = useState<{ ids: string[]; text: string } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<Array<{ symbol: string; place: string; item: string; name: string; from: string }> | null>(null);
+  const [moving, setMoving] = useState(false);
+  useEffect(() => { if (!rigging) { setMoveAsk(null); } }, [rigging]);
+  /** Every symbol that places `item` (the whole library, read now). */
+  const parentsOf = (item: string) => {
+    const all = new Set<string>([...working.keys()]);
+    doc.symbols.forEach((_, name) => all.add(name));
+    return [...all].filter((name) => rigTimelineOf(name)?.layers.some((l) => l.frames.some((k) => k.elements.some((el) => el.k === "instance" && el.item === item))));
+  };
+  /** Whether the pose looks the same at every frame with `fix` (front or behind): drawn small, before and after, and compared. */
+  const looksSame = async (fixes: PartFix[]): Promise<boolean> => {
+    const pose = rigTimelineOf(poseItem);
+    if (!pose) return false;
+    const after = new Map(working);
+    const timelines = { get: (name: string) => after.get(name) ?? doc.symbols.get(name)?.timeline, set: (name: string, timeline: Timeline) => { after.set(name, timeline); } };
+    for (const fix of fixes) applyFix(timelines, fix, fix.parents);
+    const use = (map: ReadonlyMap<string, Timeline>) => { renderer.overrides.clear(); for (const [name, timeline] of map) renderer.overrides.set(name, timeline); };
+    use(working);
+    const rough = inkBox((scratch) => renderer.drawSymbol(scratch as unknown as CanvasRenderingContext2D, poseItem, 0), { x0: -6000, y0: -6000, x1: 6000, y1: 6000 });
+    if (!rough) return true;
+    const pad = Math.max(rough.w, rough.h) * 0.5, ink = { x: rough.x - pad, y: rough.y - pad, w: rough.w + 2 * pad, h: rough.h + 2 * pad };
+    const k = 320 / Math.max(ink.w, ink.h), w = Math.ceil(ink.w * k), h = Math.ceil(ink.h * k);
+    const one = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true })!, two = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true })!;
+    const draw = (ctx: OffscreenCanvasRenderingContext2D, map: ReadonlyMap<string, Timeline>, f: number) => {
+      use(map);
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h);
+      ctx.setTransform(k, 0, 0, k, -ink.x * k, -ink.y * k);
+      renderer.drawSymbol(ctx as unknown as CanvasRenderingContext2D, poseItem, f);
+      return ctx.getImageData(0, 0, w, h).data;
+    };
+    const frames = pose.length <= 150 ? [...Array(pose.length).keys()] : [...Array(150).keys()].map((i) => Math.round((i * (pose.length - 1)) / 149));
+    try {
+      for (let n = 0; n < frames.length; n += 1) {
+        const a = draw(one, working, frames[n]), b = draw(two, after, frames[n]);
+        let off = 0;
+        for (let p = 0; p < a.length; p += 4) if (Math.abs(a[p] - b[p]) > 40 || Math.abs(a[p + 1] - b[p + 1]) > 40 || Math.abs(a[p + 2] - b[p + 2]) > 40 || Math.abs(a[p + 3] - b[p + 3]) > 40) off += 1;
+        if (off > w * h * 0.0005) return false;
+        if (n % 8 === 7) await new Promise((done) => setTimeout(done, 0));
+      }
+      return true;
+    } finally { use(working); }
+  };
+  /** Moves parts up (each out of the part `symbol` holding it, into the levels above), after checking the pose looks the same. */
+  const moveUp = async (list: Array<{ symbol: string; place: string; item: string; name: string; from: string }>) => {
+    if (!rig?.onFixes || !flaUrl || moving) { if (!rig?.onFixes) say("Move up works on My characters (with a name code)."); return; }
+    setMoving(true);
+    try {
+      const made: PartFix[] = [], skipped: string[] = [];
+      for (const [n, wish] of list.entries()) {
+        const why = cannotMoveUp(rigTimelineOf(wish.symbol), wish);
+        if (why) { skipped.push(`${wish.name}: ${why}`); continue; }
+        const base0 = { id: `m${Date.now().toString(36)}${n}`, kind: "moveUp" as const, symbol: wish.symbol, place: wish.place, item: wish.item, name: wish.name, parents: parentsOf(wish.symbol) };
+        say(`Checking every frame of the pose for ${wish.name}…`);
+        let chosen: PartFix | null = null;
+        for (const where of ["above", "below"] as const) { const fix = { ...base0, where }; if (await looksSame([...made, fix])) { chosen = fix; break; } }
+        if (!chosen) { skipped.push(`${wish.name}: other parts of ${wish.from} would cover it differently (in front or behind), so the pose would look different`); continue; }
+        made.push(chosen);
+      }
+      if (!made.length) { say(skipped.length ? `Nothing was moved up. ${skipped.join("; ")}.` : "Nothing to move up."); return; }
+      const all = [...fixesOf(doc), ...made];
+      const wrong = await rig.onFixes(flaUrl, all);
+      if (wrong) { say(`The character could not be changed: ${wrong}`); return; }
+      fixDocument(doc as never, all);
+      void forgetKeptDoc(flaUrl);
+      // This pose's own timelines, in line with the character (one step).
+      const next = new Map(working);
+      settleFixes(next, all, (name) => doc.symbols.get(name)?.timeline);
+      setHist((h) => commit(h, next));
+      // The new parts' names (the place of each new layer in the pose level above).
+      let names = rig.names;
+      for (const fix of made) {
+        const parent = stack.find((level, i) => stack[i + 1]?.item === fix.symbol)?.item ?? poseItem;
+        const place = `moved:${fix.id}|0|0`;
+        if (!namesOfPose(rigTimelineOf, poseItem, names).taken(fix.name, parent, place)) names = withName(names, parent, place, fix.name);
+      }
+      if (names !== rig.names) rig.onNames(names);
+      // Out to where the parts now are.
+      const top = Math.min(...made.map((fix) => stack.findIndex((level) => level.item === fix.symbol)).filter((i) => i > 0));
+      if (Number.isFinite(top)) setStack((st) => st.slice(0, top));
+      const text = `${made.map((fix) => fix.name).join(", ")} moved up out of ${list.find((wish) => wish.name === made[0].name)?.from || "its part"}: ${made.length === 1 ? "it is a part" : "they are parts"} of its own now, for every project${skipped.length ? `. Not moved: ${skipped.join("; ")}` : ""}`;
+      setMovedNote({ ids: made.map((fix) => fix.id), text: `${made.map((fix) => fix.name).join(", ")} moved up` });
+      say(text);
+    } finally { setMoving(false); }
+  };
+  /** Puts moved-up parts back where they were (the fixes `ids`). */
+  const putBack = async (ids: string[]) => {
+    if (!rig?.onFixes || !flaUrl) return;
+    const keep = fixesOf(doc).filter((fix) => !ids.includes(fix.id));
+    const wrong = await rig.onFixes(flaUrl, keep);
+    if (wrong) { say(`The character could not be changed: ${wrong}`); return; }
+    unfixDocument(doc as never, keep);
+    void forgetKeptDoc(flaUrl);
+    const keepIds = new Set(keep.map((fix) => fix.id)), next = new Map<string, Timeline>();
+    for (const [name, timeline] of working) if (!name.startsWith("Moved up/")) next.set(name, withoutFixes(timeline, keepIds));
+    setElIndex(null); setOthers([]);
+    setHist((h) => commit(h, next));
+    setMovedNote(null);
+    say("Put back where it was");
+  };
+  /** Auto rig: main body parts inside another main part (a neck inside the torso): suggested to be moved up, all with one click. */
+  const moveUpSuggestions = () => {
+    if (!rig || !poseNames || symbol !== poseItem || !base) return [];
+    const MAIN = /^(head|neck|torso|shoulder|wrist|hand|thigh|leg|feet)$/;
+    const wordOf = (name: string) => sideless(withoutEnding(name)).toLowerCase();
+    const out: Array<{ symbol: string; place: string; item: string; name: string; from: string }> = [];
+    const words = new Set(rigParts.map((part) => wordOf(tagName(part))));
+    const H = Math.max(...rigParts.map((p) => p.box.y1)) - Math.min(...rigParts.map((p) => p.box.y0));
+    for (const part of rigParts) {
+      const own = wordOf(tagName(part));
+      if (!MAIN.test(own)) continue;
+      const layer = base.layers[part.layer];
+      const levels = rigInto(resolveElements(layer, frame)[part.el], layerStateAt(layer, frame)?.offset ?? 0);
+      const last = levels[levels.length - 1];
+      if (!last) continue;
+      // By name (no drawing needed); the torso's pieces are drawn for the neck below.
+      for (const piece of partsAt(last.timeline, last.frame)) {
+        const name = poseNames.part(last.item, piece.place, piece.item);
+        const fromFile = rig.names[last.item]?.[piece.place] || nameFromFile(last.timeline.layers[piece.layer]?.fileName ?? last.timeline.layers[piece.layer]?.name ?? "") || nameFromFile(piece.item) || name;
+        const word = wordOf(fromFile);
+        if (MAIN.test(word) && word !== own && !words.has(word)) out.push({ symbol: last.item, place: piece.place, item: piece.item, name: withoutEnding(fromFile), from: tagName(part) });
+      }
+      // A neck drawn with the torso (Sardar: shirt, collar, tie and neck in one symbol): the piece at the torso's top that reaches the head.
+      if (own === "torso" && !words.has("neck") && !out.some((wish) => wordOf(wish.name) === "neck")) {
+        const head = rigParts.find((p) => wordOf(tagName(p)) === "head");
+        const toPose = (x: number, y: number) => { let p: [number, number] = [x, y]; for (let i = levels.length - 1; i >= 0; i -= 1) { const m = levels[i].m; p = [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]; } return p; };
+        const boxIn = (b: PartBox) => { const c = [toPose(b.x0, b.y0), toPose(b.x1, b.y0), toPose(b.x0, b.y1), toPose(b.x1, b.y1)]; return { x0: Math.min(...c.map((q) => q[0])), y0: Math.min(...c.map((q) => q[1])), x1: Math.max(...c.map((q) => q[0])), y1: Math.max(...c.map((q) => q[1])) }; };
+        const T = part.box, mid = (T.x0 + T.x1) / 2;
+        const inner = rigPartsOf(last.item, last.timeline, last.frame);
+        const tops = inner.map((piece) => ({ piece, b: boxIn(piece.box) }))
+          .filter(({ b }) => b.y0 <= T.y0 + H * 0.04 && Math.abs((b.x0 + b.x1) / 2 - mid) < (T.x1 - T.x0) * 0.2 && (!head || b.y0 <= head.box.y1 + H * 0.02))
+          .sort((m, n) => m.b.y0 - n.b.y0);
+        if (tops.length) out.push({ symbol: last.item, place: tops[0].piece.place, item: tops[0].piece.item, name: "Neck", from: tagName(part) });
+      }
+    }
+    return out;
+  };
+  const undoAutoName = () => {
+    if (!rig || !rigUndo) return;
+    rig.onNames(rigUndo.names);
+    setRigUndo(null);
+    say("Auto name was undone");
+  };
+  const tagName = (part: { place: string; item: string }) => poseNames?.part(symbol, part.place, part.item) ?? readable(part.item);
+  /** A part's new name; and its opposite's ("Left Arm": the part on the other side is "Right Arm"). Answers a message when it can't be. */
+  function rigName(inSymbol: string, place: string, typed: string): string | null {
+    if (!rig || !poseNames) return "The character has no name code yet";
+    const name = withoutEnding(typed.replace(/[\\/]+/g, " "));
+    if (!name) return "Type a name";
+    if (poseNames.taken(name, inSymbol, place)) return `Another part of this pose is already “${withEnding(name, rig.ending)}”`;
+    const before = rig.names[inSymbol]?.[place];
+    let names = withName(rig.names, inSymbol, place, name);
+    const other = oppositeName(name);
+    const index = inSymbol === symbol ? rigParts.findIndex((part) => part.place === place) : -1;
+    const after = namesOfPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem, names);
+    setRigAsk((list) => list.filter((ask) => !(ask.symbol === inSymbol && ask.place === place)));
+    if (other && index >= 0) {
+      const pair = pairsOf(rigParts.map((part) => part.box)).get(index), partner = pair && rigParts[pair.other];
+      if (partner && !after.taken(other, symbol, partner.place) && rig.names[symbol]?.[partner.place] !== other) {
+        const had = rig.names[symbol]?.[partner.place];
+        if (pair.sure && (!had || (before && had === oppositeName(before)))) {
+          names = withName(names, symbol, partner.place, other);
+          say(`The other side is now “${withEnding(other, rig.ending)}”`);
+        } else setRigAsk([{ symbol, place: partner.place, name: other }]);
+      } else if (!partner && !rigParts.some((part) => tagName(part) === other)) say("No part was found on the other side: name it yourself");
+    }
+    rig.onNames(names);
+    setRigUndo(null);
+    return null;
+  }
+  /** Step 2: pairs whose names say the same side ("Left Hand" and "Left Hand copy" on the other side): the wrong one, with the question. */
+  const rigWrongSides = (again: boolean): typeof rigAsk => {
+    if (!rig || !poseNames) return [];
+    const sided = rigParts.map((part) => ({ box: part.box, name: tagName(part), given: Boolean(rig.names[symbol]?.[part.place]), copy: /copy/i.test(leafOf(part.item)) }));
+    return wrongSides(sided).flatMap(({ index, name }) => {
+      const part = rigParts[index], key = `${flaUrl}\n${poseItem}\n${symbol}\n${part.place}`;
+      if ((!again && wrongSideAsked.has(key)) || poseNames.taken(name, symbol, part.place)) return [];
+      wrongSideAsked.add(key);
+      return [{ symbol, place: part.place, name, question: `The yellow part “${withEnding(tagName(part), rig.ending)}” is on the other side. Rename it “${withEnding(name, rig.ending)}”?` }];
+    });
+  };
+  // Asked when a level opens in rigging mode (after the question about unused symbols).
+  useEffect(() => {
+    if (!rigging || askUnused || rigAsk.length || !rigParts.length) return;
+    const found = rigWrongSides(false);
+    if (found.length) setRigAsk(found);
+  }, [rigging, askUnused, rigParts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answerRig = (yes: boolean) => {
+    const ask = rigAsk[0];
+    setRigAsk((list) => list.slice(1));
+    if (ask && yes && rig && poseNames && !poseNames.taken(ask.name, ask.symbol, ask.place)) rig.onNames(withName(rig.names, ask.symbol, ask.place, ask.name));
+  };
+  /** The blue button: every part named Left or Right gives its name to the part on the other side. */
+  const autoRig = () => {
+    if (!rig || !poseNames) return;
+    if (rigUnused.length) setRigUnusedAgain(true);
+    // Parts inside other parts that should be parts of their own (a neck in the torso): asked about together.
+    const inside = moveUpSuggestions();
+    if (inside.length) setMoveAsk(inside);
+    const pairs = pairsOf(rigParts.map((part) => part.box));
+    const now = new Set(rigParts.map((part) => tagName(part).toLowerCase()));
+    // Parts on the wrong side first (they are asked about); their pairs are not named from them.
+    const ask: typeof rigAsk = rigWrongSides(true);
+    for (const wrong of ask) { const index = rigParts.findIndex((part) => part.place === wrong.place), pair = pairs.get(index); pairs.delete(index); if (pair) pairs.delete(pair.other); }
+    let names = rig.names, count = 0, sided = 0;
+    rigParts.forEach((part, index) => {
+      const other = oppositeName(tagName(part)), pair = pairs.get(index), partner = pair && rigParts[pair.other];
+      if (!other) return;
+      sided += 1;
+      if (now.has(other.toLowerCase()) || !partner || oppositeName(tagName(partner)) || poseNames.taken(other, symbol, partner.place)) return;
+      now.add(other.toLowerCase());
+      if (pair.sure && !rig.names[symbol]?.[partner.place]) { names = withName(names, symbol, partner.place, other); count += 1; }
+      else ask.push({ symbol, place: partner.place, name: other });
+    });
+    if (count) rig.onNames(names);
+    setRigAsk(ask);
+    say(count ? `Named ${count} ${count === 1 ? "part" : "parts"} on the other side` : ask.length ? "Please check the yellow part" : rigUnused.length ? "Please answer the question at the top" : sided ? "Every left and right part here has its other side named" : "Click a part and name it first, for example “Left Hand”: its right side is then named too");
+  };
+  /** Into a part: its own parts get the tags. */
+  const rigOpen = (part: RigPart) => {
+    const layer = base?.layers[part.layer], element = layer && resolveElements(layer, frame)[part.el];
+    if (!layer || !element || element.k !== "instance" || !doc.symbols.has(part.item)) return;
+    // Through a wrapper too, to the symbol whose parts the badge counted.
+    const levels = rigInto(element, layerStateAt(layer, frame)?.offset ?? 0);
+    arriving.current = null;
+    setStack((st) => [...st, ...levels.map((lv, n) => ({ item: lv.item, m: lv.m, at: n === 0 ? { frame, layer: part.layer, el: part.el } : lv.at }))]);
+  };
+  /** The names given here, on the timeline's layers (a layer renamed by the user keeps that name). */
+  const layerTitles = useMemo(() => {
+    const given = rigNames?.[symbol];
+    if (!given || !rigEnding || !base) return undefined;
+    const out: Record<number, string> = {};
+    for (const part of partsAt(base, frame)) if (given[part.place] && base.layers[part.layer].fileName === undefined) out[part.layer] = withEnding(given[part.place], rigEnding);
+    return out;
+  }, [rigNames, rigEnding, symbol, base, frame]);
+
   const commitLayers = (layers: Layer[]) => {
     if (!base) return;
     const map = new Map(working);
@@ -2553,7 +3044,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const panelEl = embedded && panelSymbol ? (
     <PoseTimeline
       key={`${stack.length}:${symbol}`}
-      crumbs={[...(crumbs || []), ...stack.map((l, i) => (i === 0 ? (poses.find((p) => p.item === l.item)?.name || readable(l.item)) : readable(l.item)))]}
+      crumbs={[...(crumbs || []), ...stack.map((l, i) => (i === 0 ? (poses.find((p) => p.item === l.item)?.name || readable(l.item)) : titleOf(l.item)))]}
+      layerTitles={layerTitles}
       symbol={panelSymbol}
       frame={frame}
       playing={playing}
@@ -2712,6 +3204,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       case "pasteFront": void pastePart("front"); return;
       case "pasteBack": void pastePart("back"); return;
       case "swap": void swapPart(); return;
+      case "rig": rig?.onStart(); return;
+      case "moveUp": {
+        const p = pickedPart();
+        if (!p || p.fix || p.el.k !== "instance") { say("Pick one part (a symbol) inside a part first."); return; }
+        const name = withoutEnding(poseNames?.part(symbol, p.place, p.el.item) ?? readable(p.el.item));
+        void moveUp([{ symbol, place: p.place, item: p.el.item, name, from: titleOf(symbol) }]);
+        return;
+      }
+      case "putBack": { const p = pickedPart(); if (p?.fix) void putBack([p.fix.id]); return; }
       case "toFront": case "forward": case "backward": case "toBack":
         if (arrangeInKeyframe(action)) return;
         if (needPart("arrange it")) arrangeWith((fla, current) => arrangeSymbolLayers(fla, current, ids, action === "toFront" ? "front" : action === "toBack" ? "back" : action), "It can't go further that way.");
@@ -2737,6 +3238,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       case "back": if (stack.length > 1) setStack((st) => st.slice(0, -1)); else onStepOut?.(); return;
     }
   };
+  /** The picked part, when it is one symbol: for Move up / Put back (lib/native/fixes). */
+  const pickedPart = () => {
+    if (!base || elIndex == null || others.length) return null;
+    const layer = base.layers[layerIndex], el = layer && resolveElements(layer, frame)[elIndex];
+    if (!layer || !el || el.k !== "instance") return null;
+    const fix = layer.moved ? fixesOf(doc).find((f) => f.id === layer.moved) : undefined;
+    return { layer, el, place: placeKey(base.layers, layerIndex, elIndex), fix };
+  };
+  const moveUpFrom = (() => { const p = rig?.onFixes && rig.ending && stack.length > 1 ? pickedPart() : null; return p && !p.fix ? titleOf(symbol) : undefined; })();
+  const putBackInto = (() => { const p = rig?.onFixes ? pickedPart() : null; return p?.fix ? titleOf(p.fix.symbol) : undefined; })();
   const partActionRef = useRef(partAction);
   partActionRef.current = partAction;
   // In place, Esc steps out one level at a time (as a double-click on empty stage, and as the older pose view did): out of the part
@@ -2752,18 +3263,101 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   }, [partMenu]);
 
   // Messages from outside (older edits converted…) go to the scene's notice once.
+  // Pictures dropped from the computer: stored first, then added to the timelines as they are by then (they may have changed meanwhile).
+  const dropNow = useRef<{ symbol: string; add: typeof addLayersWith } | null>(null);
+  useEffect(() => { dropNow.current = { symbol, add: addLayersWith }; });
+  useEffect(() => () => { dropNow.current = null; }, []);
+  /** A new layer for each picture, its middle where it was let go, as big as it would be on the scene's canvas. One undo step. */
+  const dropPictures = async (dropped: File[], clientX: number, clientY: number) => {
+    const spot = levelPoint(clientX, clientY), right = levelPoint(clientX + 1, clientY), down = levelPoint(clientX, clientY + 1);
+    if (!spot || !right || !down) return;
+    const perPixel = Math.sqrt(Math.abs((right[0] - spot[0]) * (down[1] - spot[1]) - (right[1] - spot[1]) * (down[0] - spot[0])));
+    const area = shownAreaRef.current(), into = symbol, step = DROP_STEP * (pictureSize?.(1, 1) ?? 1);
+    const files = acceptPictures ? await acceptPictures(dropped) : dropped.filter((file) => file.type.startsWith("image/"));
+    const items: { el: FlaElement; name: string }[] = [], failed: string[] = [];
+    for (const original of files) {
+      try {
+        const { file, density } = await pixelPicture(original);
+        const name = original.name.replace(/\.[a-z0-9]+$/i, "") || "Picture";
+        const added = await addPicture({ doc, renderer }, { ...(uploadPicture ? { url: await uploadPicture(file) } : { bytes: new Uint8Array(await file.arrayBuffer()) }), name });
+        const w = added.width / density, h = added.height / density, size = pictureSize?.(w, h);
+        const k = (size ? size * perPixel : Math.min(1, (area.w * 0.4) / w, (area.h * 0.4) / h)) / density;
+        // Each next one a little further down and to the right.
+        const x = spot[0] + (right[0] - spot[0] + down[0] - spot[0]) * step * items.length, y = spot[1] + (right[1] - spot[1] + down[1] - spot[1]) * step * items.length;
+        items.push({ el: { k: "bitmap", item: added.item, m: [k, 0, 0, k, x - (added.width * k) / 2, y - (added.height * k) / 2] }, name });
+      } catch (error) { failed.push(`“${original.name}” could not be added${error instanceof Error && error.message ? `: ${error.message}` : ""}`); }
+    }
+    if (failed.length) say(failed.length === 1 ? failed[0] : `${failed.length} pictures could not be added`);
+    if (!items.length) return;
+    if (dropNow.current?.symbol !== into) { onNotice?.("You left that part of the pose before the picture was ready — drop it again."); return; }
+    dropNow.current.add(items);
+    onPointTool?.(false); // the Selection tool
+  };
   const toldOutside = useRef("");
   useEffect(() => { if (embedded && outsideNote && toldOutside.current !== outsideNote) { toldOutside.current = outsideNote; onNotice?.(outsideNote); } }, [embedded, outsideNote, onNotice]);
+
+  // The stage with the tags of rigging mode.
+  const rigEl = rigging && rig && base && (() => {
+    const v = viewOf(canvasW, canvasH), k = stageCss.w / canvasW;
+    const css = (x: number, y: number) => onCanvas(v, [x, y]).map((n) => n * k) as [number, number];
+    const named = playing ? [] : rigParts;
+    const corners = named.flatMap(({ box }) => [css(box.x0, box.y0), css(box.x1, box.y0), css(box.x0, box.y1), css(box.x1, box.y1)]);
+    const pose = corners.length ? { x0: Math.min(...corners.map((c) => c[0])), x1: Math.max(...corners.map((c) => c[0])) } : { x0: 0, x1: stageCss.w };
+    const tags: RigTag[] = named.map((part) => {
+      const [x, y] = css(part.x, part.y), name = tagName(part);
+      return { key: part.place, name: withEnding(name, rig.ending), base: name, inside: part.inside, x, y,
+        box: [part.box.x0, part.box.y0, part.box.x1, part.box.y1].map(Math.round).join(","), named: Boolean(rig.names[symbol]?.[part.place]), innerNamed: Boolean(part.inner && Object.keys(rig.names[part.inner] || {}).length) };
+    });
+    const asked = rigAsk[0];
+    const lit = (askUnused ? undefined : asked?.place) ?? rigPick ?? rigOver;
+    const litPart = named.find((part) => part.place === lit);
+    return (
+      <RigOverlay width={stageCss.w} height={stageCss.h} pose={pose} tags={tags}
+        title={`${rig.title} (${rigCount} ${rigCount === 1 ? "Symbol" : "Symbols"})${rigMicro ? ` + ${rigMicro} micro ${rigMicro === 1 ? "symbol" : "symbols"}` : ""}`} level={stack.length > 1 ? titleOf(symbol) : undefined}
+        selected={rigPick} onSelect={setRigPick} onHover={setRigOver}
+        asking={asked && !askUnused && !moveAsk ? { key: asked.place, name: asked.name, question: asked.question, onAnswer: answerRig } : null}
+        unused={askUnused ? { count: rigUnused.length, pose: libraryTitle, onAnswer: answerUnused } : null}
+        removed={!askUnused && rigHidden ? { count: rigHidden, onPutBack: putBackUnused } : null}
+        onRename={(place, name) => rigName(symbol, place, name)}
+        onOpen={(place) => { const part = rigParts.find((item) => item.place === place); if (part) rigOpen(part); }}
+        onAuto={autoRig} onAutoName={autoName} onTitle={rig.onTitle} onExit={rig.onExit}
+        autoNamed={rigUndo && !askUnused && !asked ? { named: rigUndo.named, left: rigUndo.left, onUndo: undoAutoName } : null}
+        moveAsk={moveAsk && !askUnused ? { list: moveAsk, busy: moving, onAnswer: (yes) => { const list = moveAsk; if (!yes) { setMoveAsk(null); return; } void moveUp(list).finally(() => setMoveAsk(null)); } } : null}
+        moved={movedNote && !moveAsk ? { text: movedNote.text, onPutBack: () => void putBack(movedNote.ids) } : null}
+        outlineKey={`${litPart?.place || ""}|${frame}|${v.m.map((n) => n.toFixed(2)).join()}|${canvasW}x${canvasH}`}
+        outline={(target) => {
+          if (target.width !== canvasW) target.width = canvasW;
+          if (target.height !== canvasH) target.height = canvasH;
+          const ctx = target.getContext("2d")!;
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalCompositeOperation = "source-over";
+          ctx.clearRect(0, 0, canvasW, canvasH);
+          if (!litPart) return;
+          // The part alone, spread by the line's width, in yellow; then the part itself cut out of it.
+          const alone = new OffscreenCanvas(canvasW, canvasH), g = alone.getContext("2d")! as unknown as CanvasRenderingContext2D;
+          drawPartAlone(g, litPart, v.m);
+          const line = 1.6 * density;
+          for (let i = 0; i < 24; i += 1) ctx.drawImage(alone, Math.cos((i / 12) * Math.PI) * line, Math.sin((i / 12) * Math.PI) * line);
+          ctx.globalCompositeOperation = "source-in";
+          ctx.fillStyle = "#fff200";
+          ctx.fillRect(0, 0, canvasW, canvasH);
+          ctx.globalCompositeOperation = "destination-out";
+          ctx.drawImage(alone, 0, 0);
+          ctx.globalCompositeOperation = "source-over";
+        }} />
+    );
+  })();
 
   if (embedded) {
     // In place: the stage over the scene's canvas area; the scene's own timeline panel in its timeline row.
     return (
       <>
         {createPortal(
-          <div data-testid="native-editor" className="cb-native-inplace-stage" style={{ position: "absolute", inset: 0, background: "transparent", overflow: "hidden" }}
+          <div data-testid="native-editor" className="cb-native-inplace-stage" style={{ position: "absolute", inset: 0, background: rigging ? "rgba(255,255,255,.66)" : "transparent", overflow: "hidden" }}
             // A symbol dragged from the Library (⌘L) onto the pose: a new layer with it, as Animate does.
-            onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-cb-native-symbol")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
-            onDrop={(event) => { const item = event.dataTransfer.getData("application/x-cb-native-symbol"); if (item) { event.preventDefault(); libActionsRef.current.add(item); } }}
+            // Pictures from the computer: a new layer each.
+            onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-cb-native-symbol") || filesOver(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+            onDrop={(event) => { const item = event.dataTransfer.getData("application/x-cb-native-symbol"); if (item) { event.preventDefault(); libActionsRef.current.add(item); return; } if (filesOver(event)) { event.preventDefault(); void dropPictures(Array.from(event.dataTransfer.files), event.clientX, event.clientY); } }}
             // For the headless tests: the last message, the picked part (layer, part, its X / Y) and point editing, which no panel shows here.
             data-note={note || outsideNote || ""} data-point-mode={pointMode ? "on" : "off"}
             // ...and the view: the open level -> canvas pixels, canvas pixels per CSS pixel, and whether it is placed on the scene yet.
@@ -2776,9 +3370,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             })()}
             data-picked={(() => { const el = elIndex != null && shown?.layers[layerIndex] ? resolveElements(shown.layers[layerIndex], frame)[elIndex] : undefined; return el ? JSON.stringify({ layer: layerIndex, el: elIndex, x: Math.round(el.m[4] * 100) / 100, y: Math.round(el.m[5] * 100) / 100, count: selected().length }) : ""; })()}>
             {stageEl}
+            {rigEl}
           </div>, embedded.stage)}
         {panelEl && createPortal(panelEl, embedded.timeline)}
-        {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap onAction={(action) => partActionRef.current(action)} />, document.body)}
+        {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
       </>
     );
   }

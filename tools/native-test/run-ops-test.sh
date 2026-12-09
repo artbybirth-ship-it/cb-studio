@@ -54,3 +54,13 @@ node "$out/expand/expand.test.js"
 
 # the renderer's browser bundle must match the sources
 node "$here/build-native-bundle.js" --check
+
+# Auto rig's names
+(cd "$here/../../frontend" && npx tsc lib/rig.ts --outDir "$out/rig" --module commonjs --target es2020 --skipLibCheck --moduleResolution node --baseUrl . --paths null >/dev/null 2>&1 || true)
+cp "$here/rig.test.js" "$out/rig/"
+node "$out/rig/rig.test.js"
+
+# Auto rig's Move up: a character's fixes (lib/native/fixes)
+(cd "$here/../../frontend" && npx tsc lib/native/fixes.ts lib/native/names.ts --outDir "$out/fixes" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/fixes.test.js" "$out/fixes/"
+node "$out/fixes/fixes.test.js"

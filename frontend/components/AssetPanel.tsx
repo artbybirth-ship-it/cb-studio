@@ -11,7 +11,7 @@ import ImportFlaDialog from "./ImportFlaDialog";
 import { isFlaFile } from "@/lib/fla/importFla";
 
 type Props = {
-  onAddReferenceCharacter: (referenceCharacterId: string, actionId?: string, options?: { x?: number; y?: number }) => void;
+  onAddReferenceCharacter: (referenceCharacterId: string, actionId?: string) => void;
   selectedReferenceCharacterId?: string;
   onAddProp: (name?: string) => void;
   onAddText: () => void;

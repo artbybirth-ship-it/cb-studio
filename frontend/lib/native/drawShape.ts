@@ -133,7 +133,7 @@ export function shapeFromDrawing(object: EditorObject, tolerance = 0.05): ShapeE
     const alpha = shape.opacity ?? 1;
     if (shape.fill && shape.fill !== "none") fills.push({ style: solidOf(shape.fill, alpha), paths: subs.map((sub) => subToCmds(sub, identity, true, tolerance)) });
     if (shape.stroke && shape.stroke !== "none" && (shape.strokeWidth || 0) > 0) {
-      const style: Stroke = { w: shape.strokeWidth || 1, caps: shape.cap === "butt" ? "none" : "round", joints: shape.join === "miter" ? "miter" : "round", miter: shape.join === "miter" ? MITER_LIMIT : 3, scale: "normal", fill: solidOf(shape.stroke, alpha) };
+      const style: Stroke = { w: shape.strokeWidth || 1, caps: shape.cap === "butt" ? "none" : shape.cap || "round", joints: shape.join || "round", miter: shape.join === "miter" ? MITER_LIMIT : 3, scale: "normal", fill: solidOf(shape.stroke, alpha) };
       strokes.push({ style, paths: subs.map((sub) => subToCmds(sub, identity, false, tolerance)) });
     }
   }

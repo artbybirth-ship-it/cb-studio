@@ -6,9 +6,14 @@
  * copied part (the native editor has it).
  */
 export type PartAction = "cut" | "copy" | "paste" | "pasteFront" | "pasteBack" | "toFront" | "forward" | "backward" | "toBack" | "duplicate"
-  | "flipH" | "flipV" | "pivot" | "group" | "ungroup" | "hide" | "lock" | "delete" | "swap" | "back";
+  | "flipH" | "flipV" | "pivot" | "group" | "ungroup" | "hide" | "lock" | "delete" | "swap" | "rig" | "moveUp" | "putBack" | "back";
 
-export default function PartMenu({ x, y, hasPart, canSwap, onAction }: { x: number; y: number; hasPart: boolean; canSwap?: boolean; onAction: (action: PartAction) => void }) {
+export default function PartMenu({ x, y, hasPart, canSwap, canRig, moveUpFrom, putBackInto, onAction }: { x: number; y: number; hasPart: boolean; canSwap?: boolean; canRig?: boolean;
+  /** The part holding the picked part (Move up takes it out, to be a part of its own one level up: Auto rig, saved with the character). */
+  moveUpFrom?: string;
+  /** The part a moved-up part came out of (Put back). */
+  putBackInto?: string;
+  onAction: (action: PartAction) => void; }) {
   const item = (action: PartAction, label: string, keys?: string, title?: string) => (
     <button type="button" role="menuitem" data-action={action} title={title} onClick={() => onAction(action)}>{label}{keys && <kbd>{keys}</kbd>}</button>
   );
@@ -48,6 +53,10 @@ export default function PartMenu({ x, y, hasPart, canSwap, onAction }: { x: numb
         {item("pasteFront", "Paste in Front", "⌘F")}
         {item("pasteBack", "Paste in Back", "⌘B")}
       </>}
+      {(canRig || moveUpFrom || putBackInto) && <span className="cb-frame-menu-sep" aria-hidden="true" />}
+      {canRig && item("rig", "Auto rig", undefined, "Name the parts of this pose")}
+      {moveUpFrom && item("moveUp", `Move up out of ${moveUpFrom}`, undefined, "Takes this part (with everything drawn in it) out of the part holding it, to be a part of its own; the animation stays the same. Saved with the character, for every project")}
+      {putBackInto && item("putBack", `Put back into ${putBackInto}`, undefined, "Puts this moved-up part back inside the part it came out of")}
       {item("back", "Back to Scene", "Esc")}
     </div>
   );

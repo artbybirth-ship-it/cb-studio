@@ -30,6 +30,9 @@ export type InstanceElement = {
   /** A movie clip carried on from the keyframe before (an F6 in the middle of its span): the frame of its own timeline it had reached.
    *  Animate files can hold a firstFrame on movie clips too, which the player ignores, so this is kept apart from `first`. */
   carried?: number;
+  /** Moved up out of this symbol by the character's fix of that id (lib/native/fixes): kept here, so what the player calls the parts
+   *  does not change, but not drawn or picked here (its own layer in the symbol above draws it). */
+  movedUp?: string;
 };
 export type BitmapElement = { k: "bitmap"; item: string; m: Matrix; /** Set on pictures the old editor placed as layers: what its saved values call them. */ name?: string; /** A picture placed as a layer sits centred in a container the old editor's values move: this is the picture's place inside it (m = container · local). */ local?: Matrix };
 /** An Illustrator group inside one keyframe (CB: ⌘G on parts of one layer): a click on one picks them all. Not in Animate files. */
@@ -49,6 +52,8 @@ export type Layer = {
   name: string; type: string; parent: number | null; hidden: boolean; off?: boolean; frames: Keyframe[];
   /** Locked in the editor: its parts cannot be picked or changed on the stage (Animate's padlock). */
   locked?: boolean;
+  /** Made by the character's fix of that id (lib/native/fixes): it draws a part moved up out of the symbol on the layer next to it. */
+  moved?: string;
   /** The layer's colour in Animate (its outline colour), shown on the timeline. */
   color?: string;
   /** The layer's name in the Animate file, kept when it is renamed (the player's instance names are worked out by it); "" for a layer the

@@ -61,7 +61,7 @@ import LibraryPanel, { SymbolPreview, SymbolPropertiesDialog, type LibraryModel,
 import { REFERENCE_CHARACTER_TYPE, isProjectPose, useProjectCharacterPoses, useSceneCharacterLibrary } from "./useSceneCharacterLibrary";
 import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
 import type { ShapeBox, ShapeDrag } from "./PenOverlay";
-import { DEFAULT_ROUNDS, roundOf } from "@/lib/drawStroke";
+import { capOf, joinOf, plainEnds, type StrokeCap, type StrokeJoin } from "@/lib/drawStroke";
 import { applyAppearance, applyColour, colourAppearance, DROPPER_DEFAULTS, normalizeDropperPrefs, readAppearance, readsAppearance, takesAppearance, type Appearance, type DropperPrefs } from "@/lib/eyedropper";
 import PencilStrokePanel, { type DashState } from "./PencilStrokePanel";
 import PencilOptionsDialog from "./PencilOptionsDialog";
@@ -92,6 +92,13 @@ import { keepTextAnchor, textStrokeWidth } from "@/lib/textStyle";
 import { centred, orientPiece, strokeOutline, strokeParts } from "@/lib/expand";
 import { prepareLocalFonts, textOutlines } from "@/lib/textOutline";
 import ExpandDialog, { type ExpandOptions } from "./ExpandDialog";
+import LargePictureDialog from "./LargePictureDialog";
+import DrawnRig, { drawnUnits, type DrawnUnit } from "./DrawnRig";
+import RigCodeDialog from "./RigCodeDialog";
+import { endingOf, withMovedPoses, type CodeChange } from "@/lib/rig";
+import type { PartFix } from "@/lib/native/fixes";
+import type { RigNames } from "@/lib/html5CharacterCatalog";
+import { DROP_STEP, LARGE_PICTURE_BYTES, filesOver, refusedMessage, sortPictures, watchFileDrags } from "@/lib/pictureFiles";
 import { renderStage, setStageRenderer } from "@/lib/stageSnapshot";
 import { DEFAULT_FONT, fontCss, BUILTIN_FAMILIES, ensureFontFace, type FontFaceInfo, type FontFamilyInfo } from "@/lib/fonts";
 import { teamFamilies, uploadSystemFont, type TeamFont } from "@/lib/localFonts";
@@ -514,6 +521,8 @@ const MODAL_DIALOG = '[role="dialog"][aria-modal="true"], .cb-cp-modal';
 /** Space released within this long is a tap (plays); longer is the Hand tool. */
 const SPACE_TAP_MS = 400;
 
+const NO_RIG_NAMES: RigNames = {};
+
 export default function EditorShell({ projectId }: { projectId: string }) {
   const router = useRouter();
   const { project, scene, selectedObjectId, selectedObjectIds, isPlaying, setProject, setScene, selectObject, setSelection, setPlaying, refreshScene } = useEditorStore();
@@ -721,12 +730,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [penPanelPosition] = useState({ left: 205, top: 150 });
   /** The Library panel (⌘L): to the right over the canvas, clear of the drawing tools' panels on the left. */
   const [libraryPosition] = useState(() => ({ left: typeof window === "undefined" ? 760 : Math.max(560, window.innerWidth - 760), top: 150 }));
-  // Pencil Stroke panel: how smooth Pencil lines are (Smooth Level 0–4 = 0–100), the stroke shape with each shape's
-  // Round edge, the arrowheads and the dashes of the next lines, and whether the options are shown.
+  // Pencil Stroke panel: how smooth Pencil lines are (Smooth Level 0–4 = 0–100), the stroke shape, its cap
+  // and corner, the arrowheads and the dashes of the next lines, and whether the options are shown.
   const [pencilSmooth, setPencilSmooth] = useState(50);
   const [drawDash, setDrawDash] = useState<DashState>({ on: false, dash: 0, gap: 0, dash2: 0, gap2: 0 });
   const [drawProfile, setDrawProfile] = useState<StrokeProfile>("uniform");
-  const [profileRounds, setProfileRounds] = useState<Record<StrokeProfile, number>>({ ...DEFAULT_ROUNDS });
+  // Illustrator starts with flat ends and sharp corners (null: the selected older drawing's ends are like no cap).
+  const [drawCap, setDrawCap] = useState<StrokeCap | null>("butt");
+  const [drawCorner, setDrawCorner] = useState<StrokeJoin>("miter");
   const [drawArrows, setDrawArrows] = useState<{ start: ArrowHead; end: ArrowHead }>({ start: "none", end: "none" });
   const [pencilOptions, setPencilOptions] = useState(false);
   // Draw › Stroke (alt+S): the Stroke dialog, open on its own (any tool), and where it sits (below the tool's own panel).
@@ -1591,8 +1602,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       item.strokeGap2 = dash.gap2 || undefined;
     } else { delete item.strokeDash; delete item.strokeGap; delete item.strokeDash2; delete item.strokeGap2; }
   };
-  /** Pencil Stroke panel: weight, stroke shape and its Round edge, arrowheads and dashes set the next lines and every selected drawing, as one undo step. */
-  const applyDrawStroke = (patch: { strokeWidth?: number; dash?: Partial<DashState>; profile?: StrokeProfile; round?: number; arrowStart?: ArrowHead; arrowEnd?: ArrowHead }) => {
+  /** Stroke panel: weight, stroke shape, cap, corner, arrowheads and dashes set the next lines and every selected drawing, as one undo step. */
+  const applyDrawStroke = (patch: { strokeWidth?: number; dash?: Partial<DashState>; profile?: StrokeProfile; cap?: StrokeCap; corner?: StrokeJoin; arrowStart?: ArrowHead; arrowEnd?: ArrowHead }) => {
     if (patch.strokeWidth != null) setDrawStyle((style) => ({ ...style, strokeWidth: patch.strokeWidth as number }));
     let dash: DashState | null = null;
     if (patch.dash) {
@@ -1602,7 +1613,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       setDrawDash(dash);
     }
     if (patch.profile) setDrawProfile(patch.profile);
-    if (patch.profile && patch.round != null) setProfileRounds((rounds) => ({ ...rounds, [patch.profile as StrokeProfile]: patch.round as number }));
+    if (patch.cap) setDrawCap(patch.cap);
+    if (patch.corner) setDrawCorner(patch.corner);
     if (patch.arrowStart || patch.arrowEnd) setDrawArrows((arrows) => ({ start: patch.arrowStart || arrows.start, end: patch.arrowEnd || arrows.end }));
     const ids = drawingIds();
     if (!ids.length) return;
@@ -1612,7 +1624,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (patch.strokeWidth != null) item.strokeWidth = patch.strokeWidth;
         if (dash) writeDash(item, dash);
         // A stroke shape turns a brushed line back into a plain one.
-        if (patch.profile) { item.strokeProfile = patch.profile; item.strokeRound = patch.round ?? profileRounds[patch.profile]; delete item.brushKind; delete item.brushTip; }
+        if (patch.profile) { plainEnds(item); item.strokeProfile = patch.profile; delete item.brushKind; delete item.brushTip; }
+        if ((patch.cap || patch.corner) && !item.brushKind) {
+          plainEnds(item);
+          if (patch.cap) item.strokeCap = patch.cap;
+          if (patch.corner) item.strokeJoin = patch.corner;
+        }
         if (patch.arrowStart) item.arrowStart = patch.arrowStart === "none" ? undefined : patch.arrowStart;
         if (patch.arrowEnd) item.arrowEnd = patch.arrowEnd === "none" ? undefined : patch.arrowEnd;
       }
@@ -1684,6 +1701,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (colourItem?.type !== "drawing") return;
     loadDrawingPanels(colourItem);
   }, [colourItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Its stroke shape, cap and corner also after undo / redo changes them.
+  const selectedStrokeKey = colourItem?.type === "drawing" && !colourItem.brushKind ? `${colourItem.strokeProfile || "uniform"}|${capOf(colourItem)}|${joinOf(colourItem)}` : "";
+  useEffect(() => {
+    if (!selectedStrokeKey || !colourItem) return;
+    setDrawProfile(colourItem.strokeProfile || "uniform");
+    setDrawCap(capOf(colourItem));
+    setDrawCorner(joinOf(colourItem));
+  }, [selectedStrokeKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // A selected Circle-tool oval shows its options in the Circle panel (also after undo / redo changes them).
   const selectedOvalKey = colourItem?.type === "drawing" && colourItem.oval ? `${colourItem.oval.start}|${colourItem.oval.end}|${colourItem.oval.inner}|${colourItem.oval.close}` : "";
   useEffect(() => {
@@ -1812,7 +1837,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setDrawStyle((style) => ({ ...style, fillColor: item.fillColor || null, strokeColor: !item.strokeColor || item.strokeColor === "none" ? null : item.strokeColor, strokeWidth: item.strokeWidth ?? style.strokeWidth }));
     const profile = item.strokeProfile || "uniform";
     setDrawProfile(profile);
-    setProfileRounds((rounds) => ({ ...rounds, [profile]: roundOf(item) }));
+    if (!item.brushKind) { setDrawCap(capOf(item)); setDrawCorner(joinOf(item)); }
     setDrawArrows({ start: item.arrowStart || "none", end: item.arrowEnd || "none" });
     const brushKind = item.brushKind;
     if (brushKind) {
@@ -1830,7 +1855,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   /** A look becomes the Fill / Stroke and stroke settings of the next drawings (click with nothing selected). */
   const loadLookAsDrawStyle = (look: Appearance) => {
     const probe = { id: "", type: "drawing", x: 0, y: 0, strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth,
-      fillColor: drawStyle.fillColor || undefined, strokeProfile: drawProfile === "uniform" ? undefined : drawProfile,
+      fillColor: drawStyle.fillColor || undefined, strokeProfile: drawProfile === "uniform" ? undefined : drawProfile, strokeCap: drawCap || "butt", strokeJoin: drawCorner,
       arrowStart: drawArrows.start === "none" ? undefined : drawArrows.start, arrowEnd: drawArrows.end === "none" ? undefined : drawArrows.end,
       ...(drawDash.on ? { strokeDash: drawDash.dash, strokeGap: drawDash.gap, strokeDash2: drawDash.dash2, strokeGap2: drawDash.gap2 } : {}) } as EditorObject;
     applyAppearance(probe, look, dropperPrefsRef.current.applies);
@@ -2317,6 +2342,28 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 4000);
   }, []);
+  // ---- Picture files from the computer (lib/pictureFiles): dropped, imported, a background, or inside a pose.
+  const [largeAsk, setLargeAsk] = useState<{ files: File[]; answer: (add: boolean) => void } | null>(null);
+  /** The files that may come in, in their order: says which can't (wrong kind, over 200 MB) and asks first about those over 50 MB. */
+  const acceptPictures = useCallback(async (files: Iterable<File>): Promise<File[]> => {
+    const sorted = sortPictures(files);
+    const refused = refusedMessage(sorted);
+    if (refused) showNotice(refused, "error");
+    if (!sorted.large.length) return sorted.pictures;
+    const add = await new Promise<boolean>((resolve) => setLargeAsk({ files: sorted.large, answer: resolve }));
+    setLargeAsk(null);
+    return add ? sorted.pictures : sorted.pictures.filter((file) => !sorted.large.includes(file));
+  }, [showNotice]);
+  /** Stores a picture with the project. A large one says so for as long as it takes. */
+  const storePicture = useCallback(async (file: File) => {
+    if (!project) throw new Error("No project is open");
+    const tell = () => showNotice(`Adding “${file.name}”…`);
+    const telling = file.size > LARGE_PICTURE_BYTES ? window.setInterval(tell, 3500) : 0;
+    if (telling) tell();
+    try { return await api.uploadAsset(project.id, "background", file); }
+    finally { if (telling) { window.clearInterval(telling); setNotice(null); } }
+  }, [project, showNotice]);
+  useEffect(() => watchFileDrags(), []);
   const selectEditorObject = useCallback((id: string | null) => {
     // Another object (or none) leaves the character it was inside.
     if (id !== useEditorStore.getState().selectedObjectId) { setCharacterIsolated(false); setEnteredGroupId(null); }
@@ -3277,7 +3324,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     // Pencil Tool Options › Fill new pencil strokes (Illustrator: off); the Pen always takes the fill colour.
     const fills = activeToolRef.current !== "pencil" || pencilPrefs.fill;
     const object = makeDrawing(anchors, closed, `drawing-${Date.now()}`, "Drawing", { strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: fills ? drawStyle.fillColor || undefined : undefined });
-    object.strokeJoin = "miter"; // Illustrator: Pen and Pencil corners are sharp points
     applyPencilStroke(object);
     return object;
   };
@@ -3335,10 +3381,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     data.objects.push(object);
     drawLayerRef.current = object.id;
   };
-  /** The Pencil Stroke panel's stroke on a new drawing: shape, Round edge, arrowheads and dashes. */
+  /** The Stroke panel's stroke on a new drawing: shape, cap, corner, arrowheads and dashes. */
   const applyPencilStroke = (object: EditorObject) => {
     object.strokeProfile = drawProfile;
-    object.strokeRound = profileRounds[drawProfile];
+    object.strokeCap = drawCap || "butt";
+    object.strokeJoin = drawCorner;
     if (drawArrows.start !== "none") object.arrowStart = drawArrows.start;
     if (drawArrows.end !== "none") object.arrowEnd = drawArrows.end;
     writeDash(object, drawDash);
@@ -3348,7 +3395,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const paths = ovalPaths(box, ovalOptions);
     if (!paths.length) return null;
     const object = recentre({ id: `drawing-${Date.now()}`, type: "drawing", name: "Circle", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths,
-      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined, strokeCap: "round", oval: { ...ovalOptions, box } });
+      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined, oval: { ...ovalOptions, box } });
     applyPencilStroke(object);
     return object;
   };
@@ -3379,7 +3426,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const paths = rectPaths(box, rectOptions);
     if (!paths.length) return null;
     const object = recentre({ id: `drawing-${Date.now()}`, type: "drawing", name: "Rectangle", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths,
-      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined, strokeCap: "round",
+      strokeColor: drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth, fillColor: drawStyle.fillColor || undefined,
       rect: { radii: [...rectOptions.radii] as RectOptions["radii"], locked: rectOptions.locked, box } });
     applyPencilStroke(object);
     return object;
@@ -3409,7 +3456,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const line = kind === "line";
     const object = recentre({ id: `drawing-${Date.now()}`, type: "drawing", name: SHAPE_NAMES[kind], x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, startTime: 0, paths,
       strokeColor: line ? (drawStyle.strokeColor || drawStyle.fillColor || "#000000") : drawStyle.strokeColor || "none", strokeWidth: drawStyle.strokeWidth,
-      fillColor: line ? undefined : drawStyle.fillColor || undefined, strokeCap: "round", ...record });
+      fillColor: line ? undefined : drawStyle.fillColor || undefined, ...record });
     applyPencilStroke(object);
     return object;
   };
@@ -3700,10 +3747,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         for (const pose of poses.poses) uses.set(pose.id, pose.objectIds.length);
         return uses;
       },
-      preview: (id) => {
-        if (isProjectPose(id)) return poses.preview(id);
+      player: poses.player,
+      preview: (id, size = 33) => {
+        if (isProjectPose(id)) return poses.preview(id, size);
         const def = data.library?.symbols.find((item) => item.id === id);
-        return def?.children.length ? <SymbolPreview children={def.children} size={33} /> : null;
+        return def?.children.length ? <SymbolPreview children={def.children} size={size} /> : null;
       },
       dragType: "application/x-cb-symbol",
       dragTypeOf: (id) => (isProjectPose(id) ? REFERENCE_CHARACTER_TYPE : "application/x-cb-symbol"),
@@ -3809,14 +3857,32 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     selectObject(object.id);
   };
 
-  const addReferenceBrowserCharacter = useCallback((referenceCharacterIdValue: string, actionId?: string, options?: { x?: number; y?: number }) => {
+  /**
+   * A character just added stands with its artwork in the middle of the canvas, not its box: where the artwork lies is known once it
+   * has loaded. Part of adding it (no undo step of its own); left alone when it was moved, or is gone, by then.
+   */
+  const centreArtwork = useCallback((id: string, centre: { x: number; y: number }, scale: number) => {
+    const until = Date.now() + 30000;
+    const look = () => {
+      const object = draftRef.current?.objects.find((item) => item.id === id);
+      if (Date.now() > until || (object && (object.x !== centre.x || object.y !== centre.y || object.scale !== scale || object.rotation || object.keyframes?.length))) return;
+      const off = object && stageViewRef.current?.artworkOffset?.(id);
+      if (!off) { window.setTimeout(look, 60); return; }
+      setDraft((current) => (current ? { ...current, objects: current.objects.map((item) => (item.id === id ? { ...item, x: centre.x - off.x * scale, y: centre.y - off.y * scale } : item)) } : current));
+      setDirty(true);
+    };
+    window.setTimeout(look, 60);
+  }, []);
+  /** A character from the library, clicked or dragged onto the canvas: in the middle of the canvas either way. */
+  const addReferenceBrowserCharacter = useCallback((referenceCharacterIdValue: string, actionId?: string) => {
     if (!project) return;
     const libraryCharacter = findCharacter(referenceCharacterIdValue);
     if (!libraryCharacter) return;
     const action = libraryCharacter.actions.find((item) => item.id === actionId) || libraryCharacter.actions[0];
     if (!action) return;
-    const x = options?.x ?? project.width / 2;
-    const y = options?.y ?? project.height / 2;
+    const x = project.width / 2;
+    const y = project.height / 2;
+    const scale = 0.34;
     setReferenceCharacterId(libraryCharacter.id);
     const object: EditorObject = {
       id: `html5-${libraryCharacter.id}-${action.id}-${Date.now()}`,
@@ -3825,7 +3891,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       characterId: `html5:${libraryCharacter.id}`,
       x,
       y,
-      scale: 0.34,
+      scale,
       rotation: 0,
       opacity: 1,
       assetKind: "animate-createjs",
@@ -3855,7 +3921,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     selectObject(object.id);
     setActiveCharacterPart(null);
     setPartReplacementBrowserOpen(false);
-  }, [findCharacter, mutate, project, selectObject]);
+    centreArtwork(object.id, { x, y }, scale);
+  }, [centreArtwork, findCharacter, mutate, project, selectObject]);
 
   const setReferenceActionOnSelected = useCallback((actionId: string) => {
     const action = characterLibraryActions.find((item) => item.id === actionId);
@@ -4958,6 +5025,117 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setSymbolView((state) => (!state || state.levels.length <= 1 ? null : { ...state, playing: false, hidden: new Set(), levels: state.levels.slice(0, -1) }));
   }, []);
   useEscClose(Boolean(symbolView), stepOutOfSymbol);
+  // ---- Auto rig (right-click on a pose): its character's name code (RigCodeDialog), then rigging mode over the open pose (RigOverlay).
+  /** The character whose name code is asked for, and the one in rigging mode (object ids). */
+  const [rigCodeFor, setRigCodeFor] = useState<string | null>(null);
+  const [rigOn, setRigOn] = useState<string | null>(null);
+  /** Names given here (and symbols taken out of the Library) not yet back from the library, by pose (action id). */
+  const [rigTyped, setRigTyped] = useState<Record<string, { rigNames?: RigNames; rigRemoved?: string[] }>>({});
+  const rigActionOf = (objectId: string) => {
+    const object = draft?.objects.find((item) => item.id === objectId);
+    return object?.type === "character" ? characterLibraryActions.find((item) => item.assetUrl === object.assetUrl) || null : null;
+  };
+  const rigCharacterOf = (objectId: string) => { const action = rigActionOf(objectId); return action ? characterLibraryCharacters.find((item) => item.actions.includes(action)) || null : null; };
+  const openRig = (objectId: string) => {
+    setRigOn(objectId);
+    if (symbolView?.objectId !== objectId) void enterSymbol(objectId);
+  };
+  const startRig = (objectId: string) => {
+    const character = rigCharacterOf(objectId), action = rigActionOf(objectId);
+    if (!character || !action?.flaTimeline) { showNotice("Auto rig needs the character's Animate file (.fla) in the library."); return; }
+    if (character.origin !== "custom" || !character.libraryPackageId) { showNotice("Auto rig works on My characters: this one belongs to the shared library."); return; }
+    setPlaying(false);
+    if (character.rig?.code) openRig(objectId); else setRigCodeFor(objectId);
+  };
+  // Opened after the name code was set: once the scene has the pose's new address.
+  const [rigWaiting, setRigWaiting] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rigWaiting || !rigCharacterOf(rigWaiting)?.rig?.code) return;
+    const id = rigWaiting;
+    setRigWaiting(null);
+    openRig(id);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveRigCode = async (objectId: string, change: CodeChange): Promise<string | null> => {
+    const character = rigCharacterOf(objectId);
+    if (!character?.libraryPackageId) return "This character is no longer in the library.";
+    try {
+      // The scene as it is now goes to the server first: its links are renamed there.
+      await flushAutosave();
+      if (dirtyRef.current) return "The scene could not be saved first. Please try again.";
+      await api.setCharacterCode(character.libraryPackageId, change);
+    } catch (cause) { return cause instanceof Error ? cause.message : "The character could not be renamed."; }
+    await refreshCharacterLibrary();
+    setRigCodeFor(null);
+    setRigWaiting(objectId);
+    return null;
+  };
+  // Characters whose folders were renamed (here, in another window, or since this scene was saved): the scene takes their new addresses.
+  // No undo step of its own; the steps before it are brought along by the same rule when they come back.
+  useEffect(() => {
+    if (!draft) return;
+    const next = withMovedPoses(draft, characterLibraryCharacters);
+    if (next === draft) return;
+    setDraft(next);
+    setDirty(true);
+  }, [draft, characterLibraryCharacters]);
+  useEffect(() => { if (rigOn && !symbolView && !rigWaiting) { const timer = window.setTimeout(() => setRigOn(null), 1500); return () => window.clearTimeout(timer); } }, [rigOn, symbolView, rigWaiting]);
+  const rigSaves = useRef<Promise<void>>(Promise.resolve());
+  const rigSaveCount = useRef(0);
+  const saveRigNames = (packageId: string, characterId: string, actionId: string, change: { rigNames?: RigNames; rigRemoved?: string[] }) => {
+    setRigTyped((all) => ({ ...all, [actionId]: { ...all[actionId], ...change } }));
+    const mine = (rigSaveCount.current += 1);
+    rigSaves.current = rigSaves.current.then(async () => {
+      try { await api.setPartNames(packageId, characterId, actionId, change); }
+      catch (cause) { showNotice(`${change.rigNames ? "The names" : "The Library"} could not be saved: ${cause instanceof Error ? cause.message : "no connection"}`, "error"); return; }
+      if (mine !== rigSaveCount.current) return;
+      await refreshCharacterLibrary();
+      if (mine === rigSaveCount.current) setRigTyped({});
+    });
+  };
+  // ---- Auto rig for a character drawn in CB Studio (DrawnRig): its drawings, each part on a layer of its own, named.
+  const [drawnRig, setDrawnRig] = useState<string[] | null>(null);
+  const startDrawnRig = () => {
+    const objects = draftRef.current?.objects || [];
+    const picked = objects.filter((item) => selectedIdsRef.current.includes(item.id) && item.type === "drawing");
+    // With the rest of their groups and merged layers.
+    const groups = new Set(picked.map((item) => item.group).filter(Boolean)), layers = new Set(picked.map((item) => item.layer).filter(Boolean));
+    const ids = objects.filter((item) => item.type === "drawing" && (picked.includes(item) || (item.group && groups.has(item.group)) || (item.layer && layers.has(item.layer)))).map((item) => item.id);
+    if (drawnUnits(objects, ids).length < 2) { showNotice("Select all the drawings of the character first (drag a box round it), then right-click › Auto rig."); return; }
+    // Distribute to layers: drawings merged in one layer get a layer each (a ⌘G group stays one part); the stacking does not change.
+    const merged = objects.filter((item) => ids.includes(item.id) && item.layer);
+    if (merged.length) {
+      mutate((data) => { for (const item of data.objects) if (ids.includes(item.id) && item.layer) { delete item.layer; delete item.layerName; } });
+      showNotice(`Each part is on its own layer now (${merged.length} ${merged.length === 1 ? "drawing" : "drawings"} taken out of merged layers).`);
+    }
+    setDrawnRig(ids);
+  };
+  const startDrawnRigRef = useRef(startDrawnRig);
+  startDrawnRigRef.current = startDrawnRig;
+  const renameDrawn = (list: Array<{ unit: DrawnUnit; name: string }>) => {
+    mutate((data) => {
+      for (const { unit, name } of list) for (const item of data.objects) {
+        if (unit.group ? item.group === unit.group : item.id === unit.ids[0]) { if (unit.group) item.groupName = name; else item.name = name; }
+      }
+    });
+  };
+  const nativeRigOf = (objectId: string) => {
+    const character = rigCharacterOf(objectId), action = rigActionOf(objectId);
+    if (!character || !action || character.origin !== "custom" || !character.libraryPackageId) return null;
+    const packageId = character.libraryPackageId;
+    return {
+      on: rigOn === objectId, ending: endingOf(character.rig, action.id), title: character.name,
+      names: rigTyped[action.id]?.rigNames || character.rig?.poses?.[action.id]?.names || NO_RIG_NAMES,
+      removed: rigTyped[action.id]?.rigRemoved || character.rig?.poses?.[action.id]?.removed,
+      learned: Object.entries(character.rig?.poses || {}).filter(([id]) => id !== action.id).map(([id, pose]) => rigTyped[id]?.rigNames || pose.names || NO_RIG_NAMES),
+      onNames: (names: RigNames) => saveRigNames(packageId, character.id, action.id, { rigNames: names }),
+      onRemoved: (removed: string[]) => saveRigNames(packageId, character.id, action.id, { rigRemoved: removed }),
+      onFixes: async (flaUrl: string, fixes: PartFix[]) => {
+        try { await api.setCharacterFixes(packageId, flaUrl, fixes); return null; }
+        catch (cause) { return cause instanceof Error ? cause.message : "no connection"; }
+      },
+      onStart: () => startRig(objectId), onTitle: () => setRigCodeFor(objectId), onExit: () => setRigOn(null),
+    };
+  };
   // Inside a pose, Esc first puts a tool with its own panel (Light/Dark, the dropper, Scale, …) back to Select; the next Esc steps
   // out. Registered after the pose, so it closes first.
   const panelTool = activeTool === "scale" || activeTool === "rotate" || activeTool === "tone" || activeTool === "eyedropper" || activeTool === "reflect" || activeTool === "zoom" || activeTool === "text";
@@ -5634,14 +5812,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const uploadPosePicture = useCallback(async (file: File, above: number | null) => {
     const level = symbolLevelNow;
     if (!level || !project) return;
-    if (!file.type.startsWith("image/")) { showNotice("Pick a picture file.", "error"); return; }
+    const [picture] = await acceptPictures([file]);
+    if (!picture) return;
     try {
-      const size = await readImageDimensions(file);
-      const asset = await api.uploadAsset(project.id, "background", file);
+      const size = await readImageDimensions(picture);
+      const asset = await storePicture(picture);
       const image = { url: asset.url, w: size.width || 300, h: size.height || 300, name: file.name };
       setLayerEdit((current) => addSymbolLayer(level.data.layers, current, image, above));
     } catch (error) { showNotice(error instanceof Error ? error.message : "Upload failed", "error"); }
-  }, [project, setLayerEdit, showNotice, symbolLevelNow]);
+  }, [acceptPictures, project, setLayerEdit, showNotice, storePicture, symbolLevelNow]);
   /** The layers of the picked part(s), as indexes. */
   const pickedLayerIds = () => {
     const level = symbolLevelNow;
@@ -7093,11 +7272,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (compiled.skippedActions.length) showNotice(`AI animation applied: ${compiled.appliedActions} action${compiled.appliedActions === 1 ? "" : "s"} · ${compiled.skippedActions.length} skipped.`);
   }, [draft, project, setPlaying]);
 
-  const uploadBackground = async (file: File) => {
+  const uploadBackground = async (chosen: File) => {
     if (!project) return;
+    const [file] = await acceptPictures([chosen]);
+    if (!file) return;
     try {
       const dimensions = await readImageDimensions(file);
-      const asset = await api.uploadAsset(project.id, "background", file);
+      const asset = await storePicture(file);
       const layer: EditorObject = {
         id: `background-${Date.now()}`, type: "background", name: file.name,
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl: asset.url,
@@ -7501,24 +7682,56 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // File › Import › Import to Stage (Animate): a picture becomes a picture layer you can select,
   // move and transform (like FX), at its own size and shrunk to fit the stage; a sound becomes a
   // voice / sound layer. Pictures are stored with the project's backgrounds (the upload kinds).
-  const importToStage = async (file: File) => {
+  /** A picture's size on the canvas: its real size, shrunk to fit when it is bigger than the canvas. */
+  const pictureFit = (width: number, height: number) => (project ? Math.min(1, project.width / width, project.height / height) : 1);
+  const pictureObject = async (file: File, at: { x: number; y: number }): Promise<EditorObject> => {
+    const dimensions = await readImageDimensions(file);
+    const asset = await storePicture(file);
+    const width = dimensions.width || 300;
+    const height = dimensions.height || 300;
+    return {
+      id: `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, type: "prop", name: file.name,
+      x: at.x, y: at.y, scale: pictureFit(width, height), rotation: 0, opacity: 1,
+      assetKind: "image", assetUrl: asset.url, sourceWidth: width, sourceHeight: height,
+      startTime: Math.max(0, playhead), mimeType: String(asset.metadata?.mimeType || file.type),
+    };
+  };
+  const importToStage = async (chosen: File) => {
     if (!project) return;
-    if (file.type.startsWith("audio/")) { void uploadVoice(file); return; }
-    if (!file.type.startsWith("image/")) { showNotice("Import to Stage takes a picture or a sound file", "error"); return; }
+    if (chosen.type.startsWith("audio/")) { void uploadVoice(chosen); return; }
+    const [file] = await acceptPictures([chosen]);
+    if (!file) return;
     try {
-      const dimensions = await readImageDimensions(file);
-      const asset = await api.uploadAsset(project.id, "background", file);
-      const width = dimensions.width || 300;
-      const height = dimensions.height || 300;
-      const layer: EditorObject = {
-        id: `image-${Date.now()}`, type: "prop", name: file.name,
-        x: project.width / 2, y: project.height / 2, scale: Math.min(1, project.width / width, project.height / height), rotation: 0, opacity: 1,
-        assetKind: "image", assetUrl: asset.url, sourceWidth: width, sourceHeight: height,
-        startTime: Math.max(0, playhead), mimeType: String(asset.metadata?.mimeType || file.type),
-      };
+      const layer = await pictureObject(file, { x: project.width / 2, y: project.height / 2 });
       mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0]));
       selectObject(layer.id);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Import failed", "error"); }
+  };
+  /**
+   * Pictures dropped on the canvas from the computer (Illustrator): each one's middle where it was let go, on the selected layer
+   * (a new one when that can't hold pictures), all selected with the Selection tool; one undo step.
+   */
+  const dropPictures = async (dropped: File[], at: { x: number; y: number }) => {
+    if (!project) return;
+    const sceneId = sceneRef.current?.id;
+    const files = await acceptPictures(dropped);
+    const added: EditorObject[] = [];
+    const failed: string[] = [];
+    for (const file of files) {
+      try { added.push(await pictureObject(file, { x: at.x + added.length * DROP_STEP, y: at.y + added.length * DROP_STEP })); }
+      catch (error) { failed.push(`“${file.name}” could not be added${error instanceof Error && error.message ? `: ${error.message}` : ""}`); }
+    }
+    if (failed.length) showNotice(failed.length === 1 ? failed[0] : `${failed.length} pictures could not be added`, "error");
+    if (!added.length) return;
+    // Another scene was opened while they were stored: that one is not where they were dropped.
+    if (sceneRef.current?.id !== sceneId) { showNotice("The scene was changed before the picture was ready — drop it again.", "error"); return; }
+    // A selected layer that can't hold pictures: a new layer, not the one drawn on last.
+    const data = draftRef.current;
+    const picked = [...selectedIdsRef.current.flatMap((id) => data?.objects.filter((item) => item.id === id).map(layerKeyOf) || []), ...selectionLayerIds(frameSelectionRef.current)];
+    if (data && picked.length && !picked.includes(currentDrawLayer(data) || "")) drawLayerRef.current = null;
+    mutate((next) => { for (const object of added) placeDrawing(next, object); });
+    changeSelection(added.map((object) => object.id));
+    setActiveTool("select");
   };
   const comingSoon = (name: string) => showNotice(`${name} is coming soon`);
 
@@ -7977,9 +8190,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         )}
         {strokeOpen && (
           <PencilStrokePanel left={(strokeSpot || penPanelPosition).left} top={(strokeSpot || penPanelPosition).top} onClose={() => setStrokeOpen(false)}
-            profile={drawProfile} rounds={profileRounds}
-            onProfile={(profile) => applyDrawStroke({ profile })}
-            onRound={(profile, round) => applyDrawStroke({ profile, round })}
+            profile={drawProfile} onProfile={(profile) => applyDrawStroke({ profile })}
+            cap={drawCap} onCap={(cap) => applyDrawStroke({ cap })} corner={drawCorner} onCorner={(corner) => applyDrawStroke({ corner })}
+            brushed={colourItem?.type === "drawing" ? Boolean(colourItem.brushKind) : activeTool === "brush"}
             expanded={pencilOptions} onExpanded={setPencilOptions}
             weight={drawStyle.strokeWidth} onWeight={(value) => applyDrawStroke({ strokeWidth: value })}
             arrows={drawArrows} onArrow={(which, kind) => applyDrawStroke(which === "start" ? { arrowStart: kind } : { arrowEnd: kind })}
@@ -8021,6 +8234,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             options={rectOptions} onChange={applyRect} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
         )}
+        {drawnRig && draft && <DrawnRig objects={draft.objects} ids={drawnRig} onRename={renameDrawn} onExit={() => setDrawnRig(null)} />}
+        {rigCodeFor && rigCharacterOf(rigCodeFor) && <RigCodeDialog key={rigCodeFor} character={rigCharacterOf(rigCodeFor)!} characters={characterLibraryCharacters} onSave={(change) => saveRigCode(rigCodeFor, change)} onCancel={() => setRigCodeFor(null)} />}
+        {largeAsk && <LargePictureDialog files={largeAsk.files} onAnswer={largeAsk.answer} />}
         {expandOpen && (() => {
           const items = expandTargets();
           return <ExpandDialog initial={expandPrefs} has={expandHas(items)} onDone={(options) => void runExpand(options)} onCancel={() => setExpandOpen(false)} />;
@@ -8166,7 +8382,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             <div className="cb-tool-props-bar" aria-label="Tool properties">
               {drawToolActive && <DrawOptionsBar tool={isShapeTool(activeTool) ? "shape" : activeTool}
                 weight={activeTool === "brush" ? brushWeight : drawStyle.strokeWidth} onWeight={(value) => (activeTool === "brush" ? applyBrushWeight(value) : applyDrawStroke({ strokeWidth: value }))}
-                profile={drawProfile} rounds={profileRounds} onProfile={(profile) => applyDrawStroke({ profile })}
+                profile={drawProfile} onProfile={(profile) => applyDrawStroke({ profile })}
                 brushes={brushPrefs.list} brush={brushPrefs.selected} brushTip={brushPrefs.tip} onBrush={(id) => applyBrush({ select: id })} />}
               {!drawToolActive && controlBar && <ControlBar {...controlBar} />}
             </div>
@@ -8206,13 +8422,24 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onPointerEnter={() => { canvasHoverRef.current = true; }}
             onPointerLeave={() => { canvasHoverRef.current = false; }}
             onDragOver={(event) => {
-              if (event.dataTransfer.types.includes("application/x-cb-symbol")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return; }
+              if (event.dataTransfer.types.includes("application/x-cb-symbol") || filesOver(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return; }
               if (event.dataTransfer.types.includes("application/x-cb-reference-character")) {
                 event.preventDefault();
                 event.dataTransfer.dropEffect = "copy";
               }
             }}
             onDrop={(event) => {
+              // Pictures from the computer. (A pose open in its own editor takes them itself.)
+              if (filesOver(event)) {
+                event.preventDefault();
+                const files = Array.from(event.dataTransfer.files);
+                const at = stageViewRef.current?.toWorld?.(event.clientX, event.clientY) || { x: project.width / 2, y: project.height / 2 };
+                if (!files.length) return;
+                if (!symbolView) void dropPictures(files, at);
+                else if (nativeInPlace) showNotice("The pose is still opening — drop the picture again in a moment.");
+                else void (async () => { for (const file of files) await uploadPosePicture(file, null); })();
+                return;
+              }
               // A symbol dragged from the Library: an instance where it was dropped.
               const symbolId = event.dataTransfer.getData("application/x-cb-symbol");
               if (symbolId) { event.preventDefault(); placeSymbol(symbolId, stageViewRef.current?.toWorld?.(event.clientX, event.clientY)); return; }
@@ -8221,11 +8448,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               event.preventDefault();
               try {
                 const data = JSON.parse(payload) as { characterId?: string; actionId?: string };
-                const rect = event.currentTarget.getBoundingClientRect();
-                const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * project.width;
-                const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * project.height;
                 const characterId = data.characterId || characterLibraryCharacters[0]?.id;
-                if (characterId) addReferenceBrowserCharacter(characterId, data.actionId, { x, y });
+                if (characterId) addReferenceBrowserCharacter(characterId, data.actionId);
               } catch {
                 const first = characterLibraryCharacters[0];
                 if (first) addReferenceBrowserCharacter(first.id, first.actions[0]?.id);
@@ -8293,6 +8517,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               editingText={editingText}
               onCreateText={createTextAt}
               onExpand={() => openExpandRef.current()}
+              onDrawnRig={() => startDrawnRigRef.current()}
               penMode={nativePoseOpen ? null : activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : isShapeTool(activeTool) ? activeTool : activeTool === "direct" && !symbolView && !nativePoseOpen ? "direct" : null}
               penStyle={{ strokeColor: drawStyle.strokeColor || "none", strokeWidth: activeTool === "brush" ? brushWeight : drawStyle.strokeWidth, smooth: pencilSmooth, fillColor: drawStyle.fillColor || undefined, brush: activeTool === "brush", pencil: activeTool === "pencil" ? pencilPrefs : undefined }}
               penShape={isShapeTool(activeTool) ? stageShapeOf(activeTool) : undefined}
@@ -8367,6 +8592,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 return Boolean(action?.flaTimeline && action.flaSymbol);
               }}
               onDistributeParts={(mode) => void distributeRef.current(mode)}
+              onAutoRig={startRig}
               colorPickActive={stageColourTool || Boolean(frPicking) || boxPicking}
               colorPickCursor={frPicking || boxPicking ? "pick" : activeTool === "eyedropper" ? dropperCursor : toneDarkNow ? "darken" : "lighten"}
               onColorPick={handleStageColorPress}
@@ -8431,7 +8657,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onDrawn={() => setNativeDrawnKey(`${target.objectId}|${target.js}`)}
                     enginePaint={enginePaintFor(target.objectId)}
                     legacy={object.symbolKeys || object.symbolEases || object.symbolValues || object.symbolLayers ? { keys: object.symbolKeys, eases: object.symbolEases, values: object.symbolValues, layers: object.symbolLayers } : undefined}
-                    uploadPicture={project ? async (file) => (await api.uploadAsset(project.id, "background", file)).url : undefined}
+                    uploadPicture={async (file) => (await storePicture(file)).url} acceptPictures={acceptPictures}
+                    pictureSize={(width, height) => {
+                      const a = stageViewRef.current?.toWorld?.(0, 0), b = stageViewRef.current?.toWorld?.(100, 0);
+                      return a && b && b.x > a.x ? (pictureFit(width, height) * 100) / (b.x - a.x) : null;
+                    }}
                     hosts={{ stage: nativeStageHost, timeline: nativeTimelineHost }}
                     crumbs={[scene.name || "Scene", object.name || "Character"]}
                     onStepOut={() => setSymbolView(null)}
@@ -8455,6 +8685,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onViewPan={(dx, dy) => stageViewRef.current?.panBy(dx, dy)}
                     zoomTool={activeTool === "zoom"}
                     playToggle={nativePlayToggle}
+                    rig={nativeRigOf(target.objectId)}
                   />
                 )}
               </div>

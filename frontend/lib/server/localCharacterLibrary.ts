@@ -1,3 +1,4 @@
+import { withoutCode } from "@/lib/server/characterRig";
 import { createHash, randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
@@ -777,6 +778,7 @@ export async function duplicateLocalCharacterLibrary(packageId: string, name: st
     }
     const oldPrefix = `upload-${source.id.slice(0, 8)}-`, newPrefix = `upload-${newId.slice(0, 8)}-`;
     const characters = JSON.parse(JSON.stringify(source.characters).split(source.id).join(newId).split(oldPrefix).join(newPrefix)) as Html5CharacterLibraryCharacter[];
+    withoutCode(characters);
     const renamedId = characterId ? characterId.split(oldPrefix).join(newPrefix) : "";
     for (const character of characters) {
       if (characters.length > 1 && character.id !== renamedId) continue;

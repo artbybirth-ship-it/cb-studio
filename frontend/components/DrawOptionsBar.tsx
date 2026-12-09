@@ -15,11 +15,11 @@ type Menu = "weight" | "strokes" | "brushes" | null;
  * The options shown at the top while a Draw tool is active ("Pen option header.svg"): Stroke Weight, Strokes, Brushes.
  * Strokes is the Stroke panel's stroke shape. (Smooth was taken out on 6 Dec: Pencil Tool Options' Fidelity covers it.)
  */
-export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile, rounds, onProfile, brushes, brush, brushTip, onBrush }: {
+export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile, onProfile, brushes, brush, brushTip, onBrush }: {
   /** Circle and Rectangle have no Brushes (their shapes are exact, and are not brushed). */
   tool?: "pen" | "pencil" | "brush" | "shape";
   weight: number; onWeight: (value: number) => void;
-  profile: StrokeProfile; rounds: Record<StrokeProfile, number>; onProfile: (profile: StrokeProfile) => void;
+  profile: StrokeProfile; onProfile: (profile: StrokeProfile) => void;
   brushes: BrushDef[]; brush: string; brushTip: BrushTip; onBrush: (id: string) => void;
 }) {
   const currentBrush = brushes.find((item) => item.id === brush) || brushes[0];
@@ -52,7 +52,7 @@ export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile
       </div>
       <div className="cb-dob-group">
         <span>Strokes</span>
-        <div className="cb-dob-preview cb-dob-strokes" title={STROKE_PROFILES.find((item) => item.id === profile)?.label}><ProfilePreview profile={profile} round={rounds[profile]} /></div>
+        <div className="cb-dob-preview cb-dob-strokes" title={STROKE_PROFILES.find((item) => item.id === profile)?.label}><ProfilePreview profile={profile} /></div>
         {chevron("strokes", "Strokes")}
         {menu === "strokes" && (
           // The Strokes card ("stroke update.svg", 1 SVG unit = 1.4646px): a tick by the stroke in use, its tile outlined, the names beside the tiles.
@@ -61,7 +61,7 @@ export default function DrawOptionsBar({ tool = "pen", weight, onWeight, profile
               <li key={item.id} className={item.id === profile ? "active" : ""}>
                 <button type="button" role="menuitemradio" aria-checked={item.id === profile} onClick={() => { onProfile(item.id); setMenu(null); }}>
                   {item.id === profile && <svg className="cb-dob-stroke-tick" viewBox="36.92 63.04 11.65 7.63" aria-hidden="true"><polyline points="48.57 63.04 40.93 70.67 36.92 66.67" fill="none" stroke="#fff" strokeWidth=".8" strokeMiterlimit="10" /></svg>}
-                  <span className="cb-dob-stroke-tile"><ProfilePreview profile={item.id} round={rounds[item.id]} /></span>
+                  <span className="cb-dob-stroke-tile"><ProfilePreview profile={item.id} /></span>
                   <span className="cb-dob-stroke-name">{item.label}</span>
                 </button>
               </li>

@@ -111,6 +111,14 @@ export const api = {
   /** Saves recolour rules on a My characters package (every future use gets them). */
   setCustomCharacterColors: (packageId: string, colorReplacements: ColorReplacement[]) =>
     request<{ packageId: string; colorReplacements: ColorReplacement[] }>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, colorReplacements }) }),
+  /** Auto rig: the character's name code (renames its folders and every link to them), or the names of one pose's parts. */
+  setCharacterCode: (packageId: string, change: import("@/lib/rig").CodeChange) =>
+    request<{ characters: Html5CharacterLibraryCharacter[]; scenesUpdated: number }>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, ...change }) }),
+  /** Auto rig "Move up": the character's fixes, kept next to its .fla (lib/native/fixes). */
+  setCharacterFixes: (packageId: string, flaUrl: string, fixes: import("@/lib/native/fixes").PartFix[]) =>
+    request<unknown>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, rigFixes: { flaUrl, fixes } }) }),
+  setPartNames: (packageId: string, characterId: string, actionId: string, change: { rigNames?: import("@/lib/html5CharacterCatalog").RigNames; rigRemoved?: string[] }) =>
+    request<unknown>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, characterId, actionId, ...change }) }),
   /** Full copy of a My characters package under a new name (the original stays as it is). */
   duplicateCustomCharacter: (packageId: string, name: string, characterId?: string) =>
     request<{ package: { id: string; name: string }; characters: Html5CharacterLibraryCharacter[] }>(`${API}/assets/character-library?scope=custom`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ duplicateOf: packageId, name, characterId }) }),

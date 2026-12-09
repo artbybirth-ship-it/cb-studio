@@ -272,16 +272,17 @@ export type EditorObject = {
   paths?: DrawPath[];
   strokeColor?: string;
   strokeWidth?: number;
+  /** Stroke panel's Cap: how the line (and each dash) ends; unset round. An older drawing's strokeRound goes before it (lib/drawStroke capOf). */
   strokeCap?: "butt" | "round" | "square";
-  /** How the line turns at a corner: "miter" a sharp point (Illustrator's default; Pen and Pencil lines), unset round. */
-  strokeJoin?: "miter" | "round";
+  /** Stroke panel's Corner: "miter" a sharp point, "bevel" cut off, unset round. */
+  strokeJoin?: "miter" | "round" | "bevel";
   /** Dashed stroke (Dashed Line): dash and gap lengths in px, then an optional second dash / gap pair.
    *  Unset strokeDash: solid. A gap of 0 / unset is as long as its dash; dash 0 with a gap draws dots. */
   strokeDash?: number;
   strokeGap?: number;
   strokeDash2?: number;
   strokeGap2?: number;
-  /** Pencil Stroke panel: width shape (unset: uniform), Round edge 0–50 % of the weight (unset: from strokeCap, round = 50) and arrowheads. */
+  /** Pencil Stroke panel: width shape (unset: uniform), the Round edge of drawings from before Cap and Corner (0–50 % of the weight) and arrowheads. */
   strokeProfile?: StrokeProfile;
   strokeRound?: number;
   arrowStart?: ArrowHead;

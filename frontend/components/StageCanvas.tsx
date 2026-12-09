@@ -74,6 +74,8 @@ type Props = {
   editingText?: { id: string; clientX?: number; clientY?: number; nonce: number } | null;
   /** Right-click on a drawing or text: Expand… (Illustrator's Object › Expand) for the selection. */
   onExpand?: () => void;
+  /** Right-click › Auto rig on drawings: a character drawn in CB Studio (DrawnRig). */
+  onDrawnRig?: () => void;
   /** Text tool: a press on the stage (not on a text layer) starts new text there (stage px). */
   onCreateText?: (x: number, y: number) => void;
   /** Text tool press, or a double-click with the selection tools, on a text layer. */
@@ -149,6 +151,8 @@ type Props = {
   canEnterSymbol?: (objectId: string) => boolean;
   /** Right-click › Distribute to Layers (animated part layers) / Distribute as Still (vector pictures). */
   onDistributeParts?: (mode: "animated" | "still") => void;
+  /** Right-click › Auto rig: names the parts of the character's pose. */
+  onAutoRig?: (id: string) => void;
   /** Inside the selected character with no part selected (Illustrator's isolation mode). */
   characterIsolated?: boolean;
   /** Shift+click a part inside a character: add it to the selection or take it out. */
@@ -189,7 +193,7 @@ type Props = {
 };
 
 /** The canvas view, moved from outside (a native pose open in place): zoom by a factor about a screen point; move by screen pixels. */
-export type StageViewApi = { /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
+export type StageViewApi = { /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** How far the middle of a character's artwork at the playhead is from the middle of its box, in the box's own px; null until it has loaded. */ artworkOffset?: (objectId: string) => { x: number; y: number } | null; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
 
 export type TransformPatch = Partial<Pick<EditorObject, "x" | "y" | "scale" | "rotation" | "pivotX" | "pivotY" | "stretchX" | "stretchY" | "skewX" | "skewY" | "flipX">>;
 type Fit = { scale: number; left: number; top: number };
@@ -369,7 +373,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -1844,6 +1848,18 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     },
     panBy: (dx, dy) => { if (!renderMode) setPan((p) => ({ x: p.x + dx * browserZoomFactor, y: p.y + dy * browserZoomFactor })); },
     toWorld: (clientX, clientY) => clientToWorld(clientX, clientY),
+    artworkOffset: (objectId) => {
+      const object = objects.find((item) => item.id === objectId);
+      if (!object) return null;
+      const w = Math.max(1, Number(object.sourceWidth || 1920)), h = Math.max(1, Number(object.sourceHeight || 1920));
+      const engine = engineRef.current, entry = engine?.drawn.has(objectId) ? engine.prepared.characters.get(objectId) : undefined;
+      if (entry) {
+        const ink = entry.handle.extent(resolveSourceSeekMs(object, playheadNowRef.current.seconds), entry.fit, 1);
+        return ink && { x: ((ink.x0 + ink.x1) / 2 - 0.5) * w, y: ((ink.y0 + ink.y1) / 2 - 0.5) * h };
+      }
+      const box = engineOn ? undefined : characterVisualBounds[objectId];
+      return box ? { x: box.x + box.width / 2 - w / 2, y: box.y + box.height / 2 - h / 2 } : null;
+    },
     renderScene: (scale) => {
       const view = engineOn ? engineView() : null;
       if (!view) return undefined;
@@ -2545,6 +2561,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const beginDrag = (event: ReactPointerEvent<HTMLElement>, object: EditorObject, onClickWithoutDrag?: (clientX: number, clientY: number) => void) => {
     if (renderMode || object.type === "background" || object.type === "audio" || object.locked) return;
     if (spacePanning) return;
+    // The right button opens the menu (onContextMenu): it neither drags nor picks (a multi-selection stays, as in Illustrator).
+    if (event.button === 2) { event.stopPropagation(); return; }
     event.preventDefault();
     event.stopPropagation();
     // Animate: Shift+click adds the object (its whole ⌘G group) to the selection, or takes it out; nothing moves.
@@ -4811,12 +4829,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       </div>
       {partMenu && symbolView && (
         <PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart}
-          onAction={(action) => { setPartMenu(null); if (action === "back") onSymbolDoubleClick?.(null); else if (action !== "swap") onSymbolContext?.(action); }} />
+          onAction={(action) => { setPartMenu(null); if (action === "back") onSymbolDoubleClick?.(null); else if (action !== "swap" && action !== "rig" && action !== "moveUp" && action !== "putBack") onSymbolContext?.(action); }} />
       )}
       {shapeMenu && (
         <div className="cb-frame-menu cb-symbol-menu cb-shape-menu" role="menu" style={{ left: shapeMenu.x, top: shapeMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
           <button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onExpand?.(); }}
             title="Expand (Illustrator): lines become filled shapes that look the same, a fill a shape of its own, text the outlines of its letters">Expand…<kbd>⌘E</kbd></button>
+          {onDrawnRig && <><span className="cb-frame-menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" title="A character drawn here: each part on its own layer, and its parts named (select all its drawings first)" onClick={() => { setShapeMenu(null); onDrawnRig(); }}>Auto rig</button></>}
         </div>
       )}
       {symbolMenu && (
@@ -4826,6 +4846,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             const object = objects.find((item) => item.id === symbolMenu.objectId);
             return object ? <button type="button" role="menuitem" onClick={() => { const at = symbolMenu; setSymbolMenu(null); onSelect(object.id); requestCharacterPartAtPoint(object, at.x, at.y, true); }}>Select Parts<kbd>⌥ double-click</kbd></button> : null;
           })()}
+          {onAutoRig && canEnterSymbol?.(symbolMenu.objectId) && <button type="button" role="menuitem" title="Name the parts of this pose" onClick={() => { const id = symbolMenu.objectId; setSymbolMenu(null); onAutoRig(id); }}>Auto rig</button>}
           {onDistributeParts && <>
             <span className="cb-frame-menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" onClick={() => { setSymbolMenu(null); onDistributeParts("animated"); }}
