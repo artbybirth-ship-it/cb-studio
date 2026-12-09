@@ -5,7 +5,13 @@ const http = require("http");
 const fs = require("fs");
 const os = require("os");
 
+const { createUpdater } = require("./updater.cjs");
+
+// Checks (tools/desktop): a separate data folder, so a test copy of the app never touches the user's own projects.
+if (process.env.CB_USER_DATA) app.setPath("userData", process.env.CB_USER_DATA);
+
 let mainWindow = null;
+let updater = null;
 let packagedUiPromise = null;
 let uiServerProcess = null;
 
@@ -166,6 +172,7 @@ function createApplicationMenu() {
       label: app.name,
       submenu: [
         { role: "about" },
+        { label: "Check for Updates…", click: () => updater?.check(true) },
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -248,9 +255,15 @@ else {
     mainWindow.focus();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     createApplicationMenu();
-    return createWindow();
+    await createWindow();
+    // Updates from the CB server (electron/updater.cjs): the packaged app only.
+    if (app.isPackaged) {
+      updater = createUpdater({ log, window: () => mainWindow });
+      log("Updates", { channel: updater.channel, version: app.getVersion() });
+      updater.start();
+    }
   }).catch((error) => {
     log("Application startup failed", error);
     dialog.showErrorBox(

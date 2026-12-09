@@ -1,4 +1,7 @@
+from django.urls import path
 from rest_framework.routers import DefaultRouter
+
+from .desktop_releases import publish as publish_desktop_release
 
 from .views import AssetViewSet, ProjectViewSet, RenderJobViewSet, SceneViewSet
 
@@ -11,4 +14,8 @@ router.register("scenes", SceneViewSet)
 router.register("assets", AssetViewSet)
 router.register("renders", RenderJobViewSet)
 
-urlpatterns = router.urls
+urlpatterns = [
+    # Desktop app releases (projects/desktop_releases.py): the desktop app updates itself from the files published here.
+    path("desktop/publish", publish_desktop_release),
+    *router.urls,
+]
