@@ -53,7 +53,8 @@ console.log(`CharacterBazaar Studio ${version}: ${channels.join(" + ")}${server 
 
 // ---- The app's pages (Next standalone), once for both builds: the desktop app's own API, no Django (build-dmg-universal.sh).
 if (!flag("--skip-next")) {
-  const dist = path.join(front, "dist"), held = fs.mkdtempSync(path.join(os.tmpdir(), "cb-dist-"));
+  // Parked beside the project (the same drive: a folder cannot be renamed onto another drive), outside what Next traces.
+  const dist = path.join(front, "dist"), held = fs.mkdtempSync(path.join(root, ".cb-dist-hold-"));
   if (fs.existsSync(dist)) fs.renameSync(dist, path.join(held, "dist")); // its files would be traced into the app
   try {
     fs.rmSync(path.join(front, ".next/standalone"), { recursive: true, force: true });

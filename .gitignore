@@ -37,3 +37,5 @@ node_modules/
 
 # Desktop release upload token (CB server only; backend/projects/desktop_releases.py)
 backend/desktop-release-token
+# Old builds parked during a desktop release build (tools/desktop/release.cjs)
+.cb-dist-hold-*/
