@@ -58,6 +58,23 @@
             requestAnimationFrame(function(){ requestAnimationFrame(resolve); });
           });
         };
+        // MP4 export (multi-core step 7): the frame at `seconds` drawn and handed over as a JPEG straight from the canvas (base64,
+        // no "data:" prefix): no wait for the screen and no page screenshot. With outWidth × outHeight smaller than the canvas, the
+        // supersampled frame is shrunk to that size first (high-quality smoothing), so less is encoded and sent. Errors are thrown.
+        var shrunk = null;
+        window.__CBS_FRAME_JPEG__ = function(seconds, quality, outWidth, outHeight){
+          window.CBScene.drawScene(ctx, prepared, Math.floor(Math.max(0, Number(seconds) || 0) * doc.fps + 1e-4), {width:width, height:height}, scale);
+          var source = canvas, w = Number(outWidth) || 0, h = Number(outHeight) || 0;
+          if(w > 0 && h > 0 && (w < canvas.width || h < canvas.height)){
+            if(!shrunk){ shrunk = document.createElement('canvas'); }
+            if(shrunk.width !== w || shrunk.height !== h){ shrunk.width = w; shrunk.height = h; }
+            var small = shrunk.getContext('2d');
+            small.imageSmoothingEnabled = true; small.imageSmoothingQuality = 'high';
+            small.clearRect(0, 0, w, h); small.drawImage(canvas, 0, 0, w, h);
+            source = shrunk;
+          }
+          return source.toDataURL('image/jpeg', Number(quality) || 0.95).slice('data:image/jpeg;base64,'.length);
+        };
         await window.__CBS_SET_TIME__(0);
         window.__CBS_RENDER_READY__ = true;
       }catch(error){ fail(error && error.message ? error.message : String(error)); }

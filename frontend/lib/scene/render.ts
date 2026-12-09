@@ -42,6 +42,14 @@ export type PreparedScene = {
 };
 
 const loadImage = (url: string) => new Promise<HTMLImageElement | null>((done) => {
+  // A frame worker (lib/scene/frameWorker.ts) has no <img>: the page hands it the pictures it has (with their natural size).
+  if (typeof Image === "undefined") {
+    const given = (globalThis as unknown as { __CBS_PICTURES__?: Map<string, ImageBitmap> }).__CBS_PICTURES__?.get(url);
+    if (given) { done(given as unknown as HTMLImageElement); return; }
+    fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status))))).then(createImageBitmap)
+      .then((bitmap) => done(Object.assign(bitmap, { naturalWidth: bitmap.width, naturalHeight: bitmap.height }) as unknown as HTMLImageElement), () => done(null));
+    return;
+  }
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => done(img);
@@ -451,30 +459,73 @@ export function paintsWithin(prepared: PreparedScene, stage: { width: number; he
   return false;
 }
 
+// ---- Multi-core step 5: the still bottom of the picture, kept. The stage colour, the backgrounds and every still element above them
+// up to the first that moves (a drawing, text, picture or prop with no motion of its own or of its group; never a character) look the
+// same on every frame: they are drawn once into a copy of the canvas, and each frame starts from that copy. Kept per canvas drawn on,
+// for one view (size, zoom, pan) of the same objects; anything else (an edit, a picture or font arriving, a fade) draws them again.
+// Pixel for pixel the same picture: the copy is the canvas itself, taken right after they were drawn. Off for checks: __CBS_STILL__ = false.
+type StillCache = { key: unknown[]; copy: HTMLCanvasElement | null };
+const stillCaches = new WeakMap<object, StillCache>();
+/** Kept only when drawing the still part takes this long (ms); a light one is drawn every time. */
+const STILL_WORTH_MS = 1;
+let fontsEpoch = 0;
+const fontSet = (globalThis as unknown as { document?: { fonts?: FontFaceSet } }).document?.fonts ?? (globalThis as unknown as { fonts?: FontFaceSet }).fonts;
+fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
+const isStill = (element: SceneElement) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion);
+const sameKey = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions) {
   const { doc } = prepared;
   const { seconds, base, live, faded } = options;
+  const ordered = shownElements(prepared, options).filter((element) => !options.contentOnly || element.source.type !== "background");
+  const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
+  // The still bottom (none under onion skins or for an onion skin's own drawing).
+  let still = 0;
+  if (!options.under && !options.contentOnly && (globalThis as { __CBS_STILL__?: boolean }).__CBS_STILL__ !== false) while (still < ordered.length && isStill(ordered[still]) && !live?.get(ordered[still].id)) still += 1;
+  const stillKey: unknown[] | null = still || legacy ? [
+    ctx.canvas.width, ctx.canvas.height, base.a, base.b, base.c, base.d, base.e, base.f, stage.width, stage.height, options.fillStage !== false,
+    doc.background, legacy, Boolean(faded?.(null)), fontsEpoch,
+    ...ordered.slice(0, still).flatMap((element) => [element.source, element.k === "bitmap" && element.source.assetUrl ? prepared.images.get(element.source.assetUrl) : null, Boolean(faded?.(element))]),
+  ] : null;
+  const kept = stillKey ? stillCaches.get(ctx.canvas) : undefined;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.setTransform(base);
-  if (options.fillStage !== false && !options.contentOnly) {
-    ctx.fillStyle = doc.background || "#ffffff";
-    ctx.fillRect(0, 0, stage.width, stage.height);
+  let from = 0;
+  if (kept?.copy && stillKey && sameKey(kept.key, stillKey)) {
+    ctx.globalCompositeOperation = "copy";
+    ctx.drawImage(kept.copy, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.setTransform(base);
+    from = still;
+  } else {
+    const started = stillKey ? performance.now() : 0;
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.setTransform(base);
+    if (options.fillStage !== false && !options.contentOnly) {
+      ctx.fillStyle = doc.background || "#ffffff";
+      ctx.fillRect(0, 0, stage.width, stage.height);
+    }
+    if (legacy) {
+      ctx.save();
+      if (faded?.(null)) { ctx.globalAlpha *= FADE_ALPHA; ctx.filter = FADE_FILTER; }
+      drawBitmap(ctx, prepared, { id: "", k: "bitmap", name: "", m: [1, 0, 0, 1, 0, 0], pivot: [0.5, 0.5], alpha: 1, keys: [], source: { id: "", type: "background", name: "", x: 0, y: 0, assetUrl: doc.backgroundImage! } }, base, seconds, stage);
+      ctx.restore();
+    }
+    if (stillKey) {
+      for (; from < still; from += 1) drawElement(ctx, prepared, ordered[from], base, seconds, stage, Boolean(faded?.(ordered[from])), undefined);
+      // Kept when it took a while to draw, and not while a font is still loading (its text would be kept in the stand-in font).
+      const worth = performance.now() - started >= STILL_WORTH_MS && fontSet?.status !== "loading";
+      let copy = worth ? (kept?.copy ?? null) : null;
+      if (worth) {
+        copy ??= document.createElement("canvas");
+        if (copy.width !== ctx.canvas.width || copy.height !== ctx.canvas.height) { copy.width = ctx.canvas.width; copy.height = ctx.canvas.height; }
+        const keep = copy.getContext("2d")!;
+        keep.globalCompositeOperation = "copy";
+        keep.drawImage(ctx.canvas, 0, 0);
+      }
+      stillCaches.set(ctx.canvas, { key: stillKey, copy });
+    }
   }
-  const fade = (element: SceneElement | null) => {
-    if (!faded?.(element)) return;
-    ctx.globalAlpha *= FADE_ALPHA;
-    ctx.filter = FADE_FILTER;
-  };
-  const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
-  if (legacy) {
-    ctx.save();
-    fade(null);
-    drawBitmap(ctx, prepared, { id: "", k: "bitmap", name: "", m: [1, 0, 0, 1, 0, 0], pivot: [0.5, 0.5], alpha: 1, keys: [], source: { id: "", type: "background", name: "", x: 0, y: 0, assetUrl: doc.backgroundImage! } }, base, seconds, stage);
-    ctx.restore();
-  }
-  const ordered = shownElements(prepared, options).filter((element) => !options.contentOnly || element.source.type !== "background");
   let underDrawn = !options.under;
   const drawUnder = () => {
     underDrawn = true;
@@ -483,7 +534,7 @@ export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width:
     options.under!(ctx);
     ctx.restore();
   };
-  for (const element of ordered) {
+  for (const element of ordered.slice(from)) {
     if (!underDrawn && element.source.type !== "background") drawUnder();
     const over = element.k === "character" ? options.drawOver?.get(element.id) : undefined;
     if (over) {

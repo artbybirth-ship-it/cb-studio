@@ -125,13 +125,16 @@ export type TimelineHeadState = {
   /** Keyframe skin settings (the dialog sheet): the skins' opacity in %, outline instead of fill, how many keyframes (1, 3 or 5:
    *  the current one and as many before and after), and the colour of each place, Prev 02, Prev 01, Center, next 01, next 02. */
   onionOpacity: number; onionOutline: boolean; onionRange: number; onionColors: string[];
+  /** Edit multiple frames: the frames between the two markers on the ruler (frame numbers from 0), once a marker was dragged; null:
+   *  the whole timeline ("All Frames"). */
+  multiMarks: { from: number; to: number } | null;
 };
 /** The sheet's own swatch colours for Prev 01, Center and next 01; Prev 02 and next 02 (None in the sheet) are their deeper shades. */
 export const ONION_COLORS = ["#007a3d", "#00cb66", "#6060f7", "#adc600", "#6b7a00"];
 export const ONION_RANGES = [1, 3, 5];
 export const DEFAULT_HEAD: TimelineHeadState = {
   loop: false, onion: false, onionFrames: "all", multi: false, multiFrames: "all",
-  onionOpacity: 100, onionOutline: false, onionRange: 3, onionColors: ONION_COLORS,
+  onionOpacity: 100, onionOutline: false, onionRange: 3, onionColors: ONION_COLORS, multiMarks: null,
 };
 const HEAD_KEY = "cb-timeline-head";
 /** The head's switches, kept in the browser between visits. */
@@ -141,6 +144,9 @@ export function readHead(): TimelineHeadState {
     if (!Array.isArray(head.onionColors) || head.onionColors.length !== 5) head.onionColors = ONION_COLORS;
     if (!ONION_RANGES.includes(head.onionRange)) head.onionRange = DEFAULT_HEAD.onionRange;
     head.onionOpacity = Math.max(0, Math.min(100, Number(head.onionOpacity) || 0));
+    const marks = head.multiMarks;
+    head.multiMarks = marks && Number.isFinite(marks.from) && Number.isFinite(marks.to)
+      ? { from: Math.max(0, Math.round(Math.min(marks.from, marks.to))), to: Math.max(0, Math.round(Math.max(marks.from, marks.to))) } : null;
     return head;
   } catch { return DEFAULT_HEAD; }
 }
@@ -232,7 +238,7 @@ export const HeadSwitches = memo(function HeadSwitches({ state, onChange, loopOn
       {!noMulti && <HeadSwitch className="cb-head-multi" on={state.multi} label="Edit multiple frames" title={state.multi ? "Edit multiple frames: on" : "Edit multiple frames: off"}
         onToggle={() => onChange({ multi: !state.multi })} art={<MultiArt />} menuLabel="Edit multiple frames options"
         menu={(close) => <HeadMenu onClose={close} items={[
-          { label: "All Frames", checked: state.multiFrames === "all", onPick: () => onChange({ multiFrames: "all" }) },
+          { label: "All Frames", checked: state.multiFrames === "all", onPick: () => onChange({ multiFrames: "all", multiMarks: null }) },
           { label: "Selected frames", checked: state.multiFrames === "selected", onPick: () => onChange({ multiFrames: "selected" }) },
         ]} />} />}
       {skinOpen && <OnionSkinDialog state={state} onChange={onChange} onClose={() => setSkinOpen(false)} />}

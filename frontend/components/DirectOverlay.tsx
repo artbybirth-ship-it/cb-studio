@@ -46,6 +46,11 @@ type Props = {
   /** Fed from outside (inside a pose): the layer does not catch the pointer; its handlers go here, and its cursor to onCursor. */
   inputRef?: React.MutableRefObject<OverlayInput | null>;
   onCursor?: (cursor: string) => void;
+  /**
+   * Option+drag (Illustrator): these drawings are copied first, the copies left where they were, just below them; the drag then
+   * changes the drawings themselves. Gives back new ids for drawings whose id changed by the copy (inside a pose).
+   */
+  onCopy?: (ids: string[]) => Record<string, string> | void;
 };
 
 type Drag =
@@ -54,7 +59,7 @@ type Drag =
   | { kind: "segment"; id: string; p: number; i: number; t: number; start: Pt; base: Record<string, DrawPath[]>; keys: Set<string>; segs: Set<string>; alone: boolean; moved: boolean }
   | { kind: "marquee"; start: Pt; additive: boolean; box: Box | null }
   | { kind: "corner"; id: string; index: number; start: Pt; startLocal: Pt; startRadius: number; sign: number; single: boolean; limit: number; dx: number; dy: number; radii: Radii; moved: boolean }
-  | { kind: "forwarded"; target: Element; start: Pt; moved: boolean };
+  | { kind: "forwarded"; target: Element; start: Pt; moved: boolean; alt: boolean };
 
 type Hit =
   | { kind: "corner"; id: string; index: number }
@@ -93,7 +98,7 @@ const splitWhole = (keys: Set<string>, moved: Record<string, DrawPath[]>, list: 
  * Arrows nudge, Delete removes points with their segments (the path splits) or a segment (the path opens).
  * Characters, pictures and text under the pointer still select and move as before.
  */
-export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, paintedUnder, hitShape, covered, inputRef, onCursor }: Props) {
+export default function DirectOverlay({ width, height, zoom, clientToWorld, drawings, selectedIds, onSelectIds, onEdit, onLive, onRectCorners, onMoveMany, forwardClicks = true, paintedUnder, hitShape, covered, inputRef, onCursor, onCopy }: Props) {
   const pxOf = (px: number) => px / Math.max(0.02, zoom);
   const grip = pxOf(2.5), dot = pxOf(2.6), line = pxOf(1), hitRadius = pxOf(7);
   const [points, setPoints] = useState<Set<string>>(new Set());
@@ -103,6 +108,19 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   const [hover, setHover] = useState<{ cursor: CursorKind; id: string | null }>({ cursor: "direct", id: null });
   const [picked, setPicked] = useState<{ id: string; index: number } | null>(null);
   const drag = useRef<Drag | null>(null);
+  /** Option held during a drag that copies (the double arrow). */
+  const [copying, setCopying] = useState(false);
+  const copies = (d: Drag | null) => Boolean(d && (d.kind === "points" || d.kind === "segment" ? onCopy : d.kind === "forwarded"));
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === "Alt" && copies(drag.current)) setCopying(event.altKey || (drag.current?.kind === "forwarded" && drag.current.alt)); };
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); };
+  });
+  /** Over a fill the cursor shows the black box: worked out once a frame (it asks what is painted there). */
+  const fillCheck = useRef<{ target: Element; x: number; y: number; world: Pt } | null>(null);
+  const fillFrame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(fillFrame.current), []);
   /** The drag as it now is, for the release: a quick one ends before its last move has been drawn. */
   const liveNow = useRef<Record<string, DrawPath[]> | null>(null);
 
@@ -313,6 +331,15 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
   const select = (ids: string[]) => { if (ids.join("|") !== selectedIds.join("|")) onSelectIds(ids); };
 
+  /** Whether a fill of a drawing is painted here (not its line). */
+  const fillAt = (at: { target: Element; x: number; y: number; world: Pt }) => {
+    if (hitShape) { const shape = hitShape(at.world); return Boolean(shape && "inside" in shape && shape.inside.length); }
+    const found = elementUnder(at.target as HTMLElement | SVGElement, at.x, at.y);
+    const under = paintedUnder ? paintedUnder(at.x, at.y, found) : found;
+    const drawingEl = under?.closest<HTMLElement>(".cb-stage-drawing");
+    const item = drawingEl ? drawingsRef.current.find((entry) => entry.id === drawingEl.dataset.editorObjectId && !entry.locked) : undefined;
+    return Boolean(item && !lineAt(item, at.world));
+  };
   const press = (event: React.PointerEvent<Element>) => {
     if (event.button !== 0) return;
     const svg = event.currentTarget;
@@ -367,7 +394,8 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
         // A character, picture or text: it selects and moves as with the Selection tools.
         setPoints(new Set());
         setSegments(new Set());
-        drag.current = { kind: "forwarded", target: under, start: world, moved: false };
+        drag.current = { kind: "forwarded", target: under, start: world, moved: false, alt: event.altKey };
+        if (event.altKey) setCopying(true);
         lastForward.current = under;
         under.dispatchEvent(new PointerEvent("pointerdown", { ...eventInit(event), pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: true }));
         under.dispatchEvent(new MouseEvent("mousedown", eventInit(event)));
@@ -434,11 +462,27 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
     const current = drag.current;
     if (!current) {
       const hit = hitAt(world);
-      const cursor: CursorKind = !hit ? "direct" : hit.kind === "point" ? "direct-point" : hit.kind === "segment" ? "direct-path" : "direct";
-      const id = hit && !selectedIds.includes(hit.id) ? hit.id : null;
+      if (!hit) {
+        // Nothing to pick by a point or a line: the black box when over a fill (looked at once a frame).
+        fillCheck.current = { target: event.currentTarget, x: event.clientX, y: event.clientY, world };
+        if (!fillFrame.current) fillFrame.current = requestAnimationFrame(() => {
+          fillFrame.current = 0;
+          const at = fillCheck.current;
+          fillCheck.current = null;
+          if (!at || drag.current) return;
+          const cursor: CursorKind = fillAt(at) ? "direct-fill" : "direct";
+          setHover((was) => (was.cursor === cursor && was.id === null ? was : { cursor, id: null }));
+        });
+        return;
+      }
+      fillCheck.current = null;
+      const cursor: CursorKind = hit.kind === "point" ? "direct-point" : hit.kind === "segment" ? "direct-path" : "direct";
+      const id = !selectedIds.includes(hit.id) ? hit.id : null;
       if (cursor !== hover.cursor || id !== hover.id) setHover({ cursor, id });
       return;
     }
+    const copyNow = copies(current) && (event.altKey || (current.kind === "forwarded" && current.alt));
+    if (copyNow !== copying) setCopying(copyNow);
     if (current.kind === "forwarded") return;
     if (current.kind === "marquee") {
       if (!current.box && !far(world, current.start)) return;
@@ -511,6 +555,7 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     const current = drag.current;
     drag.current = null;
+    setCopying(false);
     if (!current) return;
     if (current.kind === "forwarded") {
       const moved = far(clientToWorld(event.clientX, event.clientY), current.start);
@@ -564,6 +609,24 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
       select([parseKey(current.only).id]);
     }
     if (!current.moved || !result) return;
+    if (event.altKey && onCopy) {
+      // Option+drag: the drawings are copied where they were, then the drag changes them (one undo step).
+      window.dispatchEvent(new Event(SCRUB_START));
+      const renames = onCopy(Object.keys(result)) || {};
+      if (current.kind === "points") {
+        const { moves, edits } = splitWhole(current.keys, result, drawings, current.delta.x, current.delta.y);
+        if (moves.length) onMoveMany?.(moves);
+        edits.forEach(([id, paths]) => onEdit(id, paths));
+      } else Object.entries(result).forEach(([id, paths]) => onEdit(id, paths));
+      window.setTimeout(() => window.dispatchEvent(new Event(SCRUB_END)), 60);
+      const renamed = (key: string) => { const { id, p, i } = parseKey(key); return renames[id] ? keyOf(renames[id], p, i) : key; };
+      if (Object.keys(renames).length) {
+        setPoints((was) => new Set([...was].map(renamed)));
+        setSegments((was) => new Set([...was].map(renamed)));
+        if (hitShape) refind.current = Object.fromEntries(Object.entries(result).map(([id, paths]) => [renames[id] ?? id, paths]));
+      } else if (hitShape) refind.current = result;
+      return;
+    }
     if (hitShape) refind.current = result;
     if (current.kind === "points") {
       const { moves, edits } = splitWhole(current.keys, result, drawings, current.delta.x, current.delta.y);
@@ -580,9 +643,11 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   };
   // This layer's own handlers (latest each render); on unmount it lets go only of its own (a tool that replaced it keeps the input).
   const ownInput = useRef<OverlayInput | null>(null);
-  ownInput.current = { press, move, release, doubleClick, leave: () => setHover({ cursor: "direct", id: null }) };
+  const leave = () => { fillCheck.current = null; setHover({ cursor: "direct", id: null }); };
+  ownInput.current = { press, move, release, doubleClick, leave };
   if (inputRef) inputRef.current = ownInput.current;
-  const cursorCss = CURSORS[hover.cursor];
+  const cursorKind: CursorKind = copying ? "direct-copy" : hover.cursor;
+  const cursorCss = CURSORS[cursorKind];
   useEffect(() => { onCursor?.(cursorCss); }, [cursorCss, onCursor]);
   useEffect(() => () => { if (inputRef && inputRef.current === ownInput.current) inputRef.current = null; }, [inputRef]);
 
@@ -592,8 +657,8 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
   const hovered = hover.id ? byId(hover.id) : undefined;
 
   return (
-    <svg className="cb-direct-overlay" data-cursor={hover.cursor} style={{ position: "absolute", left: 0, top: 0, width, height, overflow: "visible", zIndex: 5001, cursor: CURSORS[hover.cursor], touchAction: "none", pointerEvents: inputRef ? "none" : undefined }}
-      {...(inputRef ? {} : { onPointerDown: press, onPointerMove: move, onPointerUp: release, onPointerCancel: release, onDoubleClick: doubleClick, onPointerLeave: () => setHover({ cursor: "direct", id: null }) })}>
+    <svg className="cb-direct-overlay" data-cursor={cursorKind} style={{ position: "absolute", left: 0, top: 0, width, height, overflow: "visible", zIndex: 5001, cursor: cursorCss, touchAction: "none", pointerEvents: inputRef ? "none" : undefined }}
+      {...(inputRef ? {} : { onPointerDown: press, onPointerMove: move, onPointerUp: release, onPointerCancel: release, onDoubleClick: doubleClick, onPointerLeave: leave })}>
       <rect x={-6000} y={-6000} width={width + 12000} height={height + 12000} fill="transparent" />
       {/* A path under the pointer is traced in blue before it is picked (Illustrator). */}
       {hovered && pathsOf(hovered).map((path, p) => <path key={`hv${p}`} d={pathD(worldPath(hovered, path))} fill="none" stroke={AI_BLUE} strokeWidth={line} />)}

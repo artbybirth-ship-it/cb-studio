@@ -124,9 +124,21 @@ function recolourStop(color: string, alpha: number, rules: PreparedRule[], isStr
   return out ? [hexString(out), out.a] : [color, alpha];
 }
 
-/** A fill (or a stroke's fill) through the rules: the same object back when nothing changes. */
+// A fill through the same rules is the same every time it is drawn: kept by rules (the array itself), stroke or fill, then by fill.
+const recoloured = new WeakMap<PreparedRule[], [WeakMap<Fill, Fill>, WeakMap<Fill, Fill>]>();
+
+/** A fill (or a stroke's fill) through the rules: the same object back when nothing changes (and the same new one every time when it does). */
 export function recolourFill(style: Fill, rules: PreparedRule[], isStroke: boolean): Fill {
   if (!rules.length) return style;
+  let kept = recoloured.get(rules);
+  if (!kept) recoloured.set(rules, kept = [new WeakMap(), new WeakMap()]);
+  const byFill = kept[isStroke ? 1 : 0], found = byFill.get(style);
+  if (found) return found;
+  const made = recolourFillNow(style, rules, isStroke);
+  byFill.set(style, made);
+  return made;
+}
+function recolourFillNow(style: Fill, rules: PreparedRule[], isStroke: boolean): Fill {
   if (style.t === "solid") {
     const [color, alpha] = recolourStop(style.color, style.alpha, rules, isStroke);
     return color === style.color && alpha === style.alpha ? style : { ...style, color, alpha };

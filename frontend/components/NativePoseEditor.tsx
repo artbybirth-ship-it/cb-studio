@@ -38,7 +38,7 @@ import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
 import { AI_BLUE } from "../lib/drawCursors";
-import { BOX_BLUE, BOX_CENTRE_DOT, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTATE_CURSOR, hairline, pivotRingStyle, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
+import { BOX_BLUE, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTATE_CURSOR, hairline, pivotRingStyle, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay from "./DirectOverlay";
@@ -92,9 +92,10 @@ const ROW = 24;
 type Working = ReadonlyMap<string, Timeline>;
 type Pose = { item: string; name: string };
 type Sel = { layer: number; el: number };
-type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
+type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer>; copies?: Sel[] } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
   | { kind: "handle"; handle: Handle; frame: Matrix; box: Box; pivot: [number, number]; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> }
-  | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> };
+  | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> }
+  | { kind: "groupPivot"; key: string };
 
 /** Frames copied in the timeline (Copy / Cut Frames): one clip per layer, top first, kept while the editor moves between symbols. */
 let frameClipboard: { clips: Array<{ offset: number; clip: FrameClip }>; from: number; layer: number; symbol: string } | null = null;
@@ -359,6 +360,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [elIndex, setElIndex] = useState<number | null>(null);
   /** Parts selected besides the main one (layerIndex/elIndex): shift-click adds, a drag box adds, they all move together. */
   const [others, setOthers] = useState<Sel[]>([]);
+  /** Several parts selected (Animate): their one transformation point, where it was dragged to (level space), for that selection only. */
+  const [groupPivot, setGroupPivot] = useState<{ key: string; at: [number, number] } | null>(null);
   const [allLayers, setAllLayers] = useState(false);
   /** Point editing (A, Animate's Subselection tool): the selected drawn shape shows its anchor points, which can be dragged. */
   const [pointMode, setPointMode] = useState(false);
@@ -667,13 +670,43 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   /** Several outline edits from one action are one undo step. */
   const pendingEdits = useRef<Record<string, DrawPath[] | null> | null>(null);
+  /** Option+drag (Direct Selection): shapes (`ctx:layer:el`) whose copy stays where it was, just below the dragged one. */
+  const pendingCopies = useRef<string[] | null>(null);
   const flushRef = useRef<() => void>(() => {});
   flushRef.current = () => {
     const changes = pendingEdits.current;
+    const copied = pendingCopies.current;
     pendingEdits.current = null;
+    pendingCopies.current = null;
     if (!changes || !base) return;
     const changed = buildChanged(changes);
     if (!changed.size) return;
+    if (copied?.length) {
+      // Each copied shape as it was goes back in at its place; the dragged one sits just above it.
+      const byLayer = new Map<string, Array<{ el: number; ctx: number }>>();
+      for (const key of copied) {
+        const [ctx, layer, el] = key.split(":").map(Number);
+        const part = ctx >= 0 ? deep.parts[ctx] : null;
+        const name = part ? part.item : symbol;
+        const at = `${name}\u0000${layer}`;
+        byLayer.set(at, [...(byLayer.get(at) || []), { el, ctx }]);
+      }
+      for (const [at, list] of byLayer) {
+        const [name, layerText] = at.split("\u0000"), layer = Number(layerText);
+        const part = list[0].ctx >= 0 ? deep.parts[list[0].ctx] : null;
+        const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline;
+        const now = changed.get(name)?.get(layer), before = timeline?.layers[layer];
+        if (!now || !before) continue;
+        const when = part ? part.frame : frame;
+        const originals = resolveElements(before, when);
+        const order = [...list].sort((a, b) => b.el - a.el);
+        changed.get(name)!.set(layer, setKeyElements(now, when, (els) => {
+          const out = [...els];
+          order.forEach(({ el }) => { if (originals[el]) out.splice(el, 0, originals[el]); });
+          return out;
+        }));
+      }
+    }
     // The open level and every part edited through it: one undo step.
     const map = new Map(working);
     for (const [name, edited] of changed) {
@@ -684,6 +717,29 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     setHist((h) => commit(h, map));
     setDirectLive(null);
+  };
+  /** Option+drag with Direct Selection: the shapes these outlines belong to are copied (in the next flush); their new ids. */
+  const copyShapes = (ids: string[]): Record<string, string> => {
+    const keys = [...new Set(ids.map((id) => { const ref = shapeRefOf(id); return ref ? `${ref.ctx}:${ref.layer}:${ref.el}` : ""; }).filter(Boolean))];
+    if (!keys.length) return {};
+    if (!pendingEdits.current) { pendingEdits.current = {}; queueMicrotask(() => flushRef.current()); }
+    pendingCopies.current = keys;
+    // A copy goes in below each shape, so the shapes (and any later on their layer) move one place up.
+    const above = (ctx: number, layer: number, el: number) => keys.filter((k) => { const [c, l, e] = k.split(":").map(Number); return c === ctx && l === layer && e <= el; }).length;
+    const renameOf = (id: string) => {
+      const ref = shapeRefOf(id);
+      if (!ref) return id;
+      const up = above(ref.ctx, ref.layer, ref.el);
+      if (!up) return id;
+      const bits = id.split(":"), at = bits[0] === "nsub" ? 4 : 2;
+      bits[at] = String(ref.el + up);
+      return bits.join(":");
+    };
+    const renames: Record<string, string> = {};
+    nativeDrawings.forEach((d) => { const next = renameOf(d.id); if (next !== d.id) renames[d.id] = next; });
+    setDirectIds((was) => was.map((id) => renames[id] ?? id));
+    if (elIndex != null) { const up = above(-1, layerIndex, elIndex); if (up) setElIndex(elIndex + up); }
+    return renames;
   };
   const queueEdit = (id: string, paths: DrawPath[] | null) => {
     if (!pendingEdits.current) { pendingEdits.current = {}; queueMicrotask(() => flushRef.current()); }
@@ -1456,8 +1512,39 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   // Onion skin inside the pose (item 27b, Stage C4d-3), as on the scene: the open level's keyframes around the frame, on its unlocked, shown
   // layers ("Selected frames": the selected parts' layers), tinted in the head's colours (or outlined) under the frame. Not while playing.
+  // Edit multiple frames inside the pose (Animate): the frames between the ruler's markers (or the frames selected on the pose's timeline,
+  // "Selected frames"; or all of them). Their keyframes on the unlocked, shown layers are drawn as they are, at full strength, and a part
+  // moved on the stage moves in each of them (spreadMove).
+  const [poseFrameSel, setPoseFrameSel] = useState<{ from: number; to: number } | null>(null);
+  useEffect(() => {
+    const heard = (event: Event) => setPoseFrameSel((event as CustomEvent<{ from: number; to: number } | null>).detail ?? null);
+    window.addEventListener("cb-pose-frames", heard);
+    return () => window.removeEventListener("cb-pose-frames", heard);
+  }, []);
+  const poseMultiRange = timelineHead.multi && !playing
+    ? (timelineHead.multiFrames === "selected" ? poseFrameSel : timelineHead.multiMarks ?? { from: 0, to: Infinity })
+    : null;
+  const poseMultiRangeRef = useRef(poseMultiRange);
+  poseMultiRangeRef.current = poseMultiRange;
+  const multiFrom = poseMultiRange?.from, multiTo = poseMultiRange?.to;
+  const poseMulti = useMemo((): { ghosts: Array<{ frame: number; timeline: Timeline }>; key: string } | null => {
+    if (multiFrom == null || multiTo == null || !shown) return null;
+    const usable = shown.layers.map((layer) => layer.type !== "folder" && layer.type !== "guide" && layer.type !== "mask" && !layer.locked && !layer.off);
+    const nowKey = shown.layers.map((layer) => layerStateAt(layer, frame)?.key.i ?? -1);
+    const starts = [...new Set(shown.layers.flatMap((layer, i) => (usable[i] ? layer.frames.map((key) => key.i) : [])))]
+      .filter((at) => at !== frame && at >= multiFrom && at <= multiTo)
+      .sort((a, b) => Math.abs(a - frame) - Math.abs(b - frame)).slice(0, 24).sort((a, b) => Math.abs(b - frame) - Math.abs(a - frame));
+    const ghosts = starts.flatMap((at) => {
+      // Only what differs from the frame on screen: a layer still holding the same keyframe there is not drawn twice.
+      const own = shown.layers.map((layer, i) => usable[i] && layerStateAt(layer, at) != null && layerStateAt(layer, at)!.key.i !== nowKey[i]);
+      if (!own.some(Boolean)) return [];
+      return [{ frame: at, timeline: { ...shown, layers: shown.layers.map((layer, i) => (own[i] || layer.type === "folder" || layer.type === "mask" ? layer : { ...layer, off: true })) } }];
+    });
+    return ghosts.length ? { ghosts, key: `multi|${frame}|${ghosts.map((g) => g.frame).join(",")}` } : null;
+  }, [multiFrom, multiTo, shown, frame]);
+
   const poseOnion = useMemo((): { ghosts: OnionGhost[]; timeline: Timeline; outline: boolean; key: string } | null => {
-    if (!timelineHead.onion || playing || !shown) return null;
+    if (!timelineHead.onion || playing || !shown || timelineHead.multi) return null;
     const picked = new Set([layerIndex, ...others.map((o) => o.layer)]);
     const skinned = shown.layers.map((layer, i) => layer.type !== "folder" && layer.type !== "guide" && layer.type !== "mask" && !layer.locked && !layer.off
       && (timelineHead.onionFrames !== "selected" || picked.has(i)));
@@ -1509,6 +1596,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         g.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
         renderer.drawSymbol(g, symbol, ghost.frame);
         laySkin(ctx, skin, g, ghost, { outline: poseOnion.outline }, 1.25 * density);
+      }
+      renderer.overrides.set(symbol, shown);
+    }
+    if (poseMulti) {
+      for (const ghost of poseMulti.ghosts) {
+        renderer.overrides.set(symbol, ghost.timeline);
+        const { canvas: skin, ctx: g } = canvasAt(0, cw, ch);
+        g.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
+        renderer.drawSymbol(g, symbol, ghost.frame);
+        laySkin(ctx, skin, g, { frame: ghost.frame, color: "", alpha: 1 }, { outline: false, plain: true }, 1.25 * density);
       }
       renderer.overrides.set(symbol, shown);
     }
@@ -1627,7 +1724,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const x = Math.min(drag.from[0], drag.to[0]), y = Math.min(drag.from[1], drag.to[1]), w = Math.abs(drag.to[0] - drag.from[0]), h = Math.abs(drag.to[1] - drag.from[1]);
       ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
     }
-  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion, drawTool?.mode, deepPreview]);
+  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion, poseMulti, drawTool?.mode, deepPreview]);
   // The selected points belong to one shape at one frame.
   useEffect(() => { setSelPts([]); }, [symbol, frame, layerIndex, elIndex, pointMode]);
   // After Undo / Redo (or any change to the shape), only the selected points the shape still has stay selected.
@@ -1998,8 +2095,56 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (drag.kind !== "part") return;
     const [dx, dy] = levelMove(viewOf(canvas.current.width, canvas.current.height), cx - drag.start[0], cy - drag.start[1]);
     const preview = new Map<number, Layer>();
+    if (e.altKey) {
+      // Option/Alt + drag (Animate, Illustrator): the parts stay where they were and a copy of them is dragged, on top of their layer
+      // (no instance name of its own, a group of its own); the copies are what is selected after.
+      const copies: Sel[] = [], stamp = Date.now().toString(36);
+      const byLayer = new Map<number, Array<Sel & { m: Matrix }>>();
+      for (const h of drag.held) byLayer.set(h.layer, [...(byLayer.get(h.layer) || []), h]);
+      for (const [index, held] of byLayer) {
+        const layer = base!.layers[index];
+        if (!layer || layer.locked) continue;
+        const shownNow = resolveElements(layer, frame);
+        preview.set(index, setKeyElements(layer, frame, (els) => {
+          const added = held.flatMap((h) => {
+            const el = els[h.el] ?? shownNow[h.el];
+            if (!el) return [];
+            const { name: _name, group, ...rest } = el as FlaElement & { name?: string };
+            void _name;
+            return [{ ...rest, ...(group ? { group: `${group}-copy-${stamp}` } : {}), m: [h.m[0], h.m[1], h.m[2], h.m[3], h.m[4] + dx, h.m[5] + dy] } as FlaElement];
+          });
+          added.forEach((_, k) => copies.push({ layer: index, el: els.length + k }));
+          return [...els, ...added];
+        }));
+      }
+      setDrag({ ...drag, preview, copies });
+      return;
+    }
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base!.layers[h.layer], frame, h.el, [h.m[0], h.m[1], h.m[2], h.m[3], h.m[4] + dx, h.m[5] + dy]));
-    setDrag({ ...drag, preview });
+    setDrag({ ...drag, preview, copies: undefined });
+  };
+  /** Edit multiple frames: a part moved at this frame moves by as much in every other keyframe of its layer between the markers (the same
+   *  symbol there, or the drawing at the same place in the keyframe). */
+  const spreadMove = (preview: Map<number, Layer>, held: Array<Sel & { m: Matrix }>, range: { from: number; to: number }) => {
+    const out = new Map(preview);
+    for (const h of held) {
+      const now = out.get(h.layer), before = base?.layers[h.layer];
+      const moved = now && resolveElements(now, frame)[h.el], was = before && resolveElements(before, frame)[h.el];
+      if (!now || !moved || !was) continue;
+      const dx = moved.m[4] - h.m[4], dy = moved.m[5] - h.m[5];
+      if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue;
+      const edited = layerStateAt(now, frame)?.key.i;
+      out.set(h.layer, { ...now, frames: now.frames.map((key) => {
+        if (key.i === edited || key.i < range.from || key.i > range.to) return key;
+        const same = key.elements[h.el];
+        const at = was.k === "instance"
+          ? (same?.k === "instance" && same.item === was.item ? h.el : key.elements.findIndex((el) => el.k === "instance" && el.item === was.item))
+          : (same?.k === was.k ? h.el : -1);
+        if (at < 0) return key;
+        return { ...key, morph: undefined, elements: key.elements.map((el, i) => (i === at ? { ...el, m: [el.m[0], el.m[1], el.m[2], el.m[3], el.m[4] + dx, el.m[5] + dy] } as FlaElement : el)) };
+      }) });
+    }
+    return out;
   };
   const onStageUp = (e?: React.PointerEvent<Element>) => {
     if (panDrag.current) { panDrag.current = null; setPanning(false); return; }
@@ -2038,11 +2183,21 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     // Convert Anchor: a click (no drag) on a curve point makes it a corner; on a corner it changes nothing.
     if (drag?.kind === "pull" && !drag.preview && curvedAt(drag.shape, drag.at)) editShape(drag.layer, drag.el, (shape) => convertAnchor(shape, drag.at));
     if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "pull" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) {
-      const preview = drag.preview;
+      const preview = drag.kind === "part" && !drag.copies?.length && poseMultiRangeRef.current ? spreadMove(drag.preview, drag.held, poseMultiRangeRef.current) : drag.preview;
       const layers = base!.layers.map((l, i) => preview.get(i) ?? l);
       const map = new Map(working);
       map.set(symbol, { ...base!, layers, length: lengthOf(layers) });
       setHist((h) => commit(h, map));
+      // Several parts' own transformation point goes with them (moved, turned or scaled about it).
+      if (groupPivot && (drag.kind === "handle" || drag.kind === "part") && !(drag.kind === "part" && drag.copies?.length)) {
+        const h = drag.held[0], now = preview.get(h.layer), m = now && resolveElements(now, frame)[h.el]?.m;
+        if (m) setGroupPivot({ ...groupPivot, at: applyM(mulM(m, invertM(h.m)), groupPivot.at) });
+      }
+      if (drag.kind === "part" && drag.copies?.length) {
+        const copies = drag.copies;
+        setLayerIndex(copies[0].layer); setElIndex(copies[0].el); setOthers(copies.slice(1));
+        setNote(`${copies.length} ${copies.length === 1 ? "copy" : "copies"} made`);
+      }
     } else if (drag?.kind === "box") {
       const big = Math.abs(drag.to[0] - drag.from[0]) > 3 * ui || Math.abs(drag.to[1] - drag.from[1]) > 3 * ui;
       if (big) {
@@ -2085,10 +2240,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (parts.length === 1) {
       const { part: el, box } = parts[0];
       const pv = el.k === "instance" ? el.pivot : pivotOf(el);
-      return { frame: el.m, box, pivot: applyM(el.m, pv), parts, single: el.k === "instance" ? parts[0] : null };
+      return { frame: el.m, box, pivot: applyM(el.m, pv), parts, single: el.k === "instance" ? parts[0] : null, groupKey: null as string | null };
     }
     const box = boxAround(parts.map((p) => cornersOf(p.part.m, p.box)));
-    return { frame: IDENTITY as Matrix, box, pivot: [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2] as [number, number], parts, single: null };
+    const groupKey = `${symbol}|${parts.map((p) => `${p.layer}:${p.el}`).sort().join(",")}`;
+    const middle: [number, number] = [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+    return { frame: IDENTITY as Matrix, box, pivot: groupPivot?.key === groupKey ? groupPivot.at : middle, parts, single: null, groupKey };
   })();
   // The Scale, Rotate and Reflect dialogs: the change is laid over each picked part about the transformation point, as a handle drag does.
   const transformed = (change: NativeChange): Map<number, Layer> | null => {
@@ -2165,16 +2322,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setDrag({ kind: "handle", handle, frame: handleModel.frame, box: handleModel.box, pivot: handleModel.pivot, start, held: handleModel.parts.map((p) => ({ layer: p.layer, el: p.el, m: [...p.part.m] as Matrix })) });
   };
   const beginPivot = (e: React.PointerEvent<HTMLElement>) => {
-    const one = handleModel?.single;
-    if (e.button !== 0 || !one) return;
+    const one = handleModel?.single, groupKey = handleModel?.groupKey;
+    if (e.button !== 0 || (!one && !groupKey)) return;
     e.preventDefault(); e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDrag({ kind: "pivot", layer: one.layer, el: one.el, m: [...one.part.m] as Matrix });
+    if (one) setDrag({ kind: "pivot", layer: one.layer, el: one.el, m: [...one.part.m] as Matrix });
+    else setDrag({ kind: "groupPivot", key: groupKey! });
   };
   const moveHandle = (e: React.PointerEvent<HTMLElement>) => {
-    if (!base || (drag?.kind !== "handle" && drag?.kind !== "pivot")) return;
+    if (!base || (drag?.kind !== "handle" && drag?.kind !== "pivot" && drag?.kind !== "groupPivot")) return;
     const now = levelPoint(e.clientX, e.clientY);
     if (!now) return;
+    if (drag.kind === "groupPivot") { setGroupPivot({ key: drag.key, at: now }); return; }
     if (drag.kind === "pivot") {
       const local = applyM(invertM(drag.m), now);
       const moved = setElement(base.layers[drag.layer], frame, drag.el, (el) => (el.k === "instance" ? { ...el, pivot: local } : el));
@@ -2188,6 +2347,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   /** Double-click on the transformation point: back to the middle of the part. */
   const resetPivot = () => {
+    if (handleModel?.groupKey) { setGroupPivot(null); return; }
     const one = handleModel?.single;
     if (!one || !base) return;
     const middle: [number, number] = [(one.box.x0 + one.box.x1) / 2, (one.box.y0 + one.box.y1) / 2];
@@ -2372,7 +2532,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
                 {drawTool.mode === "direct"
                   ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
-                      onEdit={queueEdit} onLive={setDirectLive} forwardClicks={false} hitShape={hitShape} covered={covered} inputRef={toolInput} onCursor={setToolCursor}
+                      onEdit={queueEdit} onLive={setDirectLive} onCopy={copyShapes} forwardClicks={false} hitShape={hitShape} covered={covered} inputRef={toolInput} onCursor={setToolCursor}
                       onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
                   : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
                       strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth} pencil={drawTool.penStyle.pencil}
@@ -2424,8 +2584,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                 return <i key={name} data-testid={`handle-${name}`} title="Scale (Shift on a corner: keep the shape; Alt: from the transformation point)" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
                   style={{ ...square, left: snapSquare(x), top: snapSquare(y), pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
               })}
-              {!handleModel.single && <i data-testid="handle-centre" aria-hidden="true" style={{ position: "absolute", left: centre[0], top: centre[1], width: BOX_CENTRE_DOT, height: BOX_CENTRE_DOT, marginLeft: -BOX_CENTRE_DOT / 2, marginTop: -BOX_CENTRE_DOT / 2, borderRadius: "50%", background: BOX_BLUE, pointerEvents: "none" }} />}
-              {handleModel.single && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
+
+              {(handleModel.single || handleModel.groupKey) && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
                 style={{ position: "absolute", left: pivot[0], top: pivot[1], width: PIVOT_GRAB, height: PIVOT_GRAB, marginLeft: -PIVOT_GRAB / 2, marginTop: -PIVOT_GRAB / 2, display: "grid", placeItems: "center", pointerEvents: "auto", touchAction: "none", cursor: "move" }}>
                 {/* Adobe Animate's transformation point: a small hollow ring; the wider invisible square round it takes the drag. */}
                 <i style={{ display: "block", ...pivotRingStyle(density), pointerEvents: "none" }} />

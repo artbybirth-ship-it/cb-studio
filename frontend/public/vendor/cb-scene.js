@@ -29,6 +29,17 @@ const legacyConvert_1 = require("lib/native/legacyConvert");
 const resolve_1 = require("lib/native/resolve");
 const loadDoc_1 = require("lib/native/loadDoc");
 const loadImage = (url) => new Promise((done) => {
+    // A frame worker (lib/scene/frameWorker.ts) has no <img>: the page hands it the pictures it has (with their natural size).
+    if (typeof Image === "undefined") {
+        const given = globalThis.__CBS_PICTURES__?.get(url);
+        if (given) {
+            done(given);
+            return;
+        }
+        fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status))))).then(createImageBitmap)
+            .then((bitmap) => done(Object.assign(bitmap, { naturalWidth: bitmap.width, naturalHeight: bitmap.height })), () => done(null));
+        return;
+    }
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => done(img);
@@ -461,31 +472,76 @@ function paintsWithin(prepared, stage, options, id) {
             return true;
     return false;
 }
+const stillCaches = new WeakMap();
+/** Kept only when drawing the still part takes this long (ms); a light one is drawn every time. */
+const STILL_WORTH_MS = 1;
+let fontsEpoch = 0;
+const fontSet = globalThis.document?.fonts ?? globalThis.fonts;
+fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
+const isStill = (element) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion);
+const sameKey = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
 function drawSceneWith(ctx, prepared, stage, options) {
     const { doc } = prepared;
     const { seconds, base, live, faded } = options;
+    const ordered = shownElements(prepared, options).filter((element) => !options.contentOnly || element.source.type !== "background");
+    const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
+    // The still bottom (none under onion skins or for an onion skin's own drawing).
+    let still = 0;
+    if (!options.under && !options.contentOnly && globalThis.__CBS_STILL__ !== false)
+        while (still < ordered.length && isStill(ordered[still]) && !live?.get(ordered[still].id))
+            still += 1;
+    const stillKey = still || legacy ? [
+        ctx.canvas.width, ctx.canvas.height, base.a, base.b, base.c, base.d, base.e, base.f, stage.width, stage.height, options.fillStage !== false,
+        doc.background, legacy, Boolean(faded?.(null)), fontsEpoch,
+        ...ordered.slice(0, still).flatMap((element) => [element.source, element.k === "bitmap" && element.source.assetUrl ? prepared.images.get(element.source.assetUrl) : null, Boolean(faded?.(element))]),
+    ] : null;
+    const kept = stillKey ? stillCaches.get(ctx.canvas) : undefined;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.setTransform(base);
-    if (options.fillStage !== false && !options.contentOnly) {
-        ctx.fillStyle = doc.background || "#ffffff";
-        ctx.fillRect(0, 0, stage.width, stage.height);
+    let from = 0;
+    if (kept?.copy && stillKey && sameKey(kept.key, stillKey)) {
+        ctx.globalCompositeOperation = "copy";
+        ctx.drawImage(kept.copy, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        ctx.setTransform(base);
+        from = still;
     }
-    const fade = (element) => {
-        if (!faded?.(element))
-            return;
-        ctx.globalAlpha *= FADE_ALPHA;
-        ctx.filter = FADE_FILTER;
-    };
-    const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
-    if (legacy) {
-        ctx.save();
-        fade(null);
-        drawBitmap(ctx, prepared, { id: "", k: "bitmap", name: "", m: [1, 0, 0, 1, 0, 0], pivot: [0.5, 0.5], alpha: 1, keys: [], source: { id: "", type: "background", name: "", x: 0, y: 0, assetUrl: doc.backgroundImage } }, base, seconds, stage);
-        ctx.restore();
+    else {
+        const started = stillKey ? performance.now() : 0;
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.setTransform(base);
+        if (options.fillStage !== false && !options.contentOnly) {
+            ctx.fillStyle = doc.background || "#ffffff";
+            ctx.fillRect(0, 0, stage.width, stage.height);
+        }
+        if (legacy) {
+            ctx.save();
+            if (faded?.(null)) {
+                ctx.globalAlpha *= FADE_ALPHA;
+                ctx.filter = FADE_FILTER;
+            }
+            drawBitmap(ctx, prepared, { id: "", k: "bitmap", name: "", m: [1, 0, 0, 1, 0, 0], pivot: [0.5, 0.5], alpha: 1, keys: [], source: { id: "", type: "background", name: "", x: 0, y: 0, assetUrl: doc.backgroundImage } }, base, seconds, stage);
+            ctx.restore();
+        }
+        if (stillKey) {
+            for (; from < still; from += 1)
+                drawElement(ctx, prepared, ordered[from], base, seconds, stage, Boolean(faded?.(ordered[from])), undefined);
+            // Kept when it took a while to draw, and not while a font is still loading (its text would be kept in the stand-in font).
+            const worth = performance.now() - started >= STILL_WORTH_MS && fontSet?.status !== "loading";
+            let copy = worth ? (kept?.copy ?? null) : null;
+            if (worth) {
+                copy ?? (copy = document.createElement("canvas"));
+                if (copy.width !== ctx.canvas.width || copy.height !== ctx.canvas.height) {
+                    copy.width = ctx.canvas.width;
+                    copy.height = ctx.canvas.height;
+                }
+                const keep = copy.getContext("2d");
+                keep.globalCompositeOperation = "copy";
+                keep.drawImage(ctx.canvas, 0, 0);
+            }
+            stillCaches.set(ctx.canvas, { key: stillKey, copy });
+        }
     }
-    const ordered = shownElements(prepared, options).filter((element) => !options.contentOnly || element.source.type !== "background");
     let underDrawn = !options.under;
     const drawUnder = () => {
         underDrawn = true;
@@ -494,7 +550,7 @@ function drawSceneWith(ctx, prepared, stage, options) {
         options.under(ctx);
         ctx.restore();
     };
-    for (const element of ordered) {
+    for (const element of ordered.slice(from)) {
         if (!underDrawn && element.source.type !== "background")
             drawUnder();
         const over = element.k === "character" ? options.drawOver?.get(element.id) : undefined;
@@ -3373,6 +3429,7 @@ exports.createNativeCharacter = createNativeCharacter;
 exports.colourAtPoint = colourAtPoint;
 exports.paletteOf = paletteOf;
 exports.relativesOf = relativesOf;
+const fixes_1 = require("lib/native/fixes");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
@@ -3575,10 +3632,13 @@ function createNativeCharacter(object) {
             renderer.setOnlyParts(onlyNow);
             if (source.width && source.height)
                 renderer.stage = { width: source.width, height: source.height };
-            for (const edit of edits)
-                for (const [name, timeline] of Object.entries(edit.symbols))
-                    if (loaded.doc.symbols.has(name))
-                        renderer.overrides.set(name, timeline);
+            for (const edit of edits) {
+                const own = new Map(Object.entries(edit.symbols).filter(([name]) => loaded.doc.symbols.has(name)));
+                // Saved before the character's fixes (lib/native/fixes): brought in line with them.
+                (0, fixes_1.settleFixes)(own, (0, fixes_1.fixesOf)(loaded.doc), (name) => loaded.doc.symbols.get(name)?.timeline);
+                for (const [name, timeline] of own)
+                    renderer.overrides.set(name, timeline);
+            }
             fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
             state = { source, renderer, loaded };
             // Edits on pieces inside parts are found by the export's shape names: read them before the first draw.
@@ -3882,10 +3942,1110 @@ function relativesOf(renderer, item, hexIn, scope) {
 }
 
 };
+defs["lib/native/fixes"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.fixesOf = exports.holderOf = exports.FIXES_FILE = void 0;
+exports.cannotMoveUp = cannotMoveUp;
+exports.applyFix = applyFix;
+exports.withoutFixes = withoutFixes;
+exports.settleFixes = settleFixes;
+exports.fixDocument = fixDocument;
+exports.unfixDocument = unfixDocument;
+exports.parseFixes = parseFixes;
+const ops_1 = require("lib/native/ops");
+const names_1 = require("lib/native/names");
+exports.FIXES_FILE = "cb-fixes.json";
+/** The holder symbol's library name. */
+const holderOf = (fix) => `Moved up/${fix.item.split("/").pop()}`;
+exports.holderOf = holderOf;
+const placeOf = (layers, li, e) => `${(0, names_1.layerKey)(layers, li).replace("\u0000", "|")}|${e}`;
+/** Where the part is in its symbol: its layer and its place among the layer's elements. */
+function partLayer(timeline, fix) {
+    for (let li = 0; li < timeline.layers.length; li += 1) {
+        const layer = timeline.layers[li];
+        for (const key of layer.frames)
+            for (let e = 0; e < key.elements.length; e += 1) {
+                const el = key.elements[e];
+                if (el.k === "instance" && el.item === fix.item && placeOf(timeline.layers, li, e) === fix.place)
+                    return { li, e };
+            }
+    }
+    return null;
+}
+/** Why the part cannot be moved up (null: it can). */
+function cannotMoveUp(timeline, fix) {
+    if (!timeline)
+        return "The part is not there any more";
+    const at = partLayer(timeline, fix);
+    if (!at)
+        return "The part is not there any more";
+    const layer = timeline.layers[at.li], parent = layer.parent != null ? timeline.layers[layer.parent] : undefined;
+    if (parent && parent.type === "mask")
+        return "It is under a mask in its symbol: moving it up would show what the mask hides";
+    if (layer.type === "mask" || layer.type === "guide")
+        return "It is a mask or guide layer";
+    return null;
+}
+/** The holder: the symbol's length, the part's layer with only the part on it. */
+function holderTimeline(timeline, fix, li, e) {
+    const layer = timeline.layers[li];
+    const frames = layer.frames.map((key) => {
+        const el = key.elements[e];
+        const keep = el && el.k === "instance" && el.item === fix.item ? [{ ...el, movedUp: undefined }] : [];
+        const { morph: _morph, ...rest } = key;
+        void _morph;
+        return { ...rest, ...(key.tween === "shape" ? { tween: undefined } : {}), elements: keep };
+    });
+    return { name: (0, exports.holderOf)(fix), layers: [{ ...layer, name: fix.name, parent: null, type: "normal", fileName: "", frames, moved: fix.id }], length: timeline.length };
+}
+/**
+ * Applies `fix` to the timelines `names` (and the part's symbol): the part marked in its symbol, the holder made, a layer for it beside
+ * every layer that places the symbol. Returns the names changed (the holder's among them); [] when it was done already or cannot be.
+ */
+function applyFix(timelines, fix, names) {
+    const changed = [];
+    const source = timelines.get(fix.symbol);
+    if (!source || cannotMoveUp(source, fix))
+        return changed;
+    const { li, e } = partLayer(source, fix);
+    // The part in its symbol: marked.
+    const layer = source.layers[li];
+    if (layer.frames.some((key) => { const el = key.elements[e]; return el?.k === "instance" && el.item === fix.item && el.movedUp !== fix.id; })) {
+        const marked = { ...layer, frames: layer.frames.map((key) => { const el = key.elements[e]; return el?.k === "instance" && el.item === fix.item && el.movedUp !== fix.id ? { ...key, elements: key.elements.map((x, i) => (i === e ? { ...x, movedUp: fix.id } : x)) } : key; }) };
+        timelines.set(fix.symbol, { ...source, layers: source.layers.map((l, i) => (i === li ? marked : l)) });
+        changed.push(fix.symbol);
+    }
+    // The holder (made from the file's part as it is now).
+    const holder = (0, exports.holderOf)(fix);
+    if (!timelines.get(holder)) {
+        timelines.set(holder, holderTimeline(timelines.get(fix.symbol), fix, li, e));
+        changed.push(holder);
+    }
+    // Beside every layer that places the symbol: the holder's layer.
+    for (const name of new Set(names)) {
+        if (name === holder)
+            continue;
+        let timeline = timelines.get(name);
+        if (!timeline)
+            continue;
+        let touched = false;
+        for (let i = 0; i < timeline.layers.length; i += 1) {
+            const here = timeline.layers[i];
+            if (here.moved || !here.frames.some((key) => key.elements.some((el) => el.k === "instance" && el.item === fix.symbol)))
+                continue;
+            const beside = fix.where === "above" ? timeline.layers[i - 1] : timeline.layers[i + 1];
+            if (beside?.moved === fix.id)
+                continue;
+            const frames = here.frames.map((key) => ({ ...key, elements: key.elements.filter((el) => el.k === "instance" && el.item === fix.symbol).map((el) => ({ ...el, item: holder, name: undefined, movedUp: undefined })) }));
+            const made = { ...here, name: fix.name, fileName: "", frames, moved: fix.id, locked: false };
+            const at = fix.where === "above" ? i : i + 1;
+            // Under the same mask or in the same folder as the symbol's layer.
+            let layers = (0, ops_1.insertLayer)(timeline.layers, at, made);
+            const parent = here.parent == null ? null : here.parent >= at ? here.parent + 1 : here.parent;
+            layers = layers.map((l, n) => (n === at ? { ...l, parent } : l));
+            timeline = { ...timeline, layers };
+            touched = true;
+            if (fix.where === "below")
+                i += 1; // past the new layer
+            else
+                i += 1;
+        }
+        if (touched) {
+            timelines.set(name, timeline);
+            changed.push(name);
+        }
+    }
+    return changed;
+}
+/** Takes the layers and marks of fixes not in `keep` out of `timeline` (a fix taken back); the timeline itself when there are none. */
+function withoutFixes(timeline, keep) {
+    const stale = (id) => Boolean(id && !keep.has(id));
+    const gone = timeline.layers.map((l, i) => (stale(l.moved) ? i : -1)).filter((i) => i >= 0);
+    const marked = timeline.layers.some((l) => l.frames.some((k) => k.elements.some((el) => el.k === "instance" && stale(el.movedUp))));
+    if (!gone.length && !marked)
+        return timeline;
+    let layers = timeline.layers;
+    if (gone.length) {
+        // Remove those layers; parents after them move up.
+        const removed = new Set(gone);
+        const shift = (p) => (p == null ? null : p - gone.filter((g) => g < p).length);
+        layers = layers.filter((_, i) => !removed.has(i)).map((l) => ({ ...l, parent: shift(l.parent) }));
+    }
+    if (marked)
+        layers = layers.map((l) => ({ ...l, frames: l.frames.map((k) => ({ ...k, elements: k.elements.map((el) => (el.k === "instance" && stale(el.movedUp) ? { ...el, movedUp: undefined } : el)) })) }));
+    return { ...timeline, layers };
+}
+/**
+ * Saved timelines (a scene's pose edits, made before a fix or after one was taken back) brought in line with the character's fixes now:
+ * marks and layers of fixes taken back removed, the fixes applied (each needs the holder, which the document has).
+ */
+function settleFixes(symbols, fixes, base) {
+    const keep = new Set(fixes.map((fix) => fix.id));
+    const changed = new Set();
+    for (const [name, timeline] of symbols) {
+        const next = withoutFixes(timeline, keep);
+        if (next !== timeline) {
+            symbols.set(name, next);
+            changed.add(name);
+        }
+    }
+    for (const fix of fixes) {
+        const timelines = { get: (name) => symbols.get(name) ?? base(name), set: (name, timeline) => { symbols.set(name, timeline); changed.add(name); } };
+        // Only what the saved timelines have: the document already has the fix.
+        const mine = [...symbols.keys()];
+        if (!symbols.has(fix.symbol) && !mine.some((name) => symbols.get(name).layers.some((l) => l.frames.some((k) => k.elements.some((el) => el.k === "instance" && el.item === fix.symbol)))))
+            continue;
+        applyFix(timelines, fix, mine);
+    }
+    // The holder is the document's: not kept with saved edits.
+    for (const fix of fixes)
+        if (changed.has((0, exports.holderOf)(fix)) && base((0, exports.holderOf)(fix))) {
+            symbols.delete((0, exports.holderOf)(fix));
+            changed.delete((0, exports.holderOf)(fix));
+        }
+    return [...changed];
+}
+/** The fixes the document was loaded with (lib/native/loadDoc). */
+const fixesOf = (doc) => doc.cbFixes || [];
+exports.fixesOf = fixesOf;
+/** Puts `fixes` into a loaded document (each once): the symbols they change and the holders they make. */
+function fixDocument(doc, fixes) {
+    const changed = [];
+    const timelines = {
+        get: (name) => doc.symbols.get(name)?.timeline,
+        set: (name, timeline) => { const was = doc.symbols.get(name); doc.symbols.set(name, { ...(was || { name, type: "graphic", warnings: [] }), name, timeline }); },
+    };
+    for (const fix of fixes)
+        changed.push(...applyFix(timelines, fix, [fix.symbol, ...fix.parents]));
+    doc.cbFixes = fixes;
+    return changed;
+}
+/** Takes fixes out of a loaded document again (those not in `keep`): their layers and marks, and their holders. */
+function unfixDocument(doc, keep) {
+    const ids = new Set(keep.map((fix) => fix.id));
+    for (const fix of (0, exports.fixesOf)(doc)) {
+        if (ids.has(fix.id))
+            continue;
+        for (const name of [fix.symbol, ...fix.parents]) {
+            const was = doc.symbols.get(name);
+            if (was) {
+                const next = withoutFixes(was.timeline, ids);
+                if (next !== was.timeline)
+                    doc.symbols.set(name, { ...was, timeline: next });
+            }
+        }
+        doc.symbols.delete((0, exports.holderOf)(fix));
+    }
+    doc.cbFixes = keep;
+}
+function parseFixes(text) {
+    try {
+        const data = JSON.parse(text);
+        return Array.isArray(data.fixes) ? data.fixes.filter((fix) => Boolean(fix && fix.kind === "moveUp" && fix.id && fix.symbol && fix.item && fix.place)) : [];
+    }
+    catch {
+        return [];
+    }
+}
+
+};
+defs["lib/native/ops"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.redo = exports.undo = exports.commit = exports.history = exports.setLayerLocked = exports.setLayerOff = exports.setEase = exports.setAlpha = exports.setMatrix = void 0;
+exports.resolveElements = resolveElements;
+exports.insertKeyframe = insertKeyframe;
+exports.insertBlankKeyframe = insertBlankKeyframe;
+exports.insertFrames = insertFrames;
+exports.removeFrames = removeFrames;
+exports.clearKeyframe = clearKeyframe;
+exports.moveKeyframe = moveKeyframe;
+exports.setElement = setElement;
+exports.setKeyElements = setKeyElements;
+exports.setTween = setTween;
+exports.copyFrames = copyFrames;
+exports.pasteFrames = pasteFrames;
+exports.cutFrames = cutFrames;
+exports.swapSymbol = swapSymbol;
+exports.reverseFrames = reverseFrames;
+exports.blankKeyframes = blankKeyframes;
+exports.moveFrames = moveFrames;
+exports.deleteLayers = deleteLayers;
+exports.insertLayer = insertLayer;
+exports.renameLayer = renameLayer;
+exports.duplicateLayers = duplicateLayers;
+const evaluate_1 = require("lib/native/evaluate");
+const shapeTween_1 = require("lib/native/shapeTween");
+const end = (k) => k.i + k.d;
+const sorted = (frames) => frames.slice().sort((a, b) => a.i - b.i);
+/** A shape tween whose matched curves are missing (never had them, or an end key changed) gets them worked out again. */
+function withMorphs(frames) {
+    return frames.map((k, i) => {
+        const next = frames[i + 1];
+        if (k.tween !== "shape" || k.morph || !next || next.i !== end(k))
+            return k;
+        return { ...k, morph: (0, shapeTween_1.matchShapes)(k.elements, next.elements) };
+    });
+}
+const withFrames = (layer, frames) => ({ ...layer, frames: withMorphs(sorted(frames).filter((k) => k.d > 0)) });
+/** What the layer shows at `frame`, with a classic tween applied: the elements an F6 there would capture. */
+function resolveElements(layer, frame) {
+    const state = (0, evaluate_1.layerStateAt)(layer, frame);
+    if (!state)
+        return [];
+    const { key, next, offset } = state;
+    if (key.tween === "motion" && next && offset > 0) {
+        const t = (0, evaluate_1.easeFunction)(key.ease)(offset / key.d);
+        return key.elements.map((el, i) => {
+            const to = next.elements[i];
+            if (el.k !== "instance" || to?.k !== "instance")
+                return el;
+            return { ...el, m: (0, evaluate_1.tweenMatrix)(el.m, to.m, el.pivot, t, key.rotate), alpha: (0, evaluate_1.lerp)(el.alpha ?? 1, to.alpha ?? 1, t) };
+        });
+    }
+    if (key.tween === "shape" && next && key.morph && offset > 0)
+        return (0, shapeTween_1.morphToShapes)(key, next, (0, evaluate_1.easeFunction)(key.ease)(offset / key.d));
+    return key.elements;
+}
+/**
+ * The elements of a keyframe split `by` frames after its start: a nested symbol carries on from the frame it had reached instead of starting
+ * again (Animate sets a graphic's first frame so; a movie clip carries on the same way through `first`). "Single frame" graphics stay.
+ */
+const carriedOn = (elements, by) => (by <= 0 ? elements : elements.map((el) => {
+    if (el.k !== "instance" || (el.symbolType === "graphic" && el.loop === "single frame"))
+        return el;
+    if (el.symbolType !== "graphic")
+        return { ...el, carried: (el.carried || 0) + by };
+    return { ...el, first: (el.first || 0) + (/reverse/.test(el.loop) ? -by : by) };
+}));
+/** F6: a keyframe at `frame`. On a tween the new key holds the tweened state; past the layer's end it repeats the last key. */
+function insertKeyframe(layer, frame) {
+    const state = (0, evaluate_1.layerStateAt)(layer, frame);
+    if (state && state.key.i === frame)
+        return layer;
+    if (!state) {
+        const last = layer.frames[layer.frames.length - 1];
+        if (!last)
+            return withFrames(layer, [{ i: frame, d: 1, elements: [] }]);
+        // Extend the last key to the frame before, then start the new key (Animate fills the gap).
+        return withFrames(layer, [...layer.frames.slice(0, -1), { ...last, d: Math.max(last.d, frame - last.i), tween: undefined }, { i: frame, d: 1, elements: carriedOn(last.elements, frame - last.i) }]);
+    }
+    const { key, index } = state;
+    const head = { ...key, d: frame - key.i };
+    const tail = { i: frame, d: end(key) - frame, elements: carriedOn(resolveElements(layer, frame), frame - key.i), tween: key.tween, ease: key.ease, rotate: key.rotate };
+    // A shape tween's matched curves belong to the old pair of keys; the editor re-matches them (shapeTween.ts).
+    if (key.tween === "shape") {
+        delete head.morph;
+        delete tail.morph;
+    }
+    const frames = layer.frames.slice();
+    frames.splice(index, 1, head, tail);
+    return withFrames(layer, frames);
+}
+/** F7: a blank keyframe at `frame`. */
+function insertBlankKeyframe(layer, frame) {
+    const made = insertKeyframe(layer, frame);
+    return withFrames(made, made.frames.map((k) => (k.i === frame ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+}
+/** F5: `count` frames inserted at `frame`; everything from there on slides later. */
+function insertFrames(layer, frame, count = 1) {
+    const state = (0, evaluate_1.layerStateAt)(layer, frame);
+    const frames = layer.frames.map((k) => {
+        if (k.i > frame)
+            return { ...k, i: k.i + count };
+        if (state && k === state.key)
+            return { ...k, d: k.d + count };
+        return k;
+    });
+    return withFrames(layer, frames);
+}
+/** Remove Frames: frames `from`…`to` (inclusive) taken out; later keys slide up. Keys wholly inside go; a key cut at its start loses its keyframe. */
+function removeFrames(layer, from, to) {
+    const count = to - from + 1;
+    const out = [];
+    for (const k of layer.frames) {
+        const a = k.i, b = end(k) - 1;
+        if (b < from) {
+            out.push(k);
+            continue;
+        }
+        if (a > to) {
+            out.push({ ...k, i: k.i - count });
+            continue;
+        }
+        const before = Math.max(0, from - a), after = Math.max(0, b - to);
+        const d = before + after;
+        if (!d)
+            continue;
+        // The key survives from its own start when frames were cut from its middle or end; when its
+        // start was cut, what remains is the later part, shown as the same key moved up.
+        out.push({ ...k, i: a < from ? a : from, d });
+    }
+    // A tween that no longer meets a following key stops tweening.
+    return withFrames(layer, out.map((k, i) => (k.tween && !(out[i + 1] && out[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+}
+/** Clear Keyframe (Shift+F6): the key at `frame` becomes part of the span before it. */
+function clearKeyframe(layer, frame) {
+    const index = layer.frames.findIndex((k) => k.i === frame);
+    if (index <= 0)
+        return index === 0 ? withFrames(layer, layer.frames.map((k, i) => (i === 0 ? { ...k, elements: [], tween: undefined, morph: undefined } : k))) : layer;
+    const prev = layer.frames[index - 1], cur = layer.frames[index];
+    if (end(prev) !== cur.i)
+        return layer;
+    const frames = layer.frames.slice();
+    frames.splice(index - 1, 2, { ...prev, d: prev.d + cur.d, tween: cur.tween, ease: cur.ease, rotate: cur.rotate, morph: undefined });
+    return withFrames(layer, frames);
+}
+/**
+ * Moves the keyframe at `from` to `to`, as dragging one keyframe does in Animate: the frames it leaves join the span before it (or are left
+ * empty when nothing comes before), and it shows from `to` until the next keyframe. Landing inside a span cuts that span there; landing on a
+ * keyframe replaces it; past the layer's end it keeps its length. The keyframes after it stay where they are.
+ */
+function moveKeyframe(layer, from, to) {
+    if (from === to)
+        return layer;
+    const moving = layer.frames.find((k) => k.i === from);
+    if (!moving)
+        return layer;
+    // Taken out: the span before it carries on over its frames.
+    const left = [];
+    for (const k of layer.frames) {
+        if (k === moving)
+            continue;
+        if (end(k) === from)
+            left.push({ ...k, d: k.d + moving.d, morph: undefined });
+        else
+            left.push(k);
+    }
+    // Put in at `to`.
+    const out = [];
+    let d = 0;
+    const after = left.find((k) => k.i > to);
+    for (const k of left) {
+        if (k.i === to) {
+            d = k.d;
+            continue;
+        } // lands on a keyframe: replaces it
+        if (k.i < to && end(k) > to) {
+            out.push({ ...k, d: to - k.i, morph: undefined });
+            d = end(k) - to;
+            continue;
+        } // lands inside a span: cuts it
+        out.push(k);
+    }
+    if (!d)
+        d = after ? after.i - to : moving.d; // in empty frames: up to the next keyframe; past the end: its own length
+    out.push({ ...moving, i: to, d, morph: undefined });
+    // A tween that no longer meets a following key stops tweening.
+    const frames = sorted(out);
+    return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+}
+/** Replaces one element of the keyframe showing at `frame`. On a held span that key itself changes (as in Animate); on a tween span with no key at `frame`, a key is made first. */
+function setElement(layer, frame, elementIndex, update) {
+    const state = (0, evaluate_1.layerStateAt)(layer, frame);
+    const at = state && !state.key.tween ? state.key.i : frame;
+    const made = at === frame ? insertKeyframe(layer, frame) : layer;
+    // The edited key's own morph, and the morph of the key tweening into it, no longer match the artwork.
+    return withFrames(made, made.frames.map((k) => {
+        if (k.i === at)
+            return { ...k, elements: k.elements.map((el, i) => (i === elementIndex ? update(el) : el)), morph: undefined };
+        if (end(k) === at && k.tween === "shape")
+            return { ...k, morph: undefined };
+        return k;
+    }));
+}
+/**
+ * Changes the list of elements of the keyframe showing at `frame` (draw, delete, paste, arrange inside a keyframe), as setElement does
+ * for one: a held span's key itself changes, a tween span with no key at `frame` gets one first, and a frame past the layer's last one
+ * becomes a keyframe.
+ */
+function setKeyElements(layer, frame, update) {
+    const state = (0, evaluate_1.layerStateAt)(layer, frame);
+    const at = state && !state.key.tween ? state.key.i : frame;
+    const made = at === frame && !(state && state.key.i === frame) ? insertKeyframe(layer, frame) : layer;
+    return withFrames(made, made.frames.map((k) => {
+        if (k.i === at)
+            return { ...k, elements: update(k.elements), morph: undefined };
+        if (end(k) === at && k.tween === "shape")
+            return { ...k, morph: undefined };
+        return k;
+    }));
+}
+const setMatrix = (layer, frame, elementIndex, m) => setElement(layer, frame, elementIndex, (el) => (el.k === "shape" ? { ...el, m } : { ...el, m }));
+exports.setMatrix = setMatrix;
+const setAlpha = (layer, frame, elementIndex, alpha) => setElement(layer, frame, elementIndex, (el) => (el.k === "instance" ? { ...el, alpha } : el));
+exports.setAlpha = setAlpha;
+/** Gives the keyframe at `frame` a classic or shape tween (to the next key) or removes it. */
+function setTween(layer, frame, tween, ease) {
+    return withFrames(layer, layer.frames.map((k) => {
+        if (k.i !== frame)
+            return k;
+        if (!tween)
+            return { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined };
+        return { ...k, tween, ease: ease ?? k.ease, morph: tween === "shape" ? undefined : k.morph };
+    }));
+}
+const setEase = (layer, frame, ease) => withFrames(layer, layer.frames.map((k) => (k.i === frame ? { ...k, ease } : k)));
+exports.setEase = setEase;
+/** A keyframe at `frame` when the layer shows something there and none starts there (what is shown is kept: a tween's state is resolved). */
+const keyAt = (layer, frame) => ((0, evaluate_1.layerStateAt)(layer, frame) && !layer.frames.some((k) => k.i === frame) ? insertKeyframe(layer, frame) : layer);
+/**
+ * Copy Frames: frames `from`…`to` of the layer as they show (a span cut in the middle starts with a keyframe holding what shows there).
+ * A tween still running at the last copied frame ends there (a keyframe holding what showed).
+ */
+function copyFrames(layer, from, to) {
+    const length = to - from + 1;
+    // Cut at both ends; a tween still running at the last copied frame gets a keyframe there, so the copy ends as it looked (as Animate splits it).
+    const inTween = (l, f) => { const st = (0, evaluate_1.layerStateAt)(l, f); return !!st && !!st.key.tween && st.key.i < f && !!st.next; };
+    const ends = inTween(layer, to) ? keyAt(keyAt(layer, from), to) : keyAt(layer, from);
+    const cut = keyAt(ends, to + 1);
+    const frames = cut.frames.filter((k) => k.i >= from && k.i <= to).map((k) => ({ ...k, i: k.i - from, d: Math.min(k.d, to + 1 - k.i) }));
+    return { length, frames: frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === k.i + k.d) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)) };
+}
+/**
+ * Paste Frames (Animate: pasted frames replace what they land on): the clip's frames from `at` on; what showed after them stays. The span
+ * before `at` ends there (a tween from it now runs into the pasted keyframe).
+ */
+function pasteFrames(layer, at, clip) {
+    const end = at + clip.length;
+    const kept = keyAt(layer, end);
+    const before = kept.frames.filter((k) => k.i < at).map((k) => (k.i + k.d > at ? { ...k, d: at - k.i, morph: undefined } : k));
+    const after = kept.frames.filter((k) => k.i >= end);
+    const pasted = clip.frames.map((k) => ({ ...k, i: k.i + at }));
+    // The key just before the paste no longer meets its old next key: it is re-matched (shape tween) against what now follows it.
+    const frames = [...before, ...pasted, ...after].map((k) => ({ ...k }));
+    return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === k.i + k.d) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+}
+/** Cut Frames: copied, then the frames are left empty (a blank keyframe); what showed after them stays. */
+function cutFrames(layer, from, to) {
+    const clip = copyFrames(layer, from, to);
+    return { clip, layer: pasteFrames(layer, from, { length: clip.length, frames: [{ i: 0, d: clip.length, elements: [] }] }) };
+}
+// ---------- swap symbol
+/**
+ * Animate's Swap Symbol, for the whole layer: every keyframe's instance of `from` becomes an
+ * instance of `to`, keeping where it is, how it is turned and its tween. `scale` sizes the new
+ * symbol (1 for another variant of the same character; the pose-size ratio for a part from
+ * another character). The new symbol brings its own transformation point.
+ */
+function swapSymbol(layer, from, to, scale = 1) {
+    let changed = false;
+    const frames = layer.frames.map((k) => {
+        if (!k.elements.some((el) => el.k === "instance" && el.item === from))
+            return k;
+        changed = true;
+        return {
+            ...k,
+            elements: k.elements.map((el) => {
+                if (el.k !== "instance" || el.item !== from)
+                    return el;
+                const [a, b, c, d, tx, ty] = el.m;
+                return { ...el, item: to.item, symbolType: to.symbolType, pivot: to.pivot, m: [a * scale, b * scale, c * scale, d * scale, tx, ty] };
+            }),
+        };
+    });
+    return changed ? withFrames(layer, frames) : layer;
+}
+/**
+ * Animate's Reverse Frames: the keyframes that start in from…to play in the opposite order. Each one moves to its mirror frame (about the
+ * first and last of them), the span after the last keeps its length, and a tween goes with the span it covered (the span before a keyframe
+ * in the old order tweens in the new one). Fewer than two keyframes there: nothing changes.
+ */
+function reverseFrames(layer, from, to) {
+    const ks = layer.frames.filter((k) => k.i >= from && k.i <= to);
+    if (ks.length < 2)
+        return layer;
+    const first = ks[0].i, last = ks[ks.length - 1].i, lastEnd = end(ks[ks.length - 1]);
+    const mirrored = ks.map((k, j) => {
+        const before = j > 0 ? ks[j - 1] : undefined;
+        return { ...k, i: first + last - k.i, tween: before?.tween, ease: before?.ease, rotate: before?.rotate, morph: undefined };
+    }).sort((a, b) => a.i - b.i);
+    mirrored.forEach((k, n) => { k.d = n + 1 < mirrored.length ? mirrored[n + 1].i - k.i : lastEnd - k.i; });
+    return withFrames(layer, [...layer.frames.filter((k) => k.i < from || k.i > to), ...mirrored]);
+}
+/** Animate's Delete on selected keyframes: each keyframe that starts in from…to loses its drawing and stays a (blank) keyframe. */
+function blankKeyframes(layer, from, to) {
+    if (!layer.frames.some((k) => k.i >= from && k.i <= to && k.elements.length))
+        return layer;
+    return withFrames(layer, layer.frames.map((k) => (k.i >= from && k.i <= to ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+}
+/**
+ * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first keyframe of the layer stays). Keyframes outside
+ * the selection where they land are cleared first; one landing on a keyframe replaces it.
+ */
+function moveFrames(layer, from, to, by) {
+    if (!by)
+        return layer;
+    const picked = layer.frames.filter((k) => k.i > 0 && k.i >= from && k.i <= to).map((k) => k.i);
+    if (!picked.length)
+        return layer;
+    let out = layer;
+    for (let f = Math.max(1, from + by); f <= to + by; f += 1)
+        if ((f < from || f > to) && out.frames.some((k) => k.i === f))
+            out = clearKeyframe(out, f);
+    for (const i of by > 0 ? [...picked].sort((a, b) => b - a) : [...picked].sort((a, b) => a - b))
+        out = moveKeyframe(out, i, Math.max(1, i + by));
+    return out;
+}
+// ---------- layers
+/** The eye: a layer that is off is not drawn (and cannot be picked) at any frame. */
+const setLayerOff = (layer, off) => (!!layer.off === off ? layer : { ...layer, off });
+exports.setLayerOff = setLayerOff;
+/**
+ * Removes the layers at `indices`. A layer whose parent (folder or mask) was removed moves up to
+ * that parent's own parent; the rest keep their parent, renumbered for the layers that went.
+ */
+function deleteLayers(layers, indices) {
+    const gone = new Set(indices.filter((i) => i >= 0 && i < layers.length));
+    if (!gone.size)
+        return layers;
+    const survivor = (p) => {
+        while (p != null && gone.has(p))
+            p = layers[p].parent;
+        return p;
+    };
+    const renumbered = (p) => p - [...gone].filter((g) => g < p).length;
+    return layers.flatMap((layer, i) => {
+        if (gone.has(i))
+            return [];
+        const p = survivor(layer.parent);
+        const parent = p == null ? null : renumbered(p);
+        return [parent === layer.parent ? layer : { ...layer, parent }];
+    });
+}
+/**
+ * A new layer put above the layer at `at` (layers are listed top first, so it takes index `at`), in the same folder as that layer.
+ * Layers that point at a parent (folder or mask) at or below `at` point at it one further down.
+ */
+function insertLayer(layers, at, layer) {
+    const where = Math.max(0, Math.min(layers.length, at));
+    const neighbour = layers[where];
+    const folder = neighbour && neighbour.parent != null && layers[neighbour.parent]?.type === "folder" ? neighbour.parent : null;
+    const shift = (p) => (p != null && p >= where ? p + 1 : p);
+    const placed = { ...layer, parent: shift(folder) };
+    return [...layers.slice(0, where).map((l) => (l.parent != null && l.parent >= where ? { ...l, parent: l.parent + 1 } : l)), placed,
+        ...layers.slice(where).map((l) => (l.parent != null && l.parent >= where ? { ...l, parent: l.parent + 1 } : l))];
+}
+/** Rename: the layer keeps its file name (fileName), so what the player calls its instances does not change. */
+function renameLayer(layers, index, name) {
+    const layer = layers[index], next = name.trim();
+    if (!layer || !next || next === layer.name)
+        return layers;
+    return layers.map((l, i) => (i === index ? { ...l, name: next, fileName: l.fileName ?? l.name } : l));
+}
+/** The padlock: a locked layer's parts cannot be picked or changed on the stage. */
+const setLayerLocked = (layer, locked) => (!!layer.locked === locked ? layer : { ...layer, locked });
+exports.setLayerLocked = setLayerLocked;
+/**
+ * Duplicate Layers: a copy of each layer at `indices`, just above it, named "<name> copy", in the same folder (a layer under a mask stays
+ * under it). Folders and masks are not duplicated (their layers would need copying too). Answers the layers and where the copies are.
+ */
+function duplicateLayers(layers, indices) {
+    const chosen = [...new Set(indices)].filter((i) => layers[i] && layers[i].type !== "folder" && layers[i].type !== "mask").sort((a, b) => a - b);
+    let out = layers;
+    // From the bottom up, so the indexes still to do are not moved by the copies already made.
+    for (const i of [...chosen].reverse()) {
+        const original = out[i];
+        const copy = { ...JSON.parse(JSON.stringify(original)), name: `${original.name} copy`, fileName: "", locked: false };
+        const shift = (p) => (p != null && p >= i ? p + 1 : p);
+        out = [...out.slice(0, i).map((l) => ({ ...l, parent: shift(l.parent) })), { ...copy, parent: shift(original.parent) }, ...out.slice(i).map((l) => ({ ...l, parent: shift(l.parent) }))];
+    }
+    return { layers: out, copies: chosen.map((i, k) => i + k) };
+}
+const history = (present) => ({ past: [], present, future: [] });
+exports.history = history;
+const commit = (h, next) => (next === h.present ? h : { past: [...h.past, h.present].slice(-200), present: next, future: [] });
+exports.commit = commit;
+const undo = (h) => (h.past.length ? { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] } : h);
+exports.undo = undo;
+const redo = (h) => (h.future.length ? { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) } : h);
+exports.redo = redo;
+
+};
+defs["lib/native/evaluate"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.lerp = void 0;
+exports.easeFunction = easeFunction;
+exports.layerStateAt = layerStateAt;
+exports.tweenProgress = tweenProgress;
+exports.innerFrame = innerFrame;
+exports.tweenMatrix = tweenMatrix;
+exports.frameStyles = frameStyles;
+const lerp = (a, b, t) => a + (b - a) * t;
+exports.lerp = lerp;
+// ---------- eases (createjs Ease.* by name, Animate's simple intensity, custom Bézier curves)
+const POWERS = { quad: 2, cubic: 3, quart: 4, quint: 5 };
+const bounceOut = (t) => (t < 1 / 2.75 ? 7.5625 * t * t : t < 2 / 2.75 ? 7.5625 * (t -= 1.5 / 2.75) * t + 0.75 : t < 2.5 / 2.75 ? 7.5625 * (t -= 2.25 / 2.75) * t + 0.9375 : 7.5625 * (t -= 2.625 / 2.75) * t + 0.984375);
+const NAMED = {
+    sineIn: (t) => 1 - Math.cos((t * Math.PI) / 2), sineOut: (t) => Math.sin((t * Math.PI) / 2), sineInOut: (t) => -0.5 * (Math.cos(Math.PI * t) - 1),
+    circIn: (t) => -(Math.sqrt(1 - t * t) - 1), circOut: (t) => Math.sqrt(1 - (t - 1) * (t - 1)),
+    circInOut: (t) => ((t *= 2) < 1 ? -0.5 * (Math.sqrt(1 - t * t) - 1) : 0.5 * (Math.sqrt(1 - (t -= 2) * t) + 1)),
+    backIn: (t) => t * t * (2.70158 * t - 1.70158), backOut: (t) => --t * t * (2.70158 * t + 1.70158) + 1,
+    backInOut: (t) => ((t *= 2) < 1 ? 0.5 * (t * t * (3.5949095 * t - 2.5949095)) : 0.5 * ((t -= 2) * t * (3.5949095 * t + 2.5949095) + 2)),
+    bounceOut, bounceIn: (t) => 1 - bounceOut(1 - t), bounceInOut: (t) => (t < 0.5 ? (1 - bounceOut(1 - t * 2)) * 0.5 : bounceOut(t * 2 - 1) * 0.5 + 0.5),
+    elasticIn: (t) => (t === 0 || t === 1 ? t : -(2 ** (10 * (t - 1))) * Math.sin(((t - 1 - 0.075) * 2 * Math.PI) / 0.3)),
+    elasticOut: (t) => (t === 0 || t === 1 ? t : 2 ** (-10 * t) * Math.sin(((t - 0.075) * 2 * Math.PI) / 0.3) + 1),
+    elasticInOut: (t) => (t === 0 || t === 1 ? t : (t *= 2) < 1 ? -0.5 * 2 ** (10 * (t - 1)) * Math.sin(((t - 1.1125) * 2 * Math.PI) / 0.45) : 2 ** (-10 * (t - 1)) * 0.5 * Math.sin(((t - 1.1125) * 2 * Math.PI) / 0.45) + 1),
+};
+/** Ease name in Animate's spelling ("EaseIn"/"Quad Out"…) → createjs name, or null. */
+function namedEase(method) {
+    const key = method.replace(/^ease/i, "").replace(/[\s_-]+/g, "").toLowerCase();
+    for (const [name, power] of Object.entries(POWERS)) {
+        if (!key.startsWith(name))
+            continue;
+        const dir = key.slice(name.length);
+        if (dir === "in")
+            return (t) => t ** power;
+        if (dir === "out")
+            return (t) => 1 - (1 - t) ** power;
+        if (dir === "inout")
+            return (t) => (t < 0.5 ? 0.5 * (2 * t) ** power : 1 - 0.5 * Math.abs((2 - 2 * t) ** power));
+    }
+    const found = Object.keys(NAMED).find((name) => name.toLowerCase() === key);
+    return found ? NAMED[found] : null;
+}
+function easeFunction(ease) {
+    if (!ease)
+        return (t) => t;
+    if (ease.custom && ease.custom.length >= 4) {
+        const p = ease.custom;
+        return (x) => {
+            for (let i = 0; i + 3 < p.length; i += 3) {
+                if (x > p[i + 3][0] && i + 6 < p.length)
+                    continue;
+                const [p0, p1, p2, p3] = [p[i], p[i + 1], p[i + 2], p[i + 3]];
+                const bx = (u) => (1 - u) ** 3 * p0[0] + 3 * (1 - u) ** 2 * u * p1[0] + 3 * (1 - u) * u * u * p2[0] + u ** 3 * p3[0];
+                let lo = 0, hi = 1;
+                for (let k = 0; k < 30; k += 1) {
+                    const mid = (lo + hi) / 2;
+                    if (bx(mid) < x)
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+                const u = (lo + hi) / 2;
+                return (1 - u) ** 3 * p0[1] + 3 * (1 - u) ** 2 * u * p1[1] + 3 * (1 - u) * u * u * p2[1] + u ** 3 * p3[1];
+            }
+            return x;
+        };
+    }
+    if (ease.method && ease.method !== "none") {
+        const named = namedEase(ease.method);
+        if (named)
+            return named;
+    }
+    // Animate publishes intensity -100 as createjs Ease.get(1) (ease out): the sign is flipped.
+    const a = Math.max(-1, Math.min(1, -(ease.intensity || 0) / 100));
+    if (!a)
+        return (t) => t;
+    return a < 0 ? (t) => t * (t * -a + 1 + a) : (t) => t * ((2 - t) * a + (1 - a));
+}
+/** The keyframe covering `frame` (and the one after it, when this one tweens into it). */
+function layerStateAt(layer, frame) {
+    const frames = layer.frames;
+    const index = frames.findIndex((f) => frame >= f.i && frame < f.i + f.d);
+    if (index < 0)
+        return null;
+    const key = frames[index], next = frames[index + 1];
+    return { key, next: next && next.i === key.i + key.d ? next : undefined, offset: frame - key.i, index };
+}
+/** 0…1 progress of the tween at this state, or null when the layer holds still. */
+function tweenProgress(state) {
+    const { key, next, offset } = state;
+    if (!key.tween || !next || offset <= 0)
+        return null;
+    return easeFunction(key.ease)(offset / key.d);
+}
+/** The frame a symbol instance shows, given how long its parent has been on this keyframe. */
+function innerFrame(el, offset, length) {
+    if (length <= 1)
+        return 0;
+    if (el.symbolType === "graphic") {
+        const f = el.first;
+        switch (el.loop) {
+            case "single frame": return Math.min(f, length - 1);
+            case "play once": return Math.min(f + offset, length - 1);
+            case "play once reverse": return Math.max(f - offset, 0);
+            case "loop reverse": return (((f - offset) % length) + length) % length;
+            default: return (f + offset) % length;
+        }
+    }
+    // Movie clips run their own timeline (a firstFrame the file may hold is ignored, as the player does); one carried on from a keyframe
+    // before (ops.ts carriedOn) starts where it had got to.
+    return ((el.carried || 0) + offset) % length;
+}
+// ---------- classic tween
+function decompose(m) {
+    const [a, b, c, d] = m;
+    return { sx: Math.hypot(a, b), sy: Math.hypot(c, d), ky: Math.atan2(b, a), kx: Math.atan2(-c, d) };
+}
+function angle(a0, a1, t, rot) {
+    let delta = a1 - a0;
+    while (delta > Math.PI)
+        delta -= 2 * Math.PI;
+    while (delta < -Math.PI)
+        delta += 2 * Math.PI;
+    if (rot?.[0] === "clockwise") {
+        if (delta < 0)
+            delta += 2 * Math.PI;
+        delta += 2 * Math.PI * rot[1];
+    }
+    if (rot?.[0] === "counter-clockwise") {
+        if (delta > 0)
+            delta -= 2 * Math.PI;
+        delta -= 2 * Math.PI * rot[1];
+    }
+    if (rot?.[0] === "none")
+        delta = 0;
+    return a0 + delta * t;
+}
+/** Interpolates two instance matrices about the transformation point, as a classic tween does. */
+function tweenMatrix(m0, m1, pivot, t, rot) {
+    const A = decompose(m0), B = decompose(m1);
+    const P0 = [m0[0] * pivot[0] + m0[2] * pivot[1] + m0[4], m0[1] * pivot[0] + m0[3] * pivot[1] + m0[5]];
+    const P1 = [m1[0] * pivot[0] + m1[2] * pivot[1] + m1[4], m1[1] * pivot[0] + m1[3] * pivot[1] + m1[5]];
+    const sx = (0, exports.lerp)(A.sx, B.sx, t), sy = (0, exports.lerp)(A.sy, B.sy, t);
+    const ky = angle(A.ky, B.ky, t, rot), kx = angle(A.kx, B.kx, t, rot);
+    const a = sx * Math.cos(ky), b = sx * Math.sin(ky), c = -sy * Math.sin(kx), d = sy * Math.cos(kx);
+    const px = (0, exports.lerp)(P0[0], P1[0], t), py = (0, exports.lerp)(P0[1], P1[1], t);
+    return [a, b, c, d, px - (a * pivot[0] + c * pivot[1]), py - (b * pivot[0] + d * pivot[1])];
+}
+const unique = (list) => { const seen = new Map(); list.forEach((s) => { const k = JSON.stringify(s); if (!seen.has(k))
+    seen.set(k, s); }); return [...seen.values()]; };
+const byIndex = (record) => Object.keys(record).map(Number).sort((a, b) => a - b).map((k) => record[k]);
+/** Fill / stroke styles of a keyframe's drawing objects together: shape-tween indices are into this list. */
+function frameStyles(elements) {
+    const shapes = elements.filter((e) => e.k === "shape");
+    const scale = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+    return {
+        fills: unique(shapes.flatMap((s) => byIndex(s.fillStyles))),
+        strokes: unique(shapes.flatMap((s) => byIndex(s.strokeStyles).map((style) => ({ ...style, w: style.w * scale(s.m) })))),
+    };
+}
+
+};
+defs["lib/native/shapeTween"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.matchShapes = matchShapes;
+exports.morphToShapes = morphToShapes;
+const evaluate_1 = require("lib/native/evaluate");
+const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+function segsOf(path, m) {
+    const out = [];
+    let x = 0, y = 0;
+    for (const c of path) {
+        if (c[0] === "M") {
+            [x, y] = apply(m, c[1], c[2]);
+            continue;
+        }
+        const [ex, ey] = apply(m, c[0] === "L" ? c[1] : c[3], c[0] === "L" ? c[2] : c[4]);
+        if (c[0] === "L")
+            out.push({ x0: x, y0: y, cx: (x + ex) / 2, cy: (y + ey) / 2, x1: ex, y1: ey, line: true });
+        else {
+            const [cx, cy] = apply(m, c[1], c[2]);
+            out.push({ x0: x, y0: y, cx, cy, x1: ex, y1: ey, line: false });
+        }
+        x = ex;
+        y = ey;
+    }
+    return out;
+}
+const reverse = (segs) => segs.slice().reverse().map((s) => ({ x0: s.x1, y0: s.y1, cx: s.cx, cy: s.cy, x1: s.x0, y1: s.y0, line: s.line }));
+const length = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
+function split(s) {
+    const ax = (s.x0 + s.cx) / 2, ay = (s.y0 + s.cy) / 2, bx = (s.cx + s.x1) / 2, by = (s.cy + s.y1) / 2;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2;
+    if (s.line) {
+        const lx = (s.x0 + s.x1) / 2, ly = (s.y0 + s.y1) / 2;
+        return [{ x0: s.x0, y0: s.y0, cx: (s.x0 + lx) / 2, cy: (s.y0 + ly) / 2, x1: lx, y1: ly, line: true }, { x0: lx, y0: ly, cx: (lx + s.x1) / 2, cy: (ly + s.y1) / 2, x1: s.x1, y1: s.y1, line: true }];
+    }
+    return [{ x0: s.x0, y0: s.y0, cx: ax, cy: ay, x1: mx, y1: my, line: false }, { x0: mx, y0: my, cx: bx, cy: by, x1: s.x1, y1: s.y1, line: false }];
+}
+/** Splits the longest curves until there are `count` of them. */
+function grow(segs, count) {
+    const out = segs.slice();
+    while (out.length < count) {
+        let at = 0;
+        for (let i = 1; i < out.length; i += 1)
+            if (length(out[i]) > length(out[at]))
+                at = i;
+        out.splice(at, 1, ...split(out[at]));
+    }
+    return out;
+}
+const areaOf = (segs) => segs.reduce((sum, s) => sum + (s.x0 * s.y1 - s.x1 * s.y0) / 2, 0);
+function contoursOf(elements) {
+    const styles = (0, evaluate_1.frameStyles)(elements);
+    const out = [];
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const add = (paths, m, kind, style) => {
+        // Each sub-outline (a path can hold several, started by a move) is matched on its own.
+        const subs = paths.flatMap((path) => { const out = []; for (const c of path) {
+            if (c[0] === "M")
+                out.push([c]);
+            else
+                out[out.length - 1]?.push(c);
+        } return out; });
+        for (const path of subs) {
+            const segs = segsOf(path, m);
+            if (!segs.length)
+                continue;
+            const pts = segs.map((s) => [s.x0, s.y0]);
+            const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+            const closed = Math.hypot(segs[0].x0 - segs[segs.length - 1].x1, segs[0].y0 - segs[segs.length - 1].y1) < 0.05;
+            out.push({ segs, style, kind, area: areaOf(segs), cx, cy, closed });
+        }
+    };
+    for (const el of elements) {
+        if (el.k !== "shape")
+            continue;
+        for (const f of el.fills)
+            add(f.paths, el.m, "fill", styles.fills.findIndex((s) => same(s, f.style)));
+        for (const s of el.strokes)
+            add(s.paths, el.m, "stroke", styles.strokes.findIndex((x) => same(x, { ...s.style, w: s.style.w * scaleOf(el.m) })));
+    }
+    return out;
+}
+/** The segment list of B laid over A: same direction, same count, best start point. */
+function align(a, b) {
+    let sb = b.segs;
+    if (a.closed && b.closed) {
+        if (Math.sign(a.area) !== Math.sign(b.area))
+            sb = reverse(sb);
+    }
+    else {
+        const d = (p, q) => Math.hypot(p.x0 - q.x0, p.y0 - q.y0);
+        const keep = d(a.segs[0], sb[0]) + Math.hypot(a.segs[a.segs.length - 1].x1 - sb[sb.length - 1].x1, a.segs[a.segs.length - 1].y1 - sb[sb.length - 1].y1);
+        const flip = reverse(sb);
+        const flipped = d(a.segs[0], flip[0]) + Math.hypot(a.segs[a.segs.length - 1].x1 - flip[flip.length - 1].x1, a.segs[a.segs.length - 1].y1 - flip[flip.length - 1].y1);
+        if (flipped < keep)
+            sb = flip;
+    }
+    // Animate's count is about a + b − 1: both outlines are cut where the other has a corner (matched by the share of the outline's length
+    // travelled), so no corner of either is lost. For a closed pair the start of B is the corner that makes the vertices lie closest together.
+    const turns = a.closed && b.closed ? sb.length : 1;
+    let best = null, bestCost = Infinity;
+    for (let r = 0; r < turns; r += 1) {
+        const rotated = r ? [...sb.slice(r), ...sb.slice(0, r)] : sb;
+        // Outlines with the same number of curves are paired curve for curve (as Animate does); others are cut at each other's corners.
+        const [A, B] = a.segs.length === rotated.length ? [a.segs, rotated] : meet(a.segs, rotated);
+        let cost = 0;
+        for (let i = 0; i < A.length; i += 1)
+            cost += (A[i].x0 - B[i].x0) ** 2 + (A[i].y0 - B[i].y0) ** 2;
+        if (cost < bestCost) {
+            bestCost = cost;
+            best = [A, B];
+        }
+    }
+    return best;
+}
+/** Where each segment starts, as the share (0…1) of the outline's length travelled. */
+function starts(segs) {
+    const total = segs.reduce((n, s) => n + length(s), 0) || 1;
+    let run = 0;
+    return segs.map((s) => { const at = run / total; run += length(s); return at; });
+}
+/** One segment cut at fractions (0…1, rising) of its own length. */
+function cut(s, at) {
+    const out = [];
+    let rest = s, done = 0;
+    for (const f of at) {
+        const local = (f - done) / (1 - done);
+        if (!(local > 1e-6 && local < 1 - 1e-6))
+            continue;
+        const ax = rest.x0 + (rest.cx - rest.x0) * local, ay = rest.y0 + (rest.cy - rest.y0) * local;
+        const bx = rest.cx + (rest.x1 - rest.cx) * local, by = rest.cy + (rest.y1 - rest.cy) * local;
+        const mx = ax + (bx - ax) * local, my = ay + (by - ay) * local;
+        if (rest.line) {
+            const lx = rest.x0 + (rest.x1 - rest.x0) * local, ly = rest.y0 + (rest.y1 - rest.y0) * local;
+            out.push({ x0: rest.x0, y0: rest.y0, cx: (rest.x0 + lx) / 2, cy: (rest.y0 + ly) / 2, x1: lx, y1: ly, line: true });
+            rest = { x0: lx, y0: ly, cx: (lx + rest.x1) / 2, cy: (ly + rest.y1) / 2, x1: rest.x1, y1: rest.y1, line: true };
+        }
+        else {
+            out.push({ x0: rest.x0, y0: rest.y0, cx: ax, cy: ay, x1: mx, y1: my, line: false });
+            rest = { x0: mx, y0: my, cx: bx, cy: by, x1: rest.x1, y1: rest.y1, line: false };
+        }
+        done = f;
+    }
+    out.push(rest);
+    return out;
+}
+/** Both outlines cut at each other's corners: the same number of curves, each pair covering the same share of the outline. */
+function meet(a, b) {
+    const ua = starts(a), ub = starts(b);
+    const all = [];
+    for (const u of [...ua, ...ub].sort((x, y) => x - y))
+        if (!all.length || u - all[all.length - 1] > 1e-4)
+            all.push(u);
+    const pieces = (segs, u) => segs.flatMap((s, i) => {
+        const lo = u[i], hi = i + 1 < u.length ? u[i + 1] : 1;
+        const inside = all.filter((v) => v > lo + 2e-4 && v < hi - 2e-4).map((v) => (v - lo) / (hi - lo));
+        return cut(s, inside);
+    });
+    const A = pieces(a, ua), B = pieces(b, ub);
+    const n = Math.max(A.length, B.length);
+    return [grow(A, n), grow(B, n)];
+}
+const collapsed = (segs, cx, cy) => segs.map((s) => ({ x0: cx, y0: cy, cx, cy, x1: cx, y1: cy, line: s.line }));
+function segment(a, b, f1, f2, s1, s2) {
+    return {
+        a: [a[0].x0, a[0].y0], b: [b[0].x0, b[0].y0], f1, f2, s1, s2,
+        curves: a.map((p, i) => [p.line && b[i].line ? 1 : 0, p.cx, p.cy, p.x1, p.y1, b[i].cx, b[i].cy, b[i].x1, b[i].y1]),
+    };
+}
+/** The matched curves for a shape tween from keyframe `from` to keyframe `to` (Animate's MorphShape, recomputed). */
+function matchShapes(from, to) {
+    const A = contoursOf(from), B = contoursOf(to);
+    const out = [];
+    const free = new Set(B.map((_, i) => i));
+    const mark = (c, v) => (c.kind === "fill" ? [v, -1] : [-1, v]);
+    for (const a of A.slice().sort((x, y) => Math.abs(y.area) - Math.abs(x.area))) {
+        let best = -1, bestCost = Infinity;
+        for (const i of free) {
+            const b = B[i];
+            if (b.kind !== a.kind)
+                continue;
+            // The same style is preferred, but an outline whose fill changed between the keys is still the same outline.
+            const cost = Math.hypot(a.cx - b.cx, a.cy - b.cy) + 0.5 * Math.abs(Math.sqrt(Math.abs(a.area)) - Math.sqrt(Math.abs(b.area))) + (b.style === a.style ? 0 : 40);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = i;
+            }
+        }
+        if (best < 0) {
+            // No partner: shrink to its own centre.
+            const [f1, s1] = mark(a, a.style);
+            out.push(segment(a.segs, collapsed(a.segs, a.cx, a.cy), f1, a.kind === "fill" ? a.style : -1, s1, a.kind === "stroke" ? a.style : -1));
+            continue;
+        }
+        free.delete(best);
+        const [sa, sb] = align(a, B[best]);
+        out.push(a.kind === "fill" ? segment(sa, sb, a.style, B[best].style, -1, -1) : segment(sa, sb, -1, -1, a.style, B[best].style));
+    }
+    // Outlines only the second key has grow out of their own centre, in the first key's style when it has one like it.
+    for (const i of free) {
+        const b = B[i];
+        const style = Math.max(0, Math.min(b.style, (b.kind === "fill" ? (0, evaluate_1.frameStyles)(from).fills.length : (0, evaluate_1.frameStyles)(from).strokes.length) - 1));
+        const base = collapsed(b.segs, b.cx, b.cy);
+        out.push(b.kind === "fill" ? segment(base, b.segs, style, b.style, -1, -1) : segment(base, b.segs, -1, -1, style, b.style));
+    }
+    return out;
+}
+// ---------- what a shape tween shows at t, as ordinary artwork
+const mix = (a, b, t) => {
+    if (a.t !== "solid" || b.t !== "solid")
+        return a;
+    const c = (s, i) => parseInt(s.replace("#", "").slice(i, i + 2), 16);
+    const color = "#" + [0, 2, 4].map((i) => Math.round((0, evaluate_1.lerp)(c(a.color, i), c(b.color, i), t)).toString(16).padStart(2, "0")).join("").toUpperCase();
+    return { t: "solid", color, alpha: (0, evaluate_1.lerp)(a.alpha, b.alpha, t) };
+};
+/** The tweened artwork at progress t (0…1) between `key` and `next`: what F6 inside a shape tween turns into a keyframe. */
+function morphToShapes(key, next, t) {
+    const A = (0, evaluate_1.frameStyles)(key.elements), B = (0, evaluate_1.frameStyles)(next.elements);
+    const fills = new Map();
+    const strokes = new Map();
+    for (const seg of key.morph || []) {
+        const path = [["M", (0, evaluate_1.lerp)(seg.a[0], seg.b[0], t), (0, evaluate_1.lerp)(seg.a[1], seg.b[1], t)]];
+        for (const c of seg.curves) {
+            const x = (0, evaluate_1.lerp)(c[3], c[7], t), y = (0, evaluate_1.lerp)(c[4], c[8], t);
+            path.push(c[0] ? ["L", x, y] : ["Q", (0, evaluate_1.lerp)(c[1], c[5], t), (0, evaluate_1.lerp)(c[2], c[6], t), x, y]);
+        }
+        const fa = A.fills[seg.f1];
+        if (fa) {
+            const style = mix(fa, B.fills[seg.f2] || fa, t), k = JSON.stringify(style);
+            (fills.get(k) || fills.set(k, { style, paths: [] }).get(k)).paths.push(path);
+            continue;
+        }
+        const sa = A.strokes[seg.s1];
+        if (!sa)
+            continue;
+        const sb = B.strokes[seg.s2] || sa;
+        const style = { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t), fill: mix(sa.fill, sb.fill, t) }, k = JSON.stringify(style);
+        (strokes.get(k) || strokes.set(k, { style, paths: [] }).get(k)).paths.push(path);
+    }
+    const fillList = [...fills.values()], strokeList = [...strokes.values()];
+    const shape = {
+        k: "shape", m: [1, 0, 0, 1, 0, 0], fills: fillList, strokes: strokeList,
+        fillStyles: Object.fromEntries(fillList.map((f, i) => [i + 1, f.style])),
+        strokeStyles: Object.fromEntries(strokeList.map((s, i) => [i + 1, s.style])),
+    };
+    return [shape];
+}
+
+};
+defs["lib/native/names"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.layerKey = void 0;
+exports.autoNames = autoNames;
+exports.autoNameAt = autoNameAt;
+const nameOf = (count) => (count === 0 ? "instance" : `instance_${count}`);
+/** Layers are found by name and, for repeated names, by which one of them it is. */
+/** A layer's name as the file has it: a renamed layer keeps its file name here; a layer the file does not have has "" (it matches nothing). */
+const fileNameOf = (layer) => layer.fileName ?? layer.name;
+const layerKey = (layers, index) => {
+    const name = fileNameOf(layers[index]);
+    let nth = 0;
+    for (let i = 0; i < index; i += 1)
+        if (fileNameOf(layers[i]) === name)
+            nth += 1;
+    return `${name}\u0000${nth}`;
+};
+exports.layerKey = layerKey;
+function autoNames(timeline) {
+    const out = new Map();
+    let count = 0;
+    timeline.layers.forEach((layer, index) => {
+        // (A layer a character fix made is not in the file: it names nothing.)
+        if (layer.type === "folder" || layer.moved)
+            return;
+        const rows = [];
+        let prev, prevKey;
+        for (const k of layer.frames) {
+            // The same symbol carrying on from the keyframe before (no gap) is the same instance.
+            const continues = !!prevKey && prevKey.i + prevKey.d === k.i;
+            const names = k.elements.map((el, e) => {
+                if (el.k !== "instance")
+                    return "";
+                const before = continues ? prevKey.elements[e] : undefined;
+                return before?.k === "instance" && before.item === el.item && prev?.names[e] ? prev.names[e] : nameOf(count++);
+            });
+            const row = { i: k.i, names };
+            rows.push(row);
+            prev = row;
+            prevKey = k;
+        }
+        out.set((0, exports.layerKey)(timeline.layers, index), rows);
+    });
+    return out;
+}
+/** The player's name for element `e` of the keyframe showing at `i` on a layer: the last original keyframe at or before it (an F6 copy is the same instance). */
+function autoNameAt(names, key, i, e) {
+    const rows = names?.get(key);
+    if (!rows)
+        return "";
+    let row;
+    for (const r of rows)
+        if (r.i <= i)
+            row = r;
+        else
+            break;
+    return row?.names[e] ?? "";
+}
+
+};
 defs["lib/native/loadDoc"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.nativeDocUrls = void 0;
 exports.loadNativeFromBlob = loadNativeFromBlob;
+exports.forgetKeptDoc = forgetKeptDoc;
+exports.primeNativeDoc = primeNativeDoc;
+exports.readNativeDoc = readNativeDoc;
 exports.loadNativeDoc = loadNativeDoc;
 exports.findFlaUrl = findFlaUrl;
 /**
@@ -3895,6 +5055,7 @@ exports.findFlaUrl = findFlaUrl;
 const xfl_1 = require("lib/fla/xfl");
 const bitmaps_1 = require("lib/fla/bitmaps");
 const render_1 = require("lib/native/render");
+const fixes_1 = require("lib/native/fixes");
 const cache = new Map();
 async function loadNativeFromBlob(blob, name, onProgress) {
     return loadedFrom(await (0, xfl_1.readFla)(blob, name, onProgress));
@@ -3979,6 +5140,44 @@ const noteLoad = (url, kept, ms, doc) => {
     // How many library symbols are still not read (readFla reads them when first used; keepDoc reads the rest when idle).
     (w.__CBS_FLA_UNREAD__ || (w.__CBS_FLA_UNREAD__ = {}))[url] = () => Number(doc.symbols.unreadCount ?? 0);
 };
+/** The fixes file next to a .fla ("" when there is none). */
+async function fixesTextOf(flaUrl) {
+    try {
+        const response = await fetch(`${flaUrl.slice(0, flaUrl.lastIndexOf("/") + 1)}${fixes_1.FIXES_FILE}`, { cache: "no-store" });
+        return response.ok ? await response.text() : "";
+    }
+    catch {
+        return "";
+    }
+}
+const hashOf = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1)
+    h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+/** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
+async function forgetKeptDoc(url) {
+    const db = await keptDocs();
+    try {
+        db?.transaction(STORE, "readwrite").objectStore(STORE).delete(url);
+    }
+    catch { /* read again next time anyway (the key has the fixes) */ }
+}
+/** A frame worker (lib/scene/frameWorker.ts): the document the page read, used as this page's own for `url` (a worker cannot read the .fla). */
+function primeNativeDoc(url, loaded) {
+    cache.set(url, Promise.resolve(loaded));
+}
+/** The addresses of the documents this page has read or is reading (for frame workers). */
+const nativeDocUrls = () => [...cache.keys()];
+exports.nativeDocUrls = nativeDocUrls;
+/** The page's read document of `url` when it has one (for frame workers: lib/scene/framePool.ts), else null. Its symbols are all read first. */
+async function readNativeDoc(url) {
+    const found = cache.get(url);
+    if (!found)
+        return null;
+    const loaded = await found.catch(() => null);
+    if (!loaded)
+        return null;
+    loaded.doc.symbols.readMore?.(); // every symbol not read yet
+    return loaded;
+}
 function loadNativeDoc(url, onProgress) {
     let found = cache.get(url);
     if (!found) {
@@ -3993,17 +5192,22 @@ function loadNativeDoc(url, onProgress) {
                 name = decodeURIComponent(file);
             }
             catch { /* keep the raw name */ }
-            // The same file (size and date) read by the same code: the kept document.
+            // The character's fixes (Auto rig "Move up", lib/native/fixes), kept next to its .fla.
+            const fixesText = await fixesTextOf(url);
+            const fixes = (0, fixes_1.parseFixes)(fixesText || "{}");
+            // The same file (size and date) read by the same code, with the same fixes: the kept document.
             const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
-            const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}` : "";
+            const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
             const kept = key ? await keptDoc(url, key) : null;
             if (kept) {
                 response.body?.cancel().catch(() => undefined);
+                (0, fixes_1.fixDocument)(kept, fixes);
                 const loaded = await loadedFrom(kept);
                 noteLoad(url, true, performance.now() - started, kept);
                 return loaded;
             }
             const doc = await (0, xfl_1.readFla)(await response.blob(), name, onProgress);
+            (0, fixes_1.fixDocument)(doc, fixes);
             if (key)
                 keepDoc(url, key, doc);
             const loaded = await loadedFrom(doc);
@@ -4752,6 +5956,14 @@ const rgba = (color, alpha) => {
     const h = color.replace("#", "");
     return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${alpha})`;
 };
+/** A solid fill's colour as the canvas takes it, worked out once per fill (fills are drawn every frame). */
+const solidCss = new WeakMap();
+const cssOf = (style) => {
+    let css = solidCss.get(style);
+    if (css === undefined)
+        solidCss.set(style, css = rgba(style.color, style.alpha));
+    return css;
+};
 function mixFill(a, b, t) {
     if (a.t !== "solid" || b.t !== "solid")
         return a;
@@ -4777,7 +5989,7 @@ const svgD = (cmds) => cmds.map((c) => (c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNu
 const svgAlpha = (name, a) => (a < 0.999 ? ` ${name}="${svgNum(Math.max(0, a))}"` : "");
 function paint(ctx, style, path, rule, stroke = false) {
     if (style.t === "solid") {
-        const colour = rgba(style.color, style.alpha);
+        const colour = cssOf(style);
         if (stroke) {
             ctx.strokeStyle = colour;
             ctx.stroke(path);
@@ -4805,6 +6017,7 @@ function paint(ctx, style, path, rule, stroke = false) {
     ctx.fillRect(-R * 50, -R * 50, R * 100, R * 100);
     ctx.restore();
 }
+const isPlainMatrix = (m) => m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
 function strokeSetup(ctx, s, width = s.w) {
     ctx.lineWidth = Math.max(width, 0.05);
     ctx.lineCap = CAPS[s.caps] || "round";
@@ -4848,6 +6061,8 @@ class NativeRenderer {
         /** Library items whose Animate class is not their own name (a pose called "Symbol 1" that the player knows as "Sardar_01"). */
         this.classes = new Map();
         this.exportClasses = null;
+        this.rulesWhole = false;
+        this.rulesSets = new Map();
         this.partEdits = new Map();
         this.partBase = null;
         /** The player's stage size (the units part offsets are in); the box it is shown in is 720 × 960. */
@@ -5053,7 +6268,11 @@ class NativeRenderer {
         const out = parsed && this.rules.length ? (0, colour_1.mapColour)(parsed, (0, colour_2.rulesAt)(this.rules, trail, part), stroke) : null;
         return out ? (0, colour_1.hexOf)(out) : color;
     }
-    setColourRules(list) { this.rules = (0, colour_2.prepareRules)(list); }
+    setColourRules(list) {
+        this.rules = (0, colour_2.prepareRules)(list);
+        this.rulesWhole = this.rules.every((rule) => !rule.scope || rule.scope === "*");
+        this.rulesSets = new Map();
+    }
     classFor(item) { return this.classes.get(item) ?? this.exportClassOf(item); }
     /**
      * The class Animate's HTML5 export gives a library symbol: its Linkage class, else its name without spaces and signs. Symbols whose
@@ -5104,7 +6323,18 @@ class NativeRenderer {
         }
         return out.length ? `@${this.classFor(item)}/${out.join("+")}` : null;
     }
-    rulesHere() { return this.rules.length ? (0, colour_2.rulesAt)(this.rules, this.trail, this.partOf(this.inside[0], this.trail)) : this.rules; }
+    /** The rules for the shape drawn now. When they all cover the whole character (the usual case) they are the same array every time;
+     *  otherwise the same set of rules is the same array too, so what they make of each fill is kept (colour.ts recolourFill). */
+    rulesHere() {
+        if (!this.rules.length || this.rulesWhole)
+            return this.rules;
+        const found = (0, colour_2.rulesAt)(this.rules, this.trail, this.partOf(this.inside[0], this.trail));
+        const key = found.map((rule) => this.rules.indexOf(rule)).join(",");
+        let kept = this.rulesSets.get(key);
+        if (!kept)
+            this.rulesSets.set(key, kept = found);
+        return kept;
+    }
     /** The part edits to draw with (by rig part key); only parts that change something are kept. */
     setPartEdits(edits) {
         this.partEdits = new Map(Object.entries(edits || {}).filter(([, o]) => o && (o.visible === false || o.swapSymbol || !(0, exports.isIdentity)(o))));
@@ -5683,6 +6913,15 @@ class NativeRenderer {
     }
     /** Art-brush pictures must be decoded before the first draw that uses them. */
     async loadBrushes(brushes = this.doc.brushes) {
+        // A frame worker (lib/scene/frameWorker.ts): the page's own decoded pictures of the brushes.
+        if (typeof Image === "undefined") {
+            for (const id of Object.keys(brushes)) {
+                const given = this.assets.brushes?.get(id);
+                if (given)
+                    this.brushImages.set(id, given);
+            }
+            return;
+        }
         await Promise.all(Object.entries(brushes).map(([id, brush]) => new Promise((done) => {
             if (!brush.svg)
                 return done();
@@ -5746,17 +6985,24 @@ class NativeRenderer {
             return;
         }
         const rules = this.rulesHere();
-        ctx.save();
-        ctx.transform(...el.m);
-        el.fills.forEach((f, i) => paint(ctx, (0, colour_2.recolourFill)(f.style, rules, false), cached.fills[i], "evenodd"));
-        el.strokes.forEach((s0, i) => {
-            const s = { ...s0, style: (0, colour_2.recolourStroke)(s0.style, rules) };
-            if (s.style.brush && s.paths.every((c) => this.drawBrush(ctx, s.style, c[0][1], c[0][2], ...lastPoint(c))))
-                return;
-            strokeSetup(ctx, s.style);
-            paint(ctx, s.style.fill, cached.strokes[i], null, true);
-        });
-        ctx.restore();
+        // A shape with no transform of its own is drawn as it is: no save / restore of the whole canvas state for it (each paint sets the
+        // colour and line it uses, so nothing it sets is relied on after it).
+        const own = !isPlainMatrix(el.m);
+        if (own) {
+            ctx.save();
+            ctx.transform(...el.m);
+        }
+        for (let i = 0; i < el.fills.length; i += 1)
+            paint(ctx, (0, colour_2.recolourFill)(el.fills[i].style, rules, false), cached.fills[i], "evenodd");
+        for (let i = 0; i < el.strokes.length; i += 1) {
+            const s0 = el.strokes[i], style = (0, colour_2.recolourStroke)(s0.style, rules);
+            if (style.brush && s0.paths.every((c) => this.drawBrush(ctx, style, c[0][1], c[0][2], ...lastPoint(c))))
+                continue;
+            strokeSetup(ctx, style);
+            paint(ctx, style.fill, cached.strokes[i], null, true);
+        }
+        if (own)
+            ctx.restore();
         this.stats.shapes += 1;
     }
     stylesOf(key) {
@@ -5827,6 +7073,9 @@ class NativeRenderer {
         this.stats.morphs += 1;
     }
     drawElement(ctx, el, offset, override, autoName = "") {
+        // Moved up out of here (lib/native/fixes): drawn by its own layer in the symbol above.
+        if (el.k === "instance" && el.movedUp)
+            return;
         const only = this.onlyState(el, autoName);
         if (only === "skip")
             return;
@@ -6215,10 +7464,23 @@ function recolourStop(color, alpha, rules, isStroke) {
     const out = parsed && mapColour({ ...parsed, a: alpha }, rules, isStroke);
     return out ? [hexString(out), out.a] : [color, alpha];
 }
-/** A fill (or a stroke's fill) through the rules: the same object back when nothing changes. */
+// A fill through the same rules is the same every time it is drawn: kept by rules (the array itself), stroke or fill, then by fill.
+const recoloured = new WeakMap();
+/** A fill (or a stroke's fill) through the rules: the same object back when nothing changes (and the same new one every time when it does). */
 function recolourFill(style, rules, isStroke) {
     if (!rules.length)
         return style;
+    let kept = recoloured.get(rules);
+    if (!kept)
+        recoloured.set(rules, kept = [new WeakMap(), new WeakMap()]);
+    const byFill = kept[isStroke ? 1 : 0], found = byFill.get(style);
+    if (found)
+        return found;
+    const made = recolourFillNow(style, rules, isStroke);
+    byFill.set(style, made);
+    return made;
+}
+function recolourFillNow(style, rules, isStroke) {
     if (style.t === "solid") {
         const [color, alpha] = recolourStop(style.color, style.alpha, rules, isStroke);
         return color === style.color && alpha === style.alpha ? style : { ...style, color, alpha };
@@ -6237,229 +7499,6 @@ const recolourStroke = (style, rules) => {
     return fill === style.fill ? style : { ...style, fill };
 };
 exports.recolourStroke = recolourStroke;
-
-};
-defs["lib/native/names"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.layerKey = void 0;
-exports.autoNames = autoNames;
-exports.autoNameAt = autoNameAt;
-const nameOf = (count) => (count === 0 ? "instance" : `instance_${count}`);
-/** Layers are found by name and, for repeated names, by which one of them it is. */
-/** A layer's name as the file has it: a renamed layer keeps its file name here; a layer the file does not have has "" (it matches nothing). */
-const fileNameOf = (layer) => layer.fileName ?? layer.name;
-const layerKey = (layers, index) => {
-    const name = fileNameOf(layers[index]);
-    let nth = 0;
-    for (let i = 0; i < index; i += 1)
-        if (fileNameOf(layers[i]) === name)
-            nth += 1;
-    return `${name}\u0000${nth}`;
-};
-exports.layerKey = layerKey;
-function autoNames(timeline) {
-    const out = new Map();
-    let count = 0;
-    timeline.layers.forEach((layer, index) => {
-        if (layer.type === "folder")
-            return;
-        const rows = [];
-        let prev, prevKey;
-        for (const k of layer.frames) {
-            // The same symbol carrying on from the keyframe before (no gap) is the same instance.
-            const continues = !!prevKey && prevKey.i + prevKey.d === k.i;
-            const names = k.elements.map((el, e) => {
-                if (el.k !== "instance")
-                    return "";
-                const before = continues ? prevKey.elements[e] : undefined;
-                return before?.k === "instance" && before.item === el.item && prev?.names[e] ? prev.names[e] : nameOf(count++);
-            });
-            const row = { i: k.i, names };
-            rows.push(row);
-            prev = row;
-            prevKey = k;
-        }
-        out.set((0, exports.layerKey)(timeline.layers, index), rows);
-    });
-    return out;
-}
-/** The player's name for element `e` of the keyframe showing at `i` on a layer: the last original keyframe at or before it (an F6 copy is the same instance). */
-function autoNameAt(names, key, i, e) {
-    const rows = names?.get(key);
-    if (!rows)
-        return "";
-    let row;
-    for (const r of rows)
-        if (r.i <= i)
-            row = r;
-        else
-            break;
-    return row?.names[e] ?? "";
-}
-
-};
-defs["lib/native/evaluate"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.lerp = void 0;
-exports.easeFunction = easeFunction;
-exports.layerStateAt = layerStateAt;
-exports.tweenProgress = tweenProgress;
-exports.innerFrame = innerFrame;
-exports.tweenMatrix = tweenMatrix;
-exports.frameStyles = frameStyles;
-const lerp = (a, b, t) => a + (b - a) * t;
-exports.lerp = lerp;
-// ---------- eases (createjs Ease.* by name, Animate's simple intensity, custom Bézier curves)
-const POWERS = { quad: 2, cubic: 3, quart: 4, quint: 5 };
-const bounceOut = (t) => (t < 1 / 2.75 ? 7.5625 * t * t : t < 2 / 2.75 ? 7.5625 * (t -= 1.5 / 2.75) * t + 0.75 : t < 2.5 / 2.75 ? 7.5625 * (t -= 2.25 / 2.75) * t + 0.9375 : 7.5625 * (t -= 2.625 / 2.75) * t + 0.984375);
-const NAMED = {
-    sineIn: (t) => 1 - Math.cos((t * Math.PI) / 2), sineOut: (t) => Math.sin((t * Math.PI) / 2), sineInOut: (t) => -0.5 * (Math.cos(Math.PI * t) - 1),
-    circIn: (t) => -(Math.sqrt(1 - t * t) - 1), circOut: (t) => Math.sqrt(1 - (t - 1) * (t - 1)),
-    circInOut: (t) => ((t *= 2) < 1 ? -0.5 * (Math.sqrt(1 - t * t) - 1) : 0.5 * (Math.sqrt(1 - (t -= 2) * t) + 1)),
-    backIn: (t) => t * t * (2.70158 * t - 1.70158), backOut: (t) => --t * t * (2.70158 * t + 1.70158) + 1,
-    backInOut: (t) => ((t *= 2) < 1 ? 0.5 * (t * t * (3.5949095 * t - 2.5949095)) : 0.5 * ((t -= 2) * t * (3.5949095 * t + 2.5949095) + 2)),
-    bounceOut, bounceIn: (t) => 1 - bounceOut(1 - t), bounceInOut: (t) => (t < 0.5 ? (1 - bounceOut(1 - t * 2)) * 0.5 : bounceOut(t * 2 - 1) * 0.5 + 0.5),
-    elasticIn: (t) => (t === 0 || t === 1 ? t : -(2 ** (10 * (t - 1))) * Math.sin(((t - 1 - 0.075) * 2 * Math.PI) / 0.3)),
-    elasticOut: (t) => (t === 0 || t === 1 ? t : 2 ** (-10 * t) * Math.sin(((t - 0.075) * 2 * Math.PI) / 0.3) + 1),
-    elasticInOut: (t) => (t === 0 || t === 1 ? t : (t *= 2) < 1 ? -0.5 * 2 ** (10 * (t - 1)) * Math.sin(((t - 1.1125) * 2 * Math.PI) / 0.45) : 2 ** (-10 * (t - 1)) * 0.5 * Math.sin(((t - 1.1125) * 2 * Math.PI) / 0.45) + 1),
-};
-/** Ease name in Animate's spelling ("EaseIn"/"Quad Out"…) → createjs name, or null. */
-function namedEase(method) {
-    const key = method.replace(/^ease/i, "").replace(/[\s_-]+/g, "").toLowerCase();
-    for (const [name, power] of Object.entries(POWERS)) {
-        if (!key.startsWith(name))
-            continue;
-        const dir = key.slice(name.length);
-        if (dir === "in")
-            return (t) => t ** power;
-        if (dir === "out")
-            return (t) => 1 - (1 - t) ** power;
-        if (dir === "inout")
-            return (t) => (t < 0.5 ? 0.5 * (2 * t) ** power : 1 - 0.5 * Math.abs((2 - 2 * t) ** power));
-    }
-    const found = Object.keys(NAMED).find((name) => name.toLowerCase() === key);
-    return found ? NAMED[found] : null;
-}
-function easeFunction(ease) {
-    if (!ease)
-        return (t) => t;
-    if (ease.custom && ease.custom.length >= 4) {
-        const p = ease.custom;
-        return (x) => {
-            for (let i = 0; i + 3 < p.length; i += 3) {
-                if (x > p[i + 3][0] && i + 6 < p.length)
-                    continue;
-                const [p0, p1, p2, p3] = [p[i], p[i + 1], p[i + 2], p[i + 3]];
-                const bx = (u) => (1 - u) ** 3 * p0[0] + 3 * (1 - u) ** 2 * u * p1[0] + 3 * (1 - u) * u * u * p2[0] + u ** 3 * p3[0];
-                let lo = 0, hi = 1;
-                for (let k = 0; k < 30; k += 1) {
-                    const mid = (lo + hi) / 2;
-                    if (bx(mid) < x)
-                        lo = mid;
-                    else
-                        hi = mid;
-                }
-                const u = (lo + hi) / 2;
-                return (1 - u) ** 3 * p0[1] + 3 * (1 - u) ** 2 * u * p1[1] + 3 * (1 - u) * u * u * p2[1] + u ** 3 * p3[1];
-            }
-            return x;
-        };
-    }
-    if (ease.method && ease.method !== "none") {
-        const named = namedEase(ease.method);
-        if (named)
-            return named;
-    }
-    // Animate publishes intensity -100 as createjs Ease.get(1) (ease out): the sign is flipped.
-    const a = Math.max(-1, Math.min(1, -(ease.intensity || 0) / 100));
-    if (!a)
-        return (t) => t;
-    return a < 0 ? (t) => t * (t * -a + 1 + a) : (t) => t * ((2 - t) * a + (1 - a));
-}
-/** The keyframe covering `frame` (and the one after it, when this one tweens into it). */
-function layerStateAt(layer, frame) {
-    const frames = layer.frames;
-    const index = frames.findIndex((f) => frame >= f.i && frame < f.i + f.d);
-    if (index < 0)
-        return null;
-    const key = frames[index], next = frames[index + 1];
-    return { key, next: next && next.i === key.i + key.d ? next : undefined, offset: frame - key.i, index };
-}
-/** 0…1 progress of the tween at this state, or null when the layer holds still. */
-function tweenProgress(state) {
-    const { key, next, offset } = state;
-    if (!key.tween || !next || offset <= 0)
-        return null;
-    return easeFunction(key.ease)(offset / key.d);
-}
-/** The frame a symbol instance shows, given how long its parent has been on this keyframe. */
-function innerFrame(el, offset, length) {
-    if (length <= 1)
-        return 0;
-    if (el.symbolType === "graphic") {
-        const f = el.first;
-        switch (el.loop) {
-            case "single frame": return Math.min(f, length - 1);
-            case "play once": return Math.min(f + offset, length - 1);
-            case "play once reverse": return Math.max(f - offset, 0);
-            case "loop reverse": return (((f - offset) % length) + length) % length;
-            default: return (f + offset) % length;
-        }
-    }
-    // Movie clips run their own timeline (a firstFrame the file may hold is ignored, as the player does); one carried on from a keyframe
-    // before (ops.ts carriedOn) starts where it had got to.
-    return ((el.carried || 0) + offset) % length;
-}
-// ---------- classic tween
-function decompose(m) {
-    const [a, b, c, d] = m;
-    return { sx: Math.hypot(a, b), sy: Math.hypot(c, d), ky: Math.atan2(b, a), kx: Math.atan2(-c, d) };
-}
-function angle(a0, a1, t, rot) {
-    let delta = a1 - a0;
-    while (delta > Math.PI)
-        delta -= 2 * Math.PI;
-    while (delta < -Math.PI)
-        delta += 2 * Math.PI;
-    if (rot?.[0] === "clockwise") {
-        if (delta < 0)
-            delta += 2 * Math.PI;
-        delta += 2 * Math.PI * rot[1];
-    }
-    if (rot?.[0] === "counter-clockwise") {
-        if (delta > 0)
-            delta -= 2 * Math.PI;
-        delta -= 2 * Math.PI * rot[1];
-    }
-    if (rot?.[0] === "none")
-        delta = 0;
-    return a0 + delta * t;
-}
-/** Interpolates two instance matrices about the transformation point, as a classic tween does. */
-function tweenMatrix(m0, m1, pivot, t, rot) {
-    const A = decompose(m0), B = decompose(m1);
-    const P0 = [m0[0] * pivot[0] + m0[2] * pivot[1] + m0[4], m0[1] * pivot[0] + m0[3] * pivot[1] + m0[5]];
-    const P1 = [m1[0] * pivot[0] + m1[2] * pivot[1] + m1[4], m1[1] * pivot[0] + m1[3] * pivot[1] + m1[5]];
-    const sx = (0, exports.lerp)(A.sx, B.sx, t), sy = (0, exports.lerp)(A.sy, B.sy, t);
-    const ky = angle(A.ky, B.ky, t, rot), kx = angle(A.kx, B.kx, t, rot);
-    const a = sx * Math.cos(ky), b = sx * Math.sin(ky), c = -sy * Math.sin(kx), d = sy * Math.cos(kx);
-    const px = (0, exports.lerp)(P0[0], P1[0], t), py = (0, exports.lerp)(P0[1], P1[1], t);
-    return [a, b, c, d, px - (a * pivot[0] + c * pivot[1]), py - (b * pivot[0] + d * pivot[1])];
-}
-const unique = (list) => { const seen = new Map(); list.forEach((s) => { const k = JSON.stringify(s); if (!seen.has(k))
-    seen.set(k, s); }); return [...seen.values()]; };
-const byIndex = (record) => Object.keys(record).map(Number).sort((a, b) => a - b).map((k) => record[k]);
-/** Fill / stroke styles of a keyframe's drawing objects together: shape-tween indices are into this list. */
-function frameStyles(elements) {
-    const shapes = elements.filter((e) => e.k === "shape");
-    const scale = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
-    return {
-        fills: unique(shapes.flatMap((s) => byIndex(s.fillStyles))),
-        strokes: unique(shapes.flatMap((s) => byIndex(s.strokeStyles).map((style) => ({ ...style, w: style.w * scale(s.m) })))),
-    };
-}
 
 };
 defs["lib/native/pieces"] = function (exports, require) {
@@ -7460,670 +8499,6 @@ function exportFitOf(assetUrl, picture) {
 }
 
 };
-defs["lib/native/ops"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.redo = exports.undo = exports.commit = exports.history = exports.setLayerLocked = exports.setLayerOff = exports.setEase = exports.setAlpha = exports.setMatrix = void 0;
-exports.resolveElements = resolveElements;
-exports.insertKeyframe = insertKeyframe;
-exports.insertBlankKeyframe = insertBlankKeyframe;
-exports.insertFrames = insertFrames;
-exports.removeFrames = removeFrames;
-exports.clearKeyframe = clearKeyframe;
-exports.moveKeyframe = moveKeyframe;
-exports.setElement = setElement;
-exports.setKeyElements = setKeyElements;
-exports.setTween = setTween;
-exports.copyFrames = copyFrames;
-exports.pasteFrames = pasteFrames;
-exports.cutFrames = cutFrames;
-exports.swapSymbol = swapSymbol;
-exports.reverseFrames = reverseFrames;
-exports.blankKeyframes = blankKeyframes;
-exports.moveFrames = moveFrames;
-exports.deleteLayers = deleteLayers;
-exports.insertLayer = insertLayer;
-exports.renameLayer = renameLayer;
-exports.duplicateLayers = duplicateLayers;
-const evaluate_1 = require("lib/native/evaluate");
-const shapeTween_1 = require("lib/native/shapeTween");
-const end = (k) => k.i + k.d;
-const sorted = (frames) => frames.slice().sort((a, b) => a.i - b.i);
-/** A shape tween whose matched curves are missing (never had them, or an end key changed) gets them worked out again. */
-function withMorphs(frames) {
-    return frames.map((k, i) => {
-        const next = frames[i + 1];
-        if (k.tween !== "shape" || k.morph || !next || next.i !== end(k))
-            return k;
-        return { ...k, morph: (0, shapeTween_1.matchShapes)(k.elements, next.elements) };
-    });
-}
-const withFrames = (layer, frames) => ({ ...layer, frames: withMorphs(sorted(frames).filter((k) => k.d > 0)) });
-/** What the layer shows at `frame`, with a classic tween applied: the elements an F6 there would capture. */
-function resolveElements(layer, frame) {
-    const state = (0, evaluate_1.layerStateAt)(layer, frame);
-    if (!state)
-        return [];
-    const { key, next, offset } = state;
-    if (key.tween === "motion" && next && offset > 0) {
-        const t = (0, evaluate_1.easeFunction)(key.ease)(offset / key.d);
-        return key.elements.map((el, i) => {
-            const to = next.elements[i];
-            if (el.k !== "instance" || to?.k !== "instance")
-                return el;
-            return { ...el, m: (0, evaluate_1.tweenMatrix)(el.m, to.m, el.pivot, t, key.rotate), alpha: (0, evaluate_1.lerp)(el.alpha ?? 1, to.alpha ?? 1, t) };
-        });
-    }
-    if (key.tween === "shape" && next && key.morph && offset > 0)
-        return (0, shapeTween_1.morphToShapes)(key, next, (0, evaluate_1.easeFunction)(key.ease)(offset / key.d));
-    return key.elements;
-}
-/**
- * The elements of a keyframe split `by` frames after its start: a nested symbol carries on from the frame it had reached instead of starting
- * again (Animate sets a graphic's first frame so; a movie clip carries on the same way through `first`). "Single frame" graphics stay.
- */
-const carriedOn = (elements, by) => (by <= 0 ? elements : elements.map((el) => {
-    if (el.k !== "instance" || (el.symbolType === "graphic" && el.loop === "single frame"))
-        return el;
-    if (el.symbolType !== "graphic")
-        return { ...el, carried: (el.carried || 0) + by };
-    return { ...el, first: (el.first || 0) + (/reverse/.test(el.loop) ? -by : by) };
-}));
-/** F6: a keyframe at `frame`. On a tween the new key holds the tweened state; past the layer's end it repeats the last key. */
-function insertKeyframe(layer, frame) {
-    const state = (0, evaluate_1.layerStateAt)(layer, frame);
-    if (state && state.key.i === frame)
-        return layer;
-    if (!state) {
-        const last = layer.frames[layer.frames.length - 1];
-        if (!last)
-            return withFrames(layer, [{ i: frame, d: 1, elements: [] }]);
-        // Extend the last key to the frame before, then start the new key (Animate fills the gap).
-        return withFrames(layer, [...layer.frames.slice(0, -1), { ...last, d: Math.max(last.d, frame - last.i), tween: undefined }, { i: frame, d: 1, elements: carriedOn(last.elements, frame - last.i) }]);
-    }
-    const { key, index } = state;
-    const head = { ...key, d: frame - key.i };
-    const tail = { i: frame, d: end(key) - frame, elements: carriedOn(resolveElements(layer, frame), frame - key.i), tween: key.tween, ease: key.ease, rotate: key.rotate };
-    // A shape tween's matched curves belong to the old pair of keys; the editor re-matches them (shapeTween.ts).
-    if (key.tween === "shape") {
-        delete head.morph;
-        delete tail.morph;
-    }
-    const frames = layer.frames.slice();
-    frames.splice(index, 1, head, tail);
-    return withFrames(layer, frames);
-}
-/** F7: a blank keyframe at `frame`. */
-function insertBlankKeyframe(layer, frame) {
-    const made = insertKeyframe(layer, frame);
-    return withFrames(made, made.frames.map((k) => (k.i === frame ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
-}
-/** F5: `count` frames inserted at `frame`; everything from there on slides later. */
-function insertFrames(layer, frame, count = 1) {
-    const state = (0, evaluate_1.layerStateAt)(layer, frame);
-    const frames = layer.frames.map((k) => {
-        if (k.i > frame)
-            return { ...k, i: k.i + count };
-        if (state && k === state.key)
-            return { ...k, d: k.d + count };
-        return k;
-    });
-    return withFrames(layer, frames);
-}
-/** Remove Frames: frames `from`…`to` (inclusive) taken out; later keys slide up. Keys wholly inside go; a key cut at its start loses its keyframe. */
-function removeFrames(layer, from, to) {
-    const count = to - from + 1;
-    const out = [];
-    for (const k of layer.frames) {
-        const a = k.i, b = end(k) - 1;
-        if (b < from) {
-            out.push(k);
-            continue;
-        }
-        if (a > to) {
-            out.push({ ...k, i: k.i - count });
-            continue;
-        }
-        const before = Math.max(0, from - a), after = Math.max(0, b - to);
-        const d = before + after;
-        if (!d)
-            continue;
-        // The key survives from its own start when frames were cut from its middle or end; when its
-        // start was cut, what remains is the later part, shown as the same key moved up.
-        out.push({ ...k, i: a < from ? a : from, d });
-    }
-    // A tween that no longer meets a following key stops tweening.
-    return withFrames(layer, out.map((k, i) => (k.tween && !(out[i + 1] && out[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
-}
-/** Clear Keyframe (Shift+F6): the key at `frame` becomes part of the span before it. */
-function clearKeyframe(layer, frame) {
-    const index = layer.frames.findIndex((k) => k.i === frame);
-    if (index <= 0)
-        return index === 0 ? withFrames(layer, layer.frames.map((k, i) => (i === 0 ? { ...k, elements: [], tween: undefined, morph: undefined } : k))) : layer;
-    const prev = layer.frames[index - 1], cur = layer.frames[index];
-    if (end(prev) !== cur.i)
-        return layer;
-    const frames = layer.frames.slice();
-    frames.splice(index - 1, 2, { ...prev, d: prev.d + cur.d, tween: cur.tween, ease: cur.ease, rotate: cur.rotate, morph: undefined });
-    return withFrames(layer, frames);
-}
-/**
- * Moves the keyframe at `from` to `to`, as dragging one keyframe does in Animate: the frames it leaves join the span before it (or are left
- * empty when nothing comes before), and it shows from `to` until the next keyframe. Landing inside a span cuts that span there; landing on a
- * keyframe replaces it; past the layer's end it keeps its length. The keyframes after it stay where they are.
- */
-function moveKeyframe(layer, from, to) {
-    if (from === to)
-        return layer;
-    const moving = layer.frames.find((k) => k.i === from);
-    if (!moving)
-        return layer;
-    // Taken out: the span before it carries on over its frames.
-    const left = [];
-    for (const k of layer.frames) {
-        if (k === moving)
-            continue;
-        if (end(k) === from)
-            left.push({ ...k, d: k.d + moving.d, morph: undefined });
-        else
-            left.push(k);
-    }
-    // Put in at `to`.
-    const out = [];
-    let d = 0;
-    const after = left.find((k) => k.i > to);
-    for (const k of left) {
-        if (k.i === to) {
-            d = k.d;
-            continue;
-        } // lands on a keyframe: replaces it
-        if (k.i < to && end(k) > to) {
-            out.push({ ...k, d: to - k.i, morph: undefined });
-            d = end(k) - to;
-            continue;
-        } // lands inside a span: cuts it
-        out.push(k);
-    }
-    if (!d)
-        d = after ? after.i - to : moving.d; // in empty frames: up to the next keyframe; past the end: its own length
-    out.push({ ...moving, i: to, d, morph: undefined });
-    // A tween that no longer meets a following key stops tweening.
-    const frames = sorted(out);
-    return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
-}
-/** Replaces one element of the keyframe showing at `frame`. On a held span that key itself changes (as in Animate); on a tween span with no key at `frame`, a key is made first. */
-function setElement(layer, frame, elementIndex, update) {
-    const state = (0, evaluate_1.layerStateAt)(layer, frame);
-    const at = state && !state.key.tween ? state.key.i : frame;
-    const made = at === frame ? insertKeyframe(layer, frame) : layer;
-    // The edited key's own morph, and the morph of the key tweening into it, no longer match the artwork.
-    return withFrames(made, made.frames.map((k) => {
-        if (k.i === at)
-            return { ...k, elements: k.elements.map((el, i) => (i === elementIndex ? update(el) : el)), morph: undefined };
-        if (end(k) === at && k.tween === "shape")
-            return { ...k, morph: undefined };
-        return k;
-    }));
-}
-/**
- * Changes the list of elements of the keyframe showing at `frame` (draw, delete, paste, arrange inside a keyframe), as setElement does
- * for one: a held span's key itself changes, a tween span with no key at `frame` gets one first, and a frame past the layer's last one
- * becomes a keyframe.
- */
-function setKeyElements(layer, frame, update) {
-    const state = (0, evaluate_1.layerStateAt)(layer, frame);
-    const at = state && !state.key.tween ? state.key.i : frame;
-    const made = at === frame && !(state && state.key.i === frame) ? insertKeyframe(layer, frame) : layer;
-    return withFrames(made, made.frames.map((k) => {
-        if (k.i === at)
-            return { ...k, elements: update(k.elements), morph: undefined };
-        if (end(k) === at && k.tween === "shape")
-            return { ...k, morph: undefined };
-        return k;
-    }));
-}
-const setMatrix = (layer, frame, elementIndex, m) => setElement(layer, frame, elementIndex, (el) => (el.k === "shape" ? { ...el, m } : { ...el, m }));
-exports.setMatrix = setMatrix;
-const setAlpha = (layer, frame, elementIndex, alpha) => setElement(layer, frame, elementIndex, (el) => (el.k === "instance" ? { ...el, alpha } : el));
-exports.setAlpha = setAlpha;
-/** Gives the keyframe at `frame` a classic or shape tween (to the next key) or removes it. */
-function setTween(layer, frame, tween, ease) {
-    return withFrames(layer, layer.frames.map((k) => {
-        if (k.i !== frame)
-            return k;
-        if (!tween)
-            return { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined };
-        return { ...k, tween, ease: ease ?? k.ease, morph: tween === "shape" ? undefined : k.morph };
-    }));
-}
-const setEase = (layer, frame, ease) => withFrames(layer, layer.frames.map((k) => (k.i === frame ? { ...k, ease } : k)));
-exports.setEase = setEase;
-/** A keyframe at `frame` when the layer shows something there and none starts there (what is shown is kept: a tween's state is resolved). */
-const keyAt = (layer, frame) => ((0, evaluate_1.layerStateAt)(layer, frame) && !layer.frames.some((k) => k.i === frame) ? insertKeyframe(layer, frame) : layer);
-/**
- * Copy Frames: frames `from`…`to` of the layer as they show (a span cut in the middle starts with a keyframe holding what shows there).
- * A tween still running at the last copied frame ends there (a keyframe holding what showed).
- */
-function copyFrames(layer, from, to) {
-    const length = to - from + 1;
-    // Cut at both ends; a tween still running at the last copied frame gets a keyframe there, so the copy ends as it looked (as Animate splits it).
-    const inTween = (l, f) => { const st = (0, evaluate_1.layerStateAt)(l, f); return !!st && !!st.key.tween && st.key.i < f && !!st.next; };
-    const ends = inTween(layer, to) ? keyAt(keyAt(layer, from), to) : keyAt(layer, from);
-    const cut = keyAt(ends, to + 1);
-    const frames = cut.frames.filter((k) => k.i >= from && k.i <= to).map((k) => ({ ...k, i: k.i - from, d: Math.min(k.d, to + 1 - k.i) }));
-    return { length, frames: frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === k.i + k.d) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)) };
-}
-/**
- * Paste Frames (Animate: pasted frames replace what they land on): the clip's frames from `at` on; what showed after them stays. The span
- * before `at` ends there (a tween from it now runs into the pasted keyframe).
- */
-function pasteFrames(layer, at, clip) {
-    const end = at + clip.length;
-    const kept = keyAt(layer, end);
-    const before = kept.frames.filter((k) => k.i < at).map((k) => (k.i + k.d > at ? { ...k, d: at - k.i, morph: undefined } : k));
-    const after = kept.frames.filter((k) => k.i >= end);
-    const pasted = clip.frames.map((k) => ({ ...k, i: k.i + at }));
-    // The key just before the paste no longer meets its old next key: it is re-matched (shape tween) against what now follows it.
-    const frames = [...before, ...pasted, ...after].map((k) => ({ ...k }));
-    return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === k.i + k.d) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
-}
-/** Cut Frames: copied, then the frames are left empty (a blank keyframe); what showed after them stays. */
-function cutFrames(layer, from, to) {
-    const clip = copyFrames(layer, from, to);
-    return { clip, layer: pasteFrames(layer, from, { length: clip.length, frames: [{ i: 0, d: clip.length, elements: [] }] }) };
-}
-// ---------- swap symbol
-/**
- * Animate's Swap Symbol, for the whole layer: every keyframe's instance of `from` becomes an
- * instance of `to`, keeping where it is, how it is turned and its tween. `scale` sizes the new
- * symbol (1 for another variant of the same character; the pose-size ratio for a part from
- * another character). The new symbol brings its own transformation point.
- */
-function swapSymbol(layer, from, to, scale = 1) {
-    let changed = false;
-    const frames = layer.frames.map((k) => {
-        if (!k.elements.some((el) => el.k === "instance" && el.item === from))
-            return k;
-        changed = true;
-        return {
-            ...k,
-            elements: k.elements.map((el) => {
-                if (el.k !== "instance" || el.item !== from)
-                    return el;
-                const [a, b, c, d, tx, ty] = el.m;
-                return { ...el, item: to.item, symbolType: to.symbolType, pivot: to.pivot, m: [a * scale, b * scale, c * scale, d * scale, tx, ty] };
-            }),
-        };
-    });
-    return changed ? withFrames(layer, frames) : layer;
-}
-/**
- * Animate's Reverse Frames: the keyframes that start in from…to play in the opposite order. Each one moves to its mirror frame (about the
- * first and last of them), the span after the last keeps its length, and a tween goes with the span it covered (the span before a keyframe
- * in the old order tweens in the new one). Fewer than two keyframes there: nothing changes.
- */
-function reverseFrames(layer, from, to) {
-    const ks = layer.frames.filter((k) => k.i >= from && k.i <= to);
-    if (ks.length < 2)
-        return layer;
-    const first = ks[0].i, last = ks[ks.length - 1].i, lastEnd = end(ks[ks.length - 1]);
-    const mirrored = ks.map((k, j) => {
-        const before = j > 0 ? ks[j - 1] : undefined;
-        return { ...k, i: first + last - k.i, tween: before?.tween, ease: before?.ease, rotate: before?.rotate, morph: undefined };
-    }).sort((a, b) => a.i - b.i);
-    mirrored.forEach((k, n) => { k.d = n + 1 < mirrored.length ? mirrored[n + 1].i - k.i : lastEnd - k.i; });
-    return withFrames(layer, [...layer.frames.filter((k) => k.i < from || k.i > to), ...mirrored]);
-}
-/** Animate's Delete on selected keyframes: each keyframe that starts in from…to loses its drawing and stays a (blank) keyframe. */
-function blankKeyframes(layer, from, to) {
-    if (!layer.frames.some((k) => k.i >= from && k.i <= to && k.elements.length))
-        return layer;
-    return withFrames(layer, layer.frames.map((k) => (k.i >= from && k.i <= to ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
-}
-/**
- * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first keyframe of the layer stays). Keyframes outside
- * the selection where they land are cleared first; one landing on a keyframe replaces it.
- */
-function moveFrames(layer, from, to, by) {
-    if (!by)
-        return layer;
-    const picked = layer.frames.filter((k) => k.i > 0 && k.i >= from && k.i <= to).map((k) => k.i);
-    if (!picked.length)
-        return layer;
-    let out = layer;
-    for (let f = Math.max(1, from + by); f <= to + by; f += 1)
-        if ((f < from || f > to) && out.frames.some((k) => k.i === f))
-            out = clearKeyframe(out, f);
-    for (const i of by > 0 ? [...picked].sort((a, b) => b - a) : [...picked].sort((a, b) => a - b))
-        out = moveKeyframe(out, i, Math.max(1, i + by));
-    return out;
-}
-// ---------- layers
-/** The eye: a layer that is off is not drawn (and cannot be picked) at any frame. */
-const setLayerOff = (layer, off) => (!!layer.off === off ? layer : { ...layer, off });
-exports.setLayerOff = setLayerOff;
-/**
- * Removes the layers at `indices`. A layer whose parent (folder or mask) was removed moves up to
- * that parent's own parent; the rest keep their parent, renumbered for the layers that went.
- */
-function deleteLayers(layers, indices) {
-    const gone = new Set(indices.filter((i) => i >= 0 && i < layers.length));
-    if (!gone.size)
-        return layers;
-    const survivor = (p) => {
-        while (p != null && gone.has(p))
-            p = layers[p].parent;
-        return p;
-    };
-    const renumbered = (p) => p - [...gone].filter((g) => g < p).length;
-    return layers.flatMap((layer, i) => {
-        if (gone.has(i))
-            return [];
-        const p = survivor(layer.parent);
-        const parent = p == null ? null : renumbered(p);
-        return [parent === layer.parent ? layer : { ...layer, parent }];
-    });
-}
-/**
- * A new layer put above the layer at `at` (layers are listed top first, so it takes index `at`), in the same folder as that layer.
- * Layers that point at a parent (folder or mask) at or below `at` point at it one further down.
- */
-function insertLayer(layers, at, layer) {
-    const where = Math.max(0, Math.min(layers.length, at));
-    const neighbour = layers[where];
-    const folder = neighbour && neighbour.parent != null && layers[neighbour.parent]?.type === "folder" ? neighbour.parent : null;
-    const shift = (p) => (p != null && p >= where ? p + 1 : p);
-    const placed = { ...layer, parent: shift(folder) };
-    return [...layers.slice(0, where).map((l) => (l.parent != null && l.parent >= where ? { ...l, parent: l.parent + 1 } : l)), placed,
-        ...layers.slice(where).map((l) => (l.parent != null && l.parent >= where ? { ...l, parent: l.parent + 1 } : l))];
-}
-/** Rename: the layer keeps its file name (fileName), so what the player calls its instances does not change. */
-function renameLayer(layers, index, name) {
-    const layer = layers[index], next = name.trim();
-    if (!layer || !next || next === layer.name)
-        return layers;
-    return layers.map((l, i) => (i === index ? { ...l, name: next, fileName: l.fileName ?? l.name } : l));
-}
-/** The padlock: a locked layer's parts cannot be picked or changed on the stage. */
-const setLayerLocked = (layer, locked) => (!!layer.locked === locked ? layer : { ...layer, locked });
-exports.setLayerLocked = setLayerLocked;
-/**
- * Duplicate Layers: a copy of each layer at `indices`, just above it, named "<name> copy", in the same folder (a layer under a mask stays
- * under it). Folders and masks are not duplicated (their layers would need copying too). Answers the layers and where the copies are.
- */
-function duplicateLayers(layers, indices) {
-    const chosen = [...new Set(indices)].filter((i) => layers[i] && layers[i].type !== "folder" && layers[i].type !== "mask").sort((a, b) => a - b);
-    let out = layers;
-    // From the bottom up, so the indexes still to do are not moved by the copies already made.
-    for (const i of [...chosen].reverse()) {
-        const original = out[i];
-        const copy = { ...JSON.parse(JSON.stringify(original)), name: `${original.name} copy`, fileName: "", locked: false };
-        const shift = (p) => (p != null && p >= i ? p + 1 : p);
-        out = [...out.slice(0, i).map((l) => ({ ...l, parent: shift(l.parent) })), { ...copy, parent: shift(original.parent) }, ...out.slice(i).map((l) => ({ ...l, parent: shift(l.parent) }))];
-    }
-    return { layers: out, copies: chosen.map((i, k) => i + k) };
-}
-const history = (present) => ({ past: [], present, future: [] });
-exports.history = history;
-const commit = (h, next) => (next === h.present ? h : { past: [...h.past, h.present].slice(-200), present: next, future: [] });
-exports.commit = commit;
-const undo = (h) => (h.past.length ? { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] } : h);
-exports.undo = undo;
-const redo = (h) => (h.future.length ? { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) } : h);
-exports.redo = redo;
-
-};
-defs["lib/native/shapeTween"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.matchShapes = matchShapes;
-exports.morphToShapes = morphToShapes;
-const evaluate_1 = require("lib/native/evaluate");
-const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
-function segsOf(path, m) {
-    const out = [];
-    let x = 0, y = 0;
-    for (const c of path) {
-        if (c[0] === "M") {
-            [x, y] = apply(m, c[1], c[2]);
-            continue;
-        }
-        const [ex, ey] = apply(m, c[0] === "L" ? c[1] : c[3], c[0] === "L" ? c[2] : c[4]);
-        if (c[0] === "L")
-            out.push({ x0: x, y0: y, cx: (x + ex) / 2, cy: (y + ey) / 2, x1: ex, y1: ey, line: true });
-        else {
-            const [cx, cy] = apply(m, c[1], c[2]);
-            out.push({ x0: x, y0: y, cx, cy, x1: ex, y1: ey, line: false });
-        }
-        x = ex;
-        y = ey;
-    }
-    return out;
-}
-const reverse = (segs) => segs.slice().reverse().map((s) => ({ x0: s.x1, y0: s.y1, cx: s.cx, cy: s.cy, x1: s.x0, y1: s.y0, line: s.line }));
-const length = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
-function split(s) {
-    const ax = (s.x0 + s.cx) / 2, ay = (s.y0 + s.cy) / 2, bx = (s.cx + s.x1) / 2, by = (s.cy + s.y1) / 2;
-    const mx = (ax + bx) / 2, my = (ay + by) / 2;
-    if (s.line) {
-        const lx = (s.x0 + s.x1) / 2, ly = (s.y0 + s.y1) / 2;
-        return [{ x0: s.x0, y0: s.y0, cx: (s.x0 + lx) / 2, cy: (s.y0 + ly) / 2, x1: lx, y1: ly, line: true }, { x0: lx, y0: ly, cx: (lx + s.x1) / 2, cy: (ly + s.y1) / 2, x1: s.x1, y1: s.y1, line: true }];
-    }
-    return [{ x0: s.x0, y0: s.y0, cx: ax, cy: ay, x1: mx, y1: my, line: false }, { x0: mx, y0: my, cx: bx, cy: by, x1: s.x1, y1: s.y1, line: false }];
-}
-/** Splits the longest curves until there are `count` of them. */
-function grow(segs, count) {
-    const out = segs.slice();
-    while (out.length < count) {
-        let at = 0;
-        for (let i = 1; i < out.length; i += 1)
-            if (length(out[i]) > length(out[at]))
-                at = i;
-        out.splice(at, 1, ...split(out[at]));
-    }
-    return out;
-}
-const areaOf = (segs) => segs.reduce((sum, s) => sum + (s.x0 * s.y1 - s.x1 * s.y0) / 2, 0);
-function contoursOf(elements) {
-    const styles = (0, evaluate_1.frameStyles)(elements);
-    const out = [];
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    const add = (paths, m, kind, style) => {
-        // Each sub-outline (a path can hold several, started by a move) is matched on its own.
-        const subs = paths.flatMap((path) => { const out = []; for (const c of path) {
-            if (c[0] === "M")
-                out.push([c]);
-            else
-                out[out.length - 1]?.push(c);
-        } return out; });
-        for (const path of subs) {
-            const segs = segsOf(path, m);
-            if (!segs.length)
-                continue;
-            const pts = segs.map((s) => [s.x0, s.y0]);
-            const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-            const closed = Math.hypot(segs[0].x0 - segs[segs.length - 1].x1, segs[0].y0 - segs[segs.length - 1].y1) < 0.05;
-            out.push({ segs, style, kind, area: areaOf(segs), cx, cy, closed });
-        }
-    };
-    for (const el of elements) {
-        if (el.k !== "shape")
-            continue;
-        for (const f of el.fills)
-            add(f.paths, el.m, "fill", styles.fills.findIndex((s) => same(s, f.style)));
-        for (const s of el.strokes)
-            add(s.paths, el.m, "stroke", styles.strokes.findIndex((x) => same(x, { ...s.style, w: s.style.w * scaleOf(el.m) })));
-    }
-    return out;
-}
-/** The segment list of B laid over A: same direction, same count, best start point. */
-function align(a, b) {
-    let sb = b.segs;
-    if (a.closed && b.closed) {
-        if (Math.sign(a.area) !== Math.sign(b.area))
-            sb = reverse(sb);
-    }
-    else {
-        const d = (p, q) => Math.hypot(p.x0 - q.x0, p.y0 - q.y0);
-        const keep = d(a.segs[0], sb[0]) + Math.hypot(a.segs[a.segs.length - 1].x1 - sb[sb.length - 1].x1, a.segs[a.segs.length - 1].y1 - sb[sb.length - 1].y1);
-        const flip = reverse(sb);
-        const flipped = d(a.segs[0], flip[0]) + Math.hypot(a.segs[a.segs.length - 1].x1 - flip[flip.length - 1].x1, a.segs[a.segs.length - 1].y1 - flip[flip.length - 1].y1);
-        if (flipped < keep)
-            sb = flip;
-    }
-    // Animate's count is about a + b − 1: both outlines are cut where the other has a corner (matched by the share of the outline's length
-    // travelled), so no corner of either is lost. For a closed pair the start of B is the corner that makes the vertices lie closest together.
-    const turns = a.closed && b.closed ? sb.length : 1;
-    let best = null, bestCost = Infinity;
-    for (let r = 0; r < turns; r += 1) {
-        const rotated = r ? [...sb.slice(r), ...sb.slice(0, r)] : sb;
-        // Outlines with the same number of curves are paired curve for curve (as Animate does); others are cut at each other's corners.
-        const [A, B] = a.segs.length === rotated.length ? [a.segs, rotated] : meet(a.segs, rotated);
-        let cost = 0;
-        for (let i = 0; i < A.length; i += 1)
-            cost += (A[i].x0 - B[i].x0) ** 2 + (A[i].y0 - B[i].y0) ** 2;
-        if (cost < bestCost) {
-            bestCost = cost;
-            best = [A, B];
-        }
-    }
-    return best;
-}
-/** Where each segment starts, as the share (0…1) of the outline's length travelled. */
-function starts(segs) {
-    const total = segs.reduce((n, s) => n + length(s), 0) || 1;
-    let run = 0;
-    return segs.map((s) => { const at = run / total; run += length(s); return at; });
-}
-/** One segment cut at fractions (0…1, rising) of its own length. */
-function cut(s, at) {
-    const out = [];
-    let rest = s, done = 0;
-    for (const f of at) {
-        const local = (f - done) / (1 - done);
-        if (!(local > 1e-6 && local < 1 - 1e-6))
-            continue;
-        const ax = rest.x0 + (rest.cx - rest.x0) * local, ay = rest.y0 + (rest.cy - rest.y0) * local;
-        const bx = rest.cx + (rest.x1 - rest.cx) * local, by = rest.cy + (rest.y1 - rest.cy) * local;
-        const mx = ax + (bx - ax) * local, my = ay + (by - ay) * local;
-        if (rest.line) {
-            const lx = rest.x0 + (rest.x1 - rest.x0) * local, ly = rest.y0 + (rest.y1 - rest.y0) * local;
-            out.push({ x0: rest.x0, y0: rest.y0, cx: (rest.x0 + lx) / 2, cy: (rest.y0 + ly) / 2, x1: lx, y1: ly, line: true });
-            rest = { x0: lx, y0: ly, cx: (lx + rest.x1) / 2, cy: (ly + rest.y1) / 2, x1: rest.x1, y1: rest.y1, line: true };
-        }
-        else {
-            out.push({ x0: rest.x0, y0: rest.y0, cx: ax, cy: ay, x1: mx, y1: my, line: false });
-            rest = { x0: mx, y0: my, cx: bx, cy: by, x1: rest.x1, y1: rest.y1, line: false };
-        }
-        done = f;
-    }
-    out.push(rest);
-    return out;
-}
-/** Both outlines cut at each other's corners: the same number of curves, each pair covering the same share of the outline. */
-function meet(a, b) {
-    const ua = starts(a), ub = starts(b);
-    const all = [];
-    for (const u of [...ua, ...ub].sort((x, y) => x - y))
-        if (!all.length || u - all[all.length - 1] > 1e-4)
-            all.push(u);
-    const pieces = (segs, u) => segs.flatMap((s, i) => {
-        const lo = u[i], hi = i + 1 < u.length ? u[i + 1] : 1;
-        const inside = all.filter((v) => v > lo + 2e-4 && v < hi - 2e-4).map((v) => (v - lo) / (hi - lo));
-        return cut(s, inside);
-    });
-    const A = pieces(a, ua), B = pieces(b, ub);
-    const n = Math.max(A.length, B.length);
-    return [grow(A, n), grow(B, n)];
-}
-const collapsed = (segs, cx, cy) => segs.map((s) => ({ x0: cx, y0: cy, cx, cy, x1: cx, y1: cy, line: s.line }));
-function segment(a, b, f1, f2, s1, s2) {
-    return {
-        a: [a[0].x0, a[0].y0], b: [b[0].x0, b[0].y0], f1, f2, s1, s2,
-        curves: a.map((p, i) => [p.line && b[i].line ? 1 : 0, p.cx, p.cy, p.x1, p.y1, b[i].cx, b[i].cy, b[i].x1, b[i].y1]),
-    };
-}
-/** The matched curves for a shape tween from keyframe `from` to keyframe `to` (Animate's MorphShape, recomputed). */
-function matchShapes(from, to) {
-    const A = contoursOf(from), B = contoursOf(to);
-    const out = [];
-    const free = new Set(B.map((_, i) => i));
-    const mark = (c, v) => (c.kind === "fill" ? [v, -1] : [-1, v]);
-    for (const a of A.slice().sort((x, y) => Math.abs(y.area) - Math.abs(x.area))) {
-        let best = -1, bestCost = Infinity;
-        for (const i of free) {
-            const b = B[i];
-            if (b.kind !== a.kind)
-                continue;
-            // The same style is preferred, but an outline whose fill changed between the keys is still the same outline.
-            const cost = Math.hypot(a.cx - b.cx, a.cy - b.cy) + 0.5 * Math.abs(Math.sqrt(Math.abs(a.area)) - Math.sqrt(Math.abs(b.area))) + (b.style === a.style ? 0 : 40);
-            if (cost < bestCost) {
-                bestCost = cost;
-                best = i;
-            }
-        }
-        if (best < 0) {
-            // No partner: shrink to its own centre.
-            const [f1, s1] = mark(a, a.style);
-            out.push(segment(a.segs, collapsed(a.segs, a.cx, a.cy), f1, a.kind === "fill" ? a.style : -1, s1, a.kind === "stroke" ? a.style : -1));
-            continue;
-        }
-        free.delete(best);
-        const [sa, sb] = align(a, B[best]);
-        out.push(a.kind === "fill" ? segment(sa, sb, a.style, B[best].style, -1, -1) : segment(sa, sb, -1, -1, a.style, B[best].style));
-    }
-    // Outlines only the second key has grow out of their own centre, in the first key's style when it has one like it.
-    for (const i of free) {
-        const b = B[i];
-        const style = Math.max(0, Math.min(b.style, (b.kind === "fill" ? (0, evaluate_1.frameStyles)(from).fills.length : (0, evaluate_1.frameStyles)(from).strokes.length) - 1));
-        const base = collapsed(b.segs, b.cx, b.cy);
-        out.push(b.kind === "fill" ? segment(base, b.segs, style, b.style, -1, -1) : segment(base, b.segs, -1, -1, style, b.style));
-    }
-    return out;
-}
-// ---------- what a shape tween shows at t, as ordinary artwork
-const mix = (a, b, t) => {
-    if (a.t !== "solid" || b.t !== "solid")
-        return a;
-    const c = (s, i) => parseInt(s.replace("#", "").slice(i, i + 2), 16);
-    const color = "#" + [0, 2, 4].map((i) => Math.round((0, evaluate_1.lerp)(c(a.color, i), c(b.color, i), t)).toString(16).padStart(2, "0")).join("").toUpperCase();
-    return { t: "solid", color, alpha: (0, evaluate_1.lerp)(a.alpha, b.alpha, t) };
-};
-/** The tweened artwork at progress t (0…1) between `key` and `next`: what F6 inside a shape tween turns into a keyframe. */
-function morphToShapes(key, next, t) {
-    const A = (0, evaluate_1.frameStyles)(key.elements), B = (0, evaluate_1.frameStyles)(next.elements);
-    const fills = new Map();
-    const strokes = new Map();
-    for (const seg of key.morph || []) {
-        const path = [["M", (0, evaluate_1.lerp)(seg.a[0], seg.b[0], t), (0, evaluate_1.lerp)(seg.a[1], seg.b[1], t)]];
-        for (const c of seg.curves) {
-            const x = (0, evaluate_1.lerp)(c[3], c[7], t), y = (0, evaluate_1.lerp)(c[4], c[8], t);
-            path.push(c[0] ? ["L", x, y] : ["Q", (0, evaluate_1.lerp)(c[1], c[5], t), (0, evaluate_1.lerp)(c[2], c[6], t), x, y]);
-        }
-        const fa = A.fills[seg.f1];
-        if (fa) {
-            const style = mix(fa, B.fills[seg.f2] || fa, t), k = JSON.stringify(style);
-            (fills.get(k) || fills.set(k, { style, paths: [] }).get(k)).paths.push(path);
-            continue;
-        }
-        const sa = A.strokes[seg.s1];
-        if (!sa)
-            continue;
-        const sb = B.strokes[seg.s2] || sa;
-        const style = { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t), fill: mix(sa.fill, sb.fill, t) }, k = JSON.stringify(style);
-        (strokes.get(k) || strokes.set(k, { style, paths: [] }).get(k)).paths.push(path);
-    }
-    const fillList = [...fills.values()], strokeList = [...strokes.values()];
-    const shape = {
-        k: "shape", m: [1, 0, 0, 1, 0, 0], fills: fillList, strokes: strokeList,
-        fillStyles: Object.fromEntries(fillList.map((f, i) => [i + 1, f.style])),
-        strokeStyles: Object.fromEntries(strokeList.map((s, i) => [i + 1, s.style])),
-    };
-    return [shape];
-}
-
-};
 defs["lib/native/legacyConvert"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -8176,6 +8551,7 @@ exports.editsOf = editsOf;
 exports.parseEdits = parseEdits;
 exports.applyEdits = applyEdits;
 const library_1 = require("lib/native/library");
+const fixes_1 = require("lib/native/fixes");
 exports.NATIVE_FORMAT = "cb-native-pose-edits";
 exports.NATIVE_VERSION = 2;
 /**
@@ -8230,13 +8606,18 @@ function parseEdits(text) {
 /** Puts saved edits into a working copy; symbols the document no longer has are skipped and returned. */
 function applyEdits(doc, edits, working) {
     const missing = [];
+    const own = new Map();
     for (const [name, timeline] of Object.entries(edits.symbols)) {
         if (!doc.symbols.has(name)) {
             missing.push(name);
             continue;
         }
-        working.set(name, timeline);
+        own.set(name, timeline);
     }
+    // Saved before the character's fixes (or after one was taken back): brought in line with them.
+    (0, fixes_1.settleFixes)(own, (0, fixes_1.fixesOf)(doc), (name) => doc.symbols.get(name)?.timeline);
+    for (const [name, timeline] of own)
+        working.set(name, timeline);
     if (edits.libraryState) {
         const next = withLibraryState(working, edits.libraryState);
         working.clear();

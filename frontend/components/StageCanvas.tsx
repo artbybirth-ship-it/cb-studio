@@ -29,6 +29,9 @@ import { drawSceneWith, paintsWithin, pickAt, type LivePatch } from "@/lib/scene
 import { drawOnionSkin, type OnionSkin } from "@/lib/scene/onion";
 import { pivotAt as nativePivotAt, skewAt as nativeSkewAt } from "@/lib/native/partMath";
 import type { PartEdit } from "@/lib/native/render";
+import type { PlaybackClock } from "@/lib/playbackClock";
+import { FramePool, type FrameView } from "@/lib/scene/framePool";
+import { sceneFps } from "@/lib/frameRate";
 import type { DrawAnchor, DrawPath } from "@/types";
 
 /** A pose open in place (Stage C4d-3): its editor paints it into the scene engine's canvas, where the character stands in the stack. */
@@ -39,6 +42,12 @@ type Props = {
   posePainter?: PosePainter | null;
   /** Set here: asks the engine to draw again (the pose editor calls it when the pose changes). */
   engineRedrawRef?: MutableRefObject<(() => void) | null>;
+  /** While the scene plays, the clock the engine draws from (lib/playbackClock): the editor's playhead stands still meanwhile. */
+  playClock?: PlaybackClock;
+  /** The scene's length in seconds: past its last frame the stage shows nothing (Animate: frames past the end are empty). */
+  sceneSeconds?: number;
+  /** Set here: whether the engine draws everything on the stage now (then playback can run on the clock alone). */
+  engineCoversRef?: MutableRefObject<(() => boolean) | null>;
   /** Onion skin (item 27b): the keyframes around the playhead, drawn faintly under the current frame by the scene engine. */
   onionSkin?: OnionSkin | null;
   data: EditorData;
@@ -54,6 +63,8 @@ type Props = {
   onMoveMany?: (moves: Array<{ id: string; x: number; y: number }>) => void;
   /** Option/Alt + drag: duplicate (a copy stays at the start) instead of a plain move. */
   onDuplicateMoved?: (moves: Array<{ id: string; x: number; y: number }>) => void;
+  /** Option+drag with Direct Selection (A): copies of these drawings stay where they are, just below them. */
+  onCopyDrawings?: (ids: string[]) => void;
   /** Adobe Animate tools: "select" (V) shows a blue outline; "transform" (Q) shows the handles;
    *  "scale" (S, Illustrator) drags anywhere to scale the selection about its registration point. */
   /** Direct select (A): same picking as Select, drawn as a thin light-blue outline without handles. */
@@ -373,7 +384,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -1229,6 +1240,37 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const engineFrameRef = useRef(0);
   const enginePressedRef = useRef(false);
   const engineDrawRef = useRef<() => void>(() => undefined);
+  // Multi-core steps 2-4: frame workers (lib/scene/framePool.ts), for scenes heavy enough to need them. Off with ?cbpool=0 or
+  // localStorage "cb-pool" = "off"; ?cbpool=1 uses them for any scene (checks).
+  const framePoolRef = useRef<FramePool | null>(null);
+  const poolModeRef = useRef<"auto" | "off" | "on">("auto");
+  /** The page's own drawing time per frame (a running average): the workers are started when it is a good part of a frame. */
+  const drawMsRef = useRef(0);
+  const poolIdleRef = useRef(0);
+  /** The page's drawing time when workers last fell behind playback (FramePool.struggling): tried again only for a lighter scene. */
+  const poolGaveUpRef = useRef(0);
+  const poolStartMsRef = useRef(0);
+  useEffect(() => {
+    try {
+      const asked = new URLSearchParams(window.location.search).get("cbpool");
+      poolModeRef.current = asked === "0" || window.localStorage.getItem("cb-pool") === "off" ? "off" : asked === "1" ? "on" : "auto";
+    } catch { /* storage closed */ }
+    return () => { window.clearTimeout(poolIdleRef.current); framePoolRef.current?.dispose(); framePoolRef.current = null; };
+  }, []);
+  const framePool = () => {
+    const mode = poolModeRef.current;
+    if (mode === "off" || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return null;
+    if (!framePoolRef.current) {
+      // A light scene draws at once; the workers pay off when drawing takes a good part of a 60 Hz screen frame.
+      if (mode === "auto" && drawMsRef.current < 6) return null;
+      if (poolGaveUpRef.current && drawMsRef.current > poolGaveUpRef.current * 0.6) return null;
+      poolGaveUpRef.current = 0;
+      poolStartMsRef.current = drawMsRef.current;
+      framePoolRef.current = new FramePool();
+      (window as unknown as { __CBS_POOL__?: FramePool }).__CBS_POOL__ = framePoolRef.current;
+    }
+    return framePoolRef.current;
+  };
   const scheduleEngineDraw = useCallback(() => {
     engineDirtyRef.current = true;
     if (!engineFrameRef.current) engineFrameRef.current = window.requestAnimationFrame(() => { engineFrameRef.current = 0; engineDrawRef.current(); });
@@ -1251,8 +1293,9 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     if (!engineOn) return;
     const engine = new LiveScene(() => { setEngineDrawn(engine.drawn); setEngineBlocked(engine.blocked); scheduleEngineDraw(); });
     engineRef.current = engine;
-    const w = window as unknown as { __CBS_ENGINE__?: unknown };
+    const w = window as unknown as { __CBS_ENGINE__?: unknown; __CBS_ENGINE_REDRAW__?: () => void };
     w.__CBS_ENGINE__ = engine;
+    w.__CBS_ENGINE_REDRAW__ = scheduleEngineDraw; // for checks (tools/stage-c): draw the stage again as it is
     // A press ends: previews not followed by a saved edit (a click that moved nothing) are dropped.
     const down = () => { enginePressedRef.current = true; };
     let timer = 0;
@@ -1267,7 +1310,10 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     return () => {
       engine.dispose();
       engineRef.current = null;
-      if (w.__CBS_ENGINE__ === engine) delete w.__CBS_ENGINE__;
+      window.clearTimeout(poolIdleRef.current);
+      framePoolRef.current?.dispose();
+      framePoolRef.current = null;
+      if (w.__CBS_ENGINE__ === engine) { delete w.__CBS_ENGINE__; delete w.__CBS_ENGINE_REDRAW__; }
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", up, true);
@@ -1505,9 +1551,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     return key ? { id: object.id, key } : null;
   })();
   void nestReadyTick;
+  // Animate: the playhead may stand past the scene's last frame (a click there); those frames are empty, so nothing is drawn.
+  const sceneLastFrame = sceneSeconds != null && !renderMode ? Math.max(0, Math.ceil(sceneSeconds * sceneFps - 1e-6) - 1) : Infinity;
+  const showsAt = (object: EditorObject, seconds: number) => Math.floor(seconds * sceneFps + 1e-4) <= sceneLastFrame && inLayerSpan(object, seconds);
+  const showsAtRef = useRef(showsAt);
+  showsAtRef.current = showsAt;
   const engineState = { focus: engineFocus, playhead, left: fit.left + pan.x, top: fit.top + pan.y, scale: effectiveScale, hostWidth: hostSize.width, hostHeight: hostSize.height,
     browserZoomFactor, grid: showTransparencyGrid, skip: engineSkip, isolating, inFocus, penLive, stage: { width, height },
-    onion: onionSkin && !isPlaying ? onionSkin : null, pose: engineOn ? posePainter : null };
+    onion: onionSkin && !isPlaying ? onionSkin : null, pose: engineOn ? posePainter : null, data };
   const engineStateRef = useRef(engineState);
   engineStateRef.current = engineState;
   engineDrawRef.current = () => {
@@ -1537,9 +1588,36 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const onion = s.onion, pose = s.pose;
     // The scene's onion skins leave out the open pose (its own frames' skins are drawn inside it).
     const onionSkip = pose ? new Set([...s.skip, pose.objectId]) : s.skip;
-    drawSceneWith(ctx, engine.prepared, s.stage, {
-      seconds: s.playhead,
-      shows: (element) => inLayerSpan(element.source, s.playhead),
+    // Playing on the clock: the time is the clock's (the editor's playhead stands still until playback stops).
+    const playing = Boolean(playClock?.live());
+    const seconds = playing ? playClock!.get() : s.playhead;
+    // Multi-core: the frame as a worker drew it, when the picture is the scene's own (nothing being edited, faded or drawn over) and
+    // the engine draws all of it; else the page draws it, as before.
+    const view: FrameView = { width: cw, height: ch, base: [base.a, base.b, base.c, base.d, base.e, base.f], fillStage: !s.grid, stage: s.stage };
+    const frame = Math.round(seconds * sceneFps);
+    const plain = !onion && !pose && !s.focus && !s.isolating && !s.penLive && live.size === 0 && Math.abs(frame / sceneFps - seconds) < 1e-9
+      && Boolean(engineCoversNow());
+    let pool = plain ? framePool() : null;
+    if (pool?.struggling) {
+      // The workers fell behind playback: the page draws again by itself (their canvases let go), as for a light scene.
+      poolGaveUpRef.current = Math.max(1, poolStartMsRef.current);
+      pool.dispose();
+      framePoolRef.current = null;
+      pool = null;
+    }
+    if (pool && engine.loading === 0) pool.sync(s.data, sceneFps, engine.prepared.images);
+    const finished = pool?.take(frame, view, s.data, playing);
+    if (finished === "wait") pool!.stats.waited += 1;
+    else if (finished) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.drawImage(finished, 0, 0);
+      ctx.restore();
+      pool!.stats.fromWorkers += 1;
+    } else drawSceneWith(ctx, engine.prepared, s.stage, {
+      seconds,
+      shows: (element) => showsAtRef.current(element.source, seconds),
       base,
       under: onion ? (under) => drawOnionSkin(under, engine.prepared, s.stage, onion, { base, skip: onionSkip, line: 1.25 * ratio }) : undefined,
       hideHidden: true,
@@ -1549,12 +1627,35 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       live,
       drawOver: pose ? new Map([[pose.objectId, pose.paint]]) : undefined,
     });
-    (window as unknown as { __CBS_ENGINE_MS__?: number }).__CBS_ENGINE_MS__ = performance.now() - started;
+    const ms = performance.now() - started;
+    (window as unknown as { __CBS_ENGINE_MS__?: number }).__CBS_ENGINE_MS__ = ms;
+    if (!finished) {
+      drawMsRef.current = drawMsRef.current ? drawMsRef.current * 0.7 + ms * 0.3 : ms;
+      if (pool) pool.stats.drawnHere += 1;
+    }
+    // The frames after this one, drawn by the workers: while playing, ahead of the playhead; when the editor rests, from the playhead
+    // on (so playback starts on finished frames).
+    window.clearTimeout(poolIdleRef.current);
+    if (pool && playing) pool.ahead(frame + 1, view, playClock!.span(), sceneFps, true);
+    else if (pool && playClock) poolIdleRef.current = window.setTimeout(() => { if (!playClock.live()) pool.ahead(frame, view, playClock.span(), sceneFps, false); }, 400);
   };
   // Anything the picture depends on changed: draw again (once per screen frame at most).
   const engineKey = `${playhead}|${engineState.left}|${engineState.top}|${effectiveScale}|${hostSize.width}x${hostSize.height}|${browserZoomFactor}|${showTransparencyGrid}|${engineSkipKey}|${isolateFocusId}|${enteredObjectGroup}|${width}x${height}|${engineFocus ? `${engineFocus.id}:${engineFocus.key}` : ""}|${engineState.onion?.key ?? ""}|${engineState.pose?.objectId ?? ""}`;
   useLayoutEffect(() => { if (engineOn) scheduleEngineDraw(); }, [engineOn, engineKey, penLive, scheduleEngineDraw]);
   useEffect(() => () => { if (engineFrameRef.current) window.cancelAnimationFrame(engineFrameRef.current); engineFrameRef.current = 0; }, []);
+  // Playing on the clock: each new frame is drawn straight away, with no render of the editor.
+  useEffect(() => playClock?.subscribe(() => { if (playClock.live()) scheduleEngineDraw(); }), [playClock, scheduleEngineDraw]);
+  // Playback may run on the clock alone only when the engine draws all there is: nothing still loading, nothing left to the editor's
+  // own elements or an Animate player, no pose open in place or older pose view.
+  function engineCoversNow() {
+    const engine = engineRef.current;
+    if (!engineOn || !engine || engine.loading > 0 || engineSkip.size > 0 || posePainter || symbolView || engine.blocked.size > 0) return false;
+    for (const layer of engine.prepared.doc.layers) for (const span of layer.spans) for (const element of span.elements) {
+      if (element.k !== "audio" && element.k !== "empty" && !engine.drawn.has(element.id)) return false;
+    }
+    return true;
+  }
+  if (engineCoversRef) engineCoversRef.current = engineCoversNow;
   useEffect(() => {
     if (!engineRedrawRef) return;
     engineRedrawRef.current = scheduleEngineDraw;
@@ -1576,7 +1677,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     let live: ReadonlyMap<string, LivePatch> = engineLiveRef.current;
     if (s.penLive) { const merged = new Map(live); for (const [id, paths] of Object.entries(s.penLive)) merged.set(id, { ...merged.get(id), paths }); live = merged; }
     const options = {
-      seconds: s.playhead, shows: (item: { source: EditorObject }) => inLayerSpan(item.source, s.playhead),
+      seconds: s.playhead, shows: (item: { source: EditorObject }) => showsAtRef.current(item.source, s.playhead),
       base: new DOMMatrix([s.scale * ratio, 0, 0, s.scale * ratio, s.left * ratio, s.top * ratio]),
       hideHidden: true, skip: s.skip, live,
     };
@@ -3272,6 +3373,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   // ---- Several parts selected (lib/partSelection.ts): the box's move, turn and scale become each
   // part's own edit, about the group's pivot (fixed for the whole gesture).
   const multiPivotRef = useRef<{ key: string; pivot: { x: number; y: number } | null } | null>(null);
+  /** Several parts selected (Animate): their one registration point, as 0..1 of their box; the middle until it is dragged. */
+  const [groupPartPivot, setGroupPartPivot] = useState<{ id: string; key: string; x: number; y: number } | null>(null);
+  const groupPartPivotRef = useRef(groupPartPivot);
+  groupPartPivotRef.current = groupPartPivot;
+  const groupPivotOf = (objectId: string, key: string) => {
+    const gp = groupPartPivotRef.current;
+    return gp && gp.id === objectId && gp.key === key ? { x: gp.x, y: gp.y } : { x: 0.5, y: 0.5 };
+  };
   const multiPartPatches = (object: EditorObject, key: string, patch: Partial<{ offsetX: number; offsetY: number; rotation: number; scale: number }>) => {
     const frame = partFrameOf(object.id);
     const boundsOf = (member: string) => {
@@ -3281,7 +3390,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const sourceHeight = object.sourceHeight || 960;
     if (multiPivotRef.current?.key !== key) {
       const box = boundsOf(key);
-      multiPivotRef.current = { key, pivot: box ? { x: (box.x + box.width * 0.5) * sourceWidth, y: (box.y + box.height) * sourceHeight } : null };
+      const at = groupPivotOf(object.id, key);
+      multiPivotRef.current = { key, pivot: box ? { x: (box.x + box.width * at.x) * sourceWidth, y: (box.y + box.height * at.y) * sourceHeight } : null };
     }
     return memberPatches(object, key, patch, playhead, sourceWidth, sourceHeight, multiPivotRef.current.pivot, boundsOf);
   };
@@ -3416,7 +3526,20 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     } catch { return null; }
   };
   const beginPartPivotDrag = (event: ReactPointerEvent<HTMLElement>, object: EditorObject) => {
-    if (renderMode || !activeCharacterPart || !onSetCharacterPartPivot) return;
+    if (renderMode || !activeCharacterPart) return;
+    if (isMultiPartKey(activeCharacterPart)) {
+      // Several parts: one point for all of them, kept while they stay selected (nothing is saved, as in Animate).
+      event.preventDefault();
+      event.stopPropagation();
+      const key = activeCharacterPart, box = event.currentTarget.closest<HTMLElement>(".cb-character-part-hitbox")?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0) return;
+      const move = (moveEvent: PointerEvent) => (multiPivotRef.current = null, setGroupPartPivot({ id: object.id, key, x: (moveEvent.clientX - box.left) / box.width, y: (moveEvent.clientY - box.top) / box.height }));
+      const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up, { once: true });
+      return;
+    }
+    if (!onSetCharacterPartPivot) return;
     event.preventDefault();
     event.stopPropagation();
     const partKey = activeCharacterPart;
@@ -3438,6 +3561,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const resetPartPivot = (event: ReactMouseEvent<HTMLElement>, object: EditorObject) => {
     event.preventDefault();
     event.stopPropagation();
+    if (activeCharacterPart && isMultiPartKey(activeCharacterPart)) { multiPivotRef.current = null; setGroupPartPivot(null); return; }
     if (!activeCharacterPart || !onSetCharacterPartPivot) return;
     const result = partPivotAt(object, activeCharacterPart, 0, 0, true);
     if (result) onSetCharacterPartPivot(object.id, activeCharacterPart, result.pivotX, result.pivotY, result.dx, result.dy);
@@ -3685,6 +3809,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
 
   // Registration point of a part (fraction of its box), including a pivot drag in progress.
   const livePartPivot = (object: EditorObject, partKey: string) => {
+    if (isMultiPartKey(partKey)) return groupPivotOf(object.id, partKey);
     const preview = previewPartOverrides[object.id]?.[partKey] || {};
     const saved = object.partOverrides?.[partKey] || {};
     return { x: Number(preview.pivotX ?? saved.pivotX ?? 0.5), y: Number(preview.pivotY ?? saved.pivotY ?? 1) };
@@ -4408,7 +4533,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           // Empty timeline layers draw nothing; hidden layers only disappear in the editor.
           if (object.type === "background" || object.type === "audio" || object.type === "empty" || (object.hidden && !renderMode)) return null;
           const lockClass = object.locked && !renderMode ? "cb-layer-locked" : "";
-          if (!inLayerSpan(object, playhead)) return null;
+          if (!showsAt(object, playhead)) return null;
           const selected = selectedIds.includes(object.id);
           const resolvedTransform = resolveObjectTransformAtTime(object, playhead);
           const baseStyle = {
@@ -4667,9 +4792,9 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         )}
         {directActive && !renderMode && (
           <DirectOverlay width={width} height={height} zoom={effectiveScale} clientToWorld={clientToWorld} covered={engineCovers}
-            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden && inLayerSpan(item, playhead))} selectedIds={selectedIds}
+            drawings={objects.filter((item) => item.type === "drawing" && !item.hidden && showsAt(item, playhead))} selectedIds={selectedIds}
             onSelectIds={(ids) => (onSelectionChange ? onSelectionChange(ids) : onSelect?.(ids[0] ?? null))} onEdit={(id, paths) => onPenEdit?.(id, paths)} onLive={setPenLive}
-            onRectCorners={onRectCorners} onMoveMany={onMoveMany}
+            onRectCorners={onRectCorners} onMoveMany={onMoveMany} onCopy={onCopyDrawings ? (ids) => { onCopyDrawings(ids); } : undefined}
             paintedUnder={(clientX, clientY, found) => {
               if (!engineOn || !engineJudges(found as HTMLElement | null)) return found;
               const picked = enginePick(clientX, clientY, pickable);

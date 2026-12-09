@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useHeadSlot } from "@/lib/headSlot";
+import { exportHere, exportsHere } from "@/lib/export/exportHere";
+import { createPlaybackClock } from "@/lib/playbackClock";
 import { api } from "@/lib/api";
 import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
@@ -536,6 +538,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [loadError, setLoadError] = useState("");
   const [render, setRender] = useState<RenderJob | null>(null);
   const [playhead, setPlayhead] = useState(0);
+  // While the scene plays and the stage engine draws all of it, the playhead runs on this clock and the editor is not rebuilt for every
+  // frame (lib/playbackClock): the stage, the timeline head and the sound follow the clock; playhead takes its time when playback stops.
+  const playClock = useMemo(() => createPlaybackClock(), []);
+  const engineCoversRef = useRef<(() => boolean) | null>(null);
+  useLayoutEffect(() => { playClock.set(playhead); }, [playClock, playhead]);
+  /** Moves the playhead (and the clock with it, while playing on the clock). */
+  const seekPlayhead = useCallback((seconds: number) => { playClock.set(seconds); setPlayhead(seconds); }, [playClock]);
   const [dirty, setDirty] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [openTabs, setOpenTabs] = useState<OpenProjectTab[]>([]);
@@ -866,6 +875,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // frame after it.
   const lastFrameTime = Math.max(0, Math.round(duration * TIMELINE_FPS) - 1) / TIMELINE_FPS;
   const atLastFrame = playhead >= lastFrameTime - 1e-6;
+  useEffect(() => { playClock.setSpan({ last: Math.round(lastFrameTime * TIMELINE_FPS), loop: loopPlayback }); }, [lastFrameTime, loopPlayback, playClock]);
   useEffect(() => {
     if (!isPlaying) return;
     // Whole frames at the project's frame rate, kept to the clock (the time left over counts towards the next frame), as the
@@ -873,6 +883,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const fps = TIMELINE_FPS;
     let pending = 0;
     playClockRef.current = performance.now();
+    const last = Math.round(lastFrameTime * fps);
+    const advance = (current: number, frames: number) => {
+      const next = Math.floor(current * fps + 1e-6) + frames;
+      return (loopPlayback && last > 0 ? next % (last + 1) : Math.min(last, next)) / fps; // Loop: on from frame 0 after the last one
+    };
+    // On the clock when the stage engine draws everything there is (else the playhead itself moves, as before).
+    const onClock = Boolean(engineCoversRef.current?.());
+    playClock.set(playheadRef.current);
+    playClock.setLive(onClock);
     const timer = window.setInterval(() => {
       const now = performance.now();
       pending += Math.max(0, (now - playClockRef.current) / 1000);
@@ -880,13 +899,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const frames = Math.floor(pending * fps + 1e-6);
       if (!frames) return;
       pending -= frames / fps;
-      setPlayhead((current) => {
-        const next = Math.floor(current * fps + 1e-6) + frames, last = Math.round(lastFrameTime * fps);
-        return (loopPlayback && last > 0 ? next % (last + 1) : Math.min(last, next)) / fps; // Loop: on from frame 0 after the last one
-      });
+      if (!onClock) { setPlayhead((current) => advance(current, frames)); return; }
+      const next = advance(playClock.get(), frames);
+      playClock.set(next);
+      // Playback stops and holds on the last frame (Loop: goes on from frame 0, above).
+      if ((!loopPlayback || last <= 0) && next * fps >= last - 1e-6) setPlaying(false);
     }, Math.max(4, Math.min(16, 500 / fps)));
-    return () => window.clearInterval(timer);
-  }, [isPlaying, lastFrameTime, loopPlayback]);
+    return () => {
+      window.clearInterval(timer);
+      if (onClock) { playClock.setLive(false); setPlayhead(playClock.get()); }
+    };
+  }, [isPlaying, lastFrameTime, loopPlayback, playClock, setPlaying]);
 
   // Scene length follows the content: it grows and shrinks with the clips, but waits until a
   // clip drag ends so the ruler never rescales under the mouse.
@@ -909,7 +932,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (Math.abs(duration - next) < 0.0005) return;
     setDuration(next);
     setDirty(true); // so the corrected length is saved (and used by MP4 export)
-    setPlayhead((current) => Math.min(current, next));
   }, [draft, clipDragEndTick, duration]);
 
   // Playback stops and holds on the last frame (pressing Play there starts again from frame 0); with Loop on it goes on from frame 0 (above).
@@ -922,37 +944,43 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     try { window.localStorage.removeItem("cb-loop-playback"); } catch { /* storage unavailable */ }
   }, []);
 
+  /** A finished export (from the server, or made here: lib/export/exportHere.ts): saved where it was asked to go, or a failure told. */
+  const settleRender = async (latest: RenderJob) => {
+    if ((latest.status === "complete" || latest.status === "failed") && finishedRenderRef.current === latest.id) return;
+    if (latest.status === "complete" || latest.status === "failed") finishedRenderRef.current = latest.id;
+    if (latest.status === "complete") {
+      const target = exportTargetRef.current;
+      exportTargetRef.current = null;
+      if (target && latest.output_url) {
+        try {
+          const result = await deliverExport(target, latest.output_url);
+          showNotice(result.status === "saved" ? `Finished: saved to ${result.name}` : `Finished: ${result.name} is in your Downloads folder`);
+        } catch {
+          // The chosen folder could not be written (moved, no permission): the Downloads folder instead.
+          const result = await deliverExport({ name: target.name }, latest.output_url);
+          showNotice(`Finished: couldn't save to the chosen folder, so ${result.name} is in your Downloads folder`);
+        }
+      } else if (latest.output_url) {
+        const result = await deliverExport({ name: `${(project?.title || "Untitled Project").trim()}.${exportExtension(renderFormat)}` }, latest.output_url);
+        showNotice(`Finished: ${result.name} is in your Downloads folder`);
+      }
+      playChime("done");
+    } else if (latest.status === "failed") {
+      exportTargetRef.current = null;
+      playChime("error");
+      showNotice(`Export failed: ${latest.error || "Unknown export error"}`, "error");
+    }
+  };
+  const settleRenderRef = useRef(settleRender);
+  settleRenderRef.current = settleRender;
   useEffect(() => {
-    if (!render || !["queued", "running"].includes(render.status)) return;
+    // An export made here (lib/export/exportHere.ts) reports itself; the server's is asked after.
+    if (!render || !["queued", "running"].includes(render.status) || render.id.startsWith("here-")) return;
     const timer = window.setInterval(async () => {
       const latest = await api.getRender(render.id);
       setRender(latest);
-      if ((latest.status === "complete" || latest.status === "failed") && finishedRenderRef.current === latest.id) return;
-      if (latest.status === "complete" || latest.status === "failed") finishedRenderRef.current = latest.id;
-      if (latest.status === "complete") {
-        window.clearInterval(timer);
-        const target = exportTargetRef.current;
-        exportTargetRef.current = null;
-        if (target && latest.output_url) {
-          try {
-            const result = await deliverExport(target, latest.output_url);
-            showNotice(result.status === "saved" ? `Finished: saved to ${result.name}` : `Finished: ${result.name} is in your Downloads folder`);
-          } catch {
-            // The chosen folder could not be written (moved, no permission): the Downloads folder instead.
-            const result = await deliverExport({ name: target.name }, latest.output_url);
-            showNotice(`Finished: couldn't save to the chosen folder, so ${result.name} is in your Downloads folder`);
-          }
-        } else if (latest.output_url) {
-          const result = await deliverExport({ name: `${(project?.title || "Untitled Project").trim()}.${exportExtension(renderFormat)}` }, latest.output_url);
-          showNotice(`Finished: ${result.name} is in your Downloads folder`);
-        }
-        playChime("done");
-      } else if (latest.status === "failed") {
-        window.clearInterval(timer);
-        exportTargetRef.current = null;
-        playChime("error");
-        showNotice(`Export failed: ${latest.error || "Unknown export error"}`, "error");
-      }
+      if (latest.status === "complete" || latest.status === "failed") window.clearInterval(timer);
+      await settleRenderRef.current(latest);
     }, 1500);
     return () => window.clearInterval(timer);
   }, [render, renderFormat]);
@@ -1023,15 +1051,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return () => players.forEach((audio) => audio.pause());
   }, [audioLayers]);
 
-  useEffect(() => {
+  // The sound follows the playhead, or the clock while playing on it.
+  const syncAudioRef = useRef<(at: number) => void>(() => undefined);
+  syncAudioRef.current = (at: number) => {
     for (const layer of audioLayers) {
       const audio = audioPlayersRef.current.get(layer.id);
       if (!audio) continue;
       const start = Math.max(0, layer.startTime ?? 0);
       const clipDuration = (layer.actionDurationMs || duration * 1000) / 1000;
-      const shouldPlay = isPlaying && playhead >= start && playhead < Math.min(duration, start + clipDuration);
+      const shouldPlay = isPlaying && at >= start && at < Math.min(duration, start + clipDuration);
       if (shouldPlay) {
-        const target = Math.max(0, playhead - start);
+        const target = Math.max(0, at - start);
         if (audio.paused) {
           try { audio.currentTime = target; } catch { /* metadata pending */ }
           void audio.play().catch(() => undefined);
@@ -1041,7 +1071,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         }
       } else if (!audio.paused) audio.pause();
     }
-  }, [audioLayers, duration, isPlaying, playhead]);
+  };
+  useEffect(() => { syncAudioRef.current(playClock.live() ? playClock.get() : playhead); }, [audioLayers, duration, isPlaying, playhead, playClock]);
+  useEffect(() => playClock.subscribe((at) => { if (playClock.live()) syncAudioRef.current(at); }), [playClock]);
 
   // A drag on a number box (lib/scrub) changes the draft many times; only its first change is
   // recorded, so one Cmd+Z undoes the whole drag.
@@ -2460,7 +2492,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const multiRange = timelineHead.multi && !isPlaying
     ? (timelineHead.multiFrames === "selected"
       ? (multiFrames ? { from: Math.min(multiFrames.from, multiFrames.to), to: Math.max(multiFrames.from, multiFrames.to) } : null)
-      : { from: -Infinity, to: Infinity })
+      // The markers on the ruler, once dragged (components/Timeline); else every frame.
+      : timelineHead.multiMarks ? { from: timelineHead.multiMarks.from, to: timelineHead.multiMarks.to } : { from: -Infinity, to: Infinity })
     : null;
   const multiEditRef = useRef(multiRange);
   multiEditRef.current = multiRange;
@@ -2491,9 +2524,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const current = selectedIdsRef.current;
       if (current.length !== ids.length || ids.some((id) => !current.includes(id))) changeSelection(ids);
     } else if (selectedObjectId !== ids[0]) selectEditorObject(ids[0]);
-    // The playhead follows the selection but never goes past the last frame.
-    setPlayhead(Math.min(duration, selection.from / TIMELINE_FPS));
-  }, [changeSelection, draft, duration, selectEditorObject, selectedObjectId, setPlaying]);
+    // The playhead follows the selection, also onto the empty frames past the end (Animate; the stage shows nothing there).
+    setPlayhead(selection.from / TIMELINE_FPS);
+  }, [changeSelection, draft, selectEditorObject, selectedObjectId, setPlaying]);
   // Picking something on the canvas ends the frame selection (Delete then removes objects again).
   // Animate: whatever is picked on the canvas (an object, a character, a part in it) selects all
   // frames of its layer on the timeline; the playhead stays where it is.
@@ -2873,6 +2906,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         frameActionRef.current(action, layerIds, frame, selection ? selection.to : frame);
       };
       const functionKey = !event.metaKey && !event.ctrlKey && !event.altKey && !isEditableTarget(event.target);
+      // Inside a pose its own timeline takes F5 / F6 / F7 (components/PoseTimeline: the selected frames, else the picked parts' layers).
+      if (functionKey && symbolViewRef.current && (event.key === "F5" || event.key === "F6" || event.key === "F7")) return;
       if (functionKey && (event.key === "F5" || event.key === "F6" || event.key === "F7")) {
         event.preventDefault();
         if (event.key === "F5") timelineCommand(event.shiftKey ? "remove-frames" : "insert-frame");
@@ -4012,6 +4047,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mutate, playhead]);
+
+  /** Option+drag with Direct Selection (A): copies stay where the drawings are, just below them (the drag then changes the drawings). */
+  const copyDrawingsInPlace = useCallback((ids: string[]) => {
+    const stamp = Date.now();
+    mutate((data) => leaveCopies(data, ids, stamp));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mutate]);
 
   /** Multi-selection drag: every moved layer is committed in one edit (one undo step). */
   const moveObjects = useCallback((moves: Array<{ id: string; x: number; y: number }>) => {
@@ -7656,9 +7698,31 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     try {
       await saveCurrentScene();
       setRenderFormat(format);
+      // The desktop app makes its MP4, JPEG and PNG exports itself (multi-core step 8), on this computer's own cores and video encoder.
+      if (format !== "gif" && await exportsHere()) { void renderHere(format, resolution); return; }
       showNotice(`${exportFormatLabel(format)} export queued…`);
       setRender(await api.startRender(projectId, { format, resolution, time: playhead, scene: scene?.id }));
     } catch (error) { showNotice(error instanceof Error ? error.message : "Export failed to start", "error"); }
+  };
+  const renderHere = async (format: Exclude<ExportFormat, "gif">, resolution: ExportResolution) => {
+    const job: RenderJob = { id: `here-${Date.now()}`, project: projectId, status: "running", progress: 0, output_url: "", error: "" };
+    setRender(job);
+    let shown = 0;
+    try {
+      const blob = await exportHere({ projectId, format, resolution, time: playhead, sceneId: scene?.id, onProgress: (percent) => {
+        if (percent === shown) return;
+        shown = percent;
+        setRender((current) => (current?.id === job.id ? { ...current, progress: percent } : current));
+      } });
+      const done: RenderJob = { ...job, status: "complete", progress: 100, output_url: URL.createObjectURL(blob) };
+      setRender(done);
+      await settleRenderRef.current(done);
+      window.setTimeout(() => URL.revokeObjectURL(done.output_url), 60_000);
+    } catch (error) {
+      const failed: RenderJob = { ...job, status: "failed", error: error instanceof Error ? error.message : String(error) };
+      setRender(failed);
+      await settleRenderRef.current(failed);
+    }
   };
   // Export: first the Save window (file name and folder), then the export; cancelling the window
   // cancels the export. The click also unlocks the "Finished" chime.
@@ -8533,10 +8597,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               clipToStage={clipToStage}
               isPlaying={isPlaying}
               playhead={playhead}
+              playClock={playClock}
+              sceneSeconds={duration}
+              engineCoversRef={engineCoversRef}
               onSelect={selectFromCanvas}
               onMove={moveObject}
               onMoveMany={moveObjects}
               onDuplicateMoved={duplicateMovedObjects}
+              onCopyDrawings={copyDrawingsInPlace}
               onTransform={transformObject}
               onTransformMany={transformObjects}
               enteredObjectGroup={enteredObjectGroup}
@@ -8761,8 +8829,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onSelectLayer={selectRow}
             onAdd={addScene}
             onDelete={(target) => void deleteScene(target)}
-            onSeek={(seconds) => setPlayhead(Math.max(0, Math.min(duration, seconds)))}
+            onSeek={(seconds) => seekPlayhead(Math.max(0, seconds))}
             onPlay={() => { if (!isPlaying && atLastFrame) setPlayhead(0); setPlaying(!isPlaying); }}
+            playClock={playClock}
             onAddKeyframe={(id, time) => addOrUpdateCharacterKeyframe(id, time)}
             onImportAudio={() => voiceUploadRef.current?.click()}
             onCreateMotion={(id) => createMotion(id)}

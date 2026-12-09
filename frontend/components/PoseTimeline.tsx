@@ -46,6 +46,11 @@ function PoseTimelineView(props: Props) {
   const [head, changeHead] = useTimelineHead();
   const [closed, setClosed] = useState<Set<number>>(new Set());
   const [frameSel, setFrameSel] = useState<FrameSelection>(null);
+  // The pose editor's Edit multiple frames ("Selected frames") hears which frames are selected here.
+  useEffect(() => {
+    const range = frameSel ? { from: Math.min(frameSel.from, frameSel.to), to: Math.max(frameSel.from, frameSel.to) } : null;
+    window.dispatchEvent(new CustomEvent("cb-pose-frames", { detail: range }));
+  }, [frameSel]);
   const [layerSel, setLayerSel] = useState<number | null>(null);
   const [layerPick, setLayerPick] = useState<number[]>([]);
   const [keySel, setKeySel] = useState<{ layer: number; frame: number } | null>(null);
@@ -189,14 +194,26 @@ function PoseTimelineView(props: Props) {
 
   // ---- Animate's frame shortcuts while frames are selected: F5 / ⇧F5 insert / remove frames, F6 / ⇧F6 insert / clear a keyframe, F7 a blank
   // keyframe, Delete clears the selected keyframes' drawing, ⌘C / ⌘V (⌥⌘C / ⌥⌘X / ⌥⌘V) copy, paste (in place with ⇧), cut.
-  const keysRef = useRef({ frameSel, runOp });
-  keysRef.current = { frameSel, runOp };
+  // Nothing selected on the timeline (a part picked on the stage instead): F5 / F6 / F7 work on the picked parts' layers at the playhead,
+  // as Animate's do on the current layer.
+  const pickedRows = layers.filter((layer) => layer.poseRow?.lit && !layer.locked && layer.poseRow.kind !== "folder").map((layer) => indexOf(layer.id));
+  const keysRef = useRef({ frameSel, runOp, pickedRows, frame });
+  keysRef.current = { frameSel, runOp, pickedRows, frame };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null, tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
       const sel = keysRef.current.frameSel;
-      if (!sel) return;
+      if (!sel) {
+        const { pickedRows: rows, frame: at } = keysRef.current;
+        if (!rows.length || event.metaKey || event.ctrlKey || event.altKey || !/^F[567]$/.test(event.key)) return;
+        const op: FrameOp = event.key === "F5" ? (event.shiftKey ? "remove-frames" : "insert-frame") : event.key === "F6" ? (event.shiftKey ? "clear-keyframe" : "insert-keyframe") : "blank-keyframe";
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        void keysRef.current.runOp(op, { layers: rows, from: at, to: at });
+        return;
+      }
       const command = event.metaKey || event.ctrlKey;
       let op: FrameOp | null = null;
       if (event.key === "F5") op = event.shiftKey ? "remove-frames" : "insert-frame";
@@ -306,7 +323,6 @@ function PoseTimelineView(props: Props) {
         onMoveKeyframe={(id, from, to) => moveKey(indexOf(id), from, to)}
         head={head}
         onHeadChange={changeHead}
-        headNoMulti
         crumbs={{ items: crumbs, title: symbol.name, onCrumb }}
         headExtra={headExtra}
         counter={<span className="cb-symbol-counter">{frame + 1} / {symbol.frames}</span>}

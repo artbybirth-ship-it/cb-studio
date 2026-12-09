@@ -14,6 +14,8 @@ import { exportShownAt, type ExportShapes } from "./pieces";
 export type NativeAssets = {
   /** Library bitmap name → decoded picture. */
   images: Map<string, CanvasImageSource & { width: number; height: number }>;
+  /** Art-brush pictures by brush id, decoded by the page, for a frame worker (which cannot decode SVG); naturalWidth / naturalHeight as the page's. */
+  brushes?: Map<string, CanvasImageSource & { naturalWidth: number; naturalHeight: number }>;
 };
 
 /**
@@ -57,6 +59,13 @@ const rgba = (color: string, alpha: number) => {
   const h = color.replace("#", "");
   return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${alpha})`;
 };
+/** A solid fill's colour as the canvas takes it, worked out once per fill (fills are drawn every frame). */
+const solidCss = new WeakMap<Fill, string>();
+const cssOf = (style: Fill & { t: "solid" }) => {
+  let css = solidCss.get(style);
+  if (css === undefined) solidCss.set(style, css = rgba(style.color, style.alpha));
+  return css;
+};
 function mixFill(a: Fill, b: Fill, t: number): Fill {
   if (a.t !== "solid" || b.t !== "solid") return a;
   const c = (s: string, i: number) => parseInt(s.replace("#", "").slice(i, i + 2), 16);
@@ -82,7 +91,7 @@ const svgAlpha = (name: string, a: number) => (a < 0.999 ? ` ${name}="${svgNum(M
 
 function paint(ctx: Ctx, style: Fill, path: Path2D, rule: CanvasFillRule | null, stroke = false) {
   if (style.t === "solid") {
-    const colour = rgba(style.color, style.alpha);
+    const colour = cssOf(style);
     if (stroke) { ctx.strokeStyle = colour; ctx.stroke(path); } else { ctx.fillStyle = colour; ctx.fill(path, rule || "nonzero"); }
     return;
   }
@@ -102,6 +111,7 @@ function paint(ctx: Ctx, style: Fill, path: Path2D, rule: CanvasFillRule | null,
   ctx.fillRect(-R * 50, -R * 50, R * 100, R * 100);
   ctx.restore();
 }
+const isPlainMatrix = (m: readonly number[]) => m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
 function strokeSetup(ctx: Ctx, s: Stroke, width = s.w) {
   ctx.lineWidth = Math.max(width, 0.05);
   ctx.lineCap = CAPS[s.caps] || "round";
@@ -255,7 +265,11 @@ export class NativeRenderer {
     return out ? hexOf(out) : color;
   }
 
-  setColourRules(list: ColourRule[] | undefined) { this.rules = prepareRules(list); }
+  setColourRules(list: ColourRule[] | undefined) {
+    this.rules = prepareRules(list);
+    this.rulesWhole = this.rules.every((rule) => !rule.scope || rule.scope === "*");
+    this.rulesSets = new Map();
+  }
   /** Library items whose Animate class is not their own name (a pose called "Symbol 1" that the player knows as "Sardar_01"). */
   readonly classes = new Map<string, string>();
   private classFor(item: string) { return this.classes.get(item) ?? this.exportClassOf(item); }
@@ -301,7 +315,18 @@ export class NativeRenderer {
     }
     return out.length ? `@${this.classFor(item)}/${out.join("+")}` : null;
   }
-  private rulesHere() { return this.rules.length ? rulesAt(this.rules, this.trail, this.partOf(this.inside[0], this.trail)) : this.rules; }
+  /** The rules for the shape drawn now. When they all cover the whole character (the usual case) they are the same array every time;
+   *  otherwise the same set of rules is the same array too, so what they make of each fill is kept (colour.ts recolourFill). */
+  private rulesHere() {
+    if (!this.rules.length || this.rulesWhole) return this.rules;
+    const found = rulesAt(this.rules, this.trail, this.partOf(this.inside[0], this.trail));
+    const key = found.map((rule) => this.rules.indexOf(rule)).join(",");
+    let kept = this.rulesSets.get(key);
+    if (!kept) this.rulesSets.set(key, kept = found);
+    return kept;
+  }
+  private rulesWhole = false;
+  private rulesSets = new Map<string, PreparedRule[]>();
 
   private partEdits = new Map<string, PartEdit>();
   private partBase: DOMMatrix | null = null;
@@ -756,6 +781,11 @@ export class NativeRenderer {
 
   /** Art-brush pictures must be decoded before the first draw that uses them. */
   async loadBrushes(brushes: Record<string, Brush> = this.doc.brushes) {
+    // A frame worker (lib/scene/frameWorker.ts): the page's own decoded pictures of the brushes.
+    if (typeof Image === "undefined") {
+      for (const id of Object.keys(brushes)) { const given = this.assets.brushes?.get(id); if (given) this.brushImages.set(id, given as unknown as HTMLImageElement); }
+      return;
+    }
     await Promise.all(Object.entries(brushes).map(([id, brush]) => new Promise<void>((done) => {
       if (!brush.svg) return done();
       const img = new Image();
@@ -815,16 +845,18 @@ export class NativeRenderer {
       return;
     }
     const rules = this.rulesHere();
-    ctx.save();
-    ctx.transform(...el.m);
-    el.fills.forEach((f, i) => paint(ctx, recolourFill(f.style, rules, false), cached!.fills[i], "evenodd"));
-    el.strokes.forEach((s0, i) => {
-      const s = { ...s0, style: recolourStroke(s0.style, rules) };
-      if (s.style.brush && s.paths.every((c) => this.drawBrush(ctx, s.style, c[0][1] as number, c[0][2] as number, ...lastPoint(c)))) return;
-      strokeSetup(ctx, s.style);
-      paint(ctx, s.style.fill, cached!.strokes[i], null, true);
-    });
-    ctx.restore();
+    // A shape with no transform of its own is drawn as it is: no save / restore of the whole canvas state for it (each paint sets the
+    // colour and line it uses, so nothing it sets is relied on after it).
+    const own = !isPlainMatrix(el.m);
+    if (own) { ctx.save(); ctx.transform(...el.m); }
+    for (let i = 0; i < el.fills.length; i += 1) paint(ctx, recolourFill(el.fills[i].style, rules, false), cached.fills[i], "evenodd");
+    for (let i = 0; i < el.strokes.length; i += 1) {
+      const s0 = el.strokes[i], style = recolourStroke(s0.style, rules);
+      if (style.brush && s0.paths.every((c) => this.drawBrush(ctx, style, c[0][1] as number, c[0][2] as number, ...lastPoint(c)))) continue;
+      strokeSetup(ctx, style);
+      paint(ctx, style.fill, cached.strokes[i], null, true);
+    }
+    if (own) ctx.restore();
     this.stats.shapes += 1;
   }
 

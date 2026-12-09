@@ -8,6 +8,7 @@ import type { CharacterKeyframe, EditorObject, Scene } from "@/types";
 import { canShareLayer, isGroupRow } from "@/lib/layerRows";
 import { holdHeadSlot } from "@/lib/headSlot";
 import { useSqueeze } from "@/lib/squeeze";
+import type { PlaybackClock } from "@/lib/playbackClock";
 import { DEFAULT_HEAD, HeadSwitches, TransportControls, ZoomControl, fitZoom, type TimelineHeadState } from "@/components/TimelineHead";
 
 /** Frames selected on one or more layers (inclusive, 0-based frame indexes). layerId is the
@@ -54,6 +55,8 @@ type Props = {
   selectedObjectId: string | null;
   isPlaying: boolean;
   playhead: number;
+  /** While the scene plays on this clock (lib/playbackClock), the head and the playhead line follow it, with no redraw of the timeline. */
+  playClock?: PlaybackClock;
   activeDuration: number;
   onSelect: (scene: Scene) => void;
   onSelectLayer: (id: string) => void;
@@ -576,10 +579,13 @@ type LayerDrag = { id: string; originY: number; active: boolean; gap: number | n
 /** How the timeline header makes room (.cb-head[data-squeeze] in globals.css), tried in this order. */
 const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
 
-export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose }: Props) {
+export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
-  const playheadFrame = Math.max(0, Math.min(lastFrame, Math.floor(playhead * FPS + 1e-6)));
+  // The playhead may stand on the empty frames past the end (Animate); the grid's cells are counted below.
+  const playheadLimitRef = useRef(lastFrame);
+  const frameOf = (seconds: number) => Math.max(0, Math.min(playheadLimitRef.current, Math.floor(seconds * FPS + 1e-6)));
+  const playheadFrame = frameOf(playClock?.live() ? playClock.get() : playhead);
   const selectedLayer = layers.find((layer) => layer.id === selectedObjectId) || null;
   const timelineLayers = useMemo(() => [...layers].reverse(), [layers]);
   const [layerDrag, setLayerDrag] = useState<LayerDrag | null>(null);
@@ -605,9 +611,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   useSqueeze(headRef, HEAD_SQUEEZE);
 
   // Frame grid geometry (Animate): fixed-width frame cells; empty cells continue past the last
-  // frame so a keyframe can be added there, but the playhead never goes past the last frame.
+  // frame so a keyframe can be added there, and the playhead can be put there (the stage is empty there).
   const cell = cellWidthFor(timelineZoom);
   const cells = Math.max(frameCount + FPS, Math.ceil(viewWidth / cell) + 1);
+  playheadLimitRef.current = cells - 1;
   // Fit: the scene's frames fill the visible frames area. Kept the same function, so the memoized zoom control does not redraw while playing.
   const fitRef = useRef(() => {});
   fitRef.current = () => setTimelineZoom(() => fitZoom(viewWidth, frameCount));
@@ -649,6 +656,23 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     const visibleRight = tracks.scrollLeft + tracks.clientWidth;
     if (x < visibleLeft || x + cell > visibleRight) tracks.scrollLeft = Math.max(0, x - layerPanelWidth - cell * 2);
   }, [cell, layerPanelWidth, playheadFrame]);
+
+  // Playing on the clock: the ruler head and the playhead line move with it (and the view keeps the head in sight, as above).
+  const rulerHeadRef = useRef<HTMLElement | null>(null);
+  const playheadLineRef = useRef<HTMLElement | null>(null);
+  const clockViewRef = useRef({ cell, layerPanelWidth, frameOf });
+  clockViewRef.current = { cell, layerPanelWidth, frameOf };
+  useEffect(() => playClock?.subscribe((seconds) => {
+    if (!playClock.live()) return;
+    const view = clockViewRef.current, frame = view.frameOf(seconds);
+    if (rulerHeadRef.current) rulerHeadRef.current.style.transform = `translateX(${frame * view.cell}px)`;
+    if (playheadLineRef.current) playheadLineRef.current.style.transform = `translateX(${view.layerPanelWidth + frame * view.cell + view.cell / 2 - 1}px)`;
+    rulerHeadRef.current?.parentElement?.setAttribute("aria-valuenow", String(frame + 1));
+    const tracks = tracksRef.current;
+    if (!tracks) return;
+    const x = view.layerPanelWidth + frame * view.cell;
+    if (x < tracks.scrollLeft + view.layerPanelWidth || x + view.cell > tracks.scrollLeft + tracks.clientWidth) tracks.scrollLeft = Math.max(0, x - view.layerPanelWidth - view.cell * 2);
+  }), [playClock]);
 
   // The frame menu opens upward from the pointer (towards the canvas); near the top of the
   // window it opens downward instead, and it always stays inside the window.
@@ -696,13 +720,41 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     onSeek(target / FPS);
   };
 
-  // Drag along the ruler to scrub; the playhead stays between the first and last frame.
+  // Edit multiple frames (Animate): two markers on the ruler hold the frames edited together, shaded between them. "Selected frames": the
+  // frames selected on the timeline; else the markers as last dragged, or the whole timeline. Dragging a marker sets them (All Frames).
+  const multiSpan = head.multi && !isPlaying
+    ? (head.multiFrames === "selected"
+      ? (frameSelection ? { from: Math.min(frameSelection.from, frameSelection.to), to: Math.max(frameSelection.from, frameSelection.to) } : null)
+      : head.multiMarks ? { from: Math.min(head.multiMarks.from, cells - 1), to: Math.min(head.multiMarks.to, cells - 1) } : { from: 0, to: lastFrame })
+    : null;
+  const dragMultiMark = (event: ReactPointerEvent<HTMLElement>, end: "from" | "to") => {
+    if (event.button !== 0 || !multiSpan || !onHeadChange) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const ruler = event.currentTarget.closest<HTMLElement>(".cb-frame-ruler");
+    if (!ruler) return;
+    const start = multiSpan, releaseSelection = blockTextSelection();
+    const move = (moveEvent: PointerEvent) => {
+      const at = Math.max(0, Math.min(cells - 1, frameAt(moveEvent.clientX, ruler)));
+      const from = end === "from" ? Math.min(at, start.to) : start.from, to = end === "to" ? Math.max(at, start.from) : start.to;
+      onHeadChange({ multiFrames: "all", multiMarks: { from, to } });
+    };
+    const up = () => {
+      releaseSelection();
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  // Drag along the ruler to scrub, also past the last frame (Animate).
   const beginScrub = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault(); // a scrub must never start a text selection
     clearFrameSelection();
     const ruler = event.currentTarget;
-    const seek = (clientX: number) => onSeek(Math.min(lastFrame, frameAt(clientX, ruler)) / FPS);
+    const seek = (clientX: number) => onSeek(Math.min(cells - 1, frameAt(clientX, ruler)) / FPS);
     seek(event.clientX);
     const releaseSelection = blockTextSelection();
     const move = (moveEvent: PointerEvent) => seek(moveEvent.clientX);
@@ -1251,7 +1303,15 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
               <span key={`${label.frame}-${label.text}`} className={label.second ? "second" : ""} style={{ left: `${(label.frame - 1) * cell + cell / 2}px` }}>{label.text}</span>
             ))}
             {labels.filter((label) => label.second).map((label) => <b key={`tab-${label.frame}`} className="cb-second-tab" style={{ left: `${(label.frame - 1) * cell}px`, width: `${cell}px` }} aria-hidden="true" />)}
-            <i className="cb-ruler-head" style={{ transform: `translateX(${playheadFrame * cell}px)`, width: `${cell}px` }} />
+            {multiSpan && (
+              <div className="cb-multi-marks" style={{ left: `${multiSpan.from * cell}px`, width: `${(multiSpan.to - multiSpan.from + 1) * cell}px` }}>
+                <b className="cb-multi-mark from" role="slider" aria-label="Edit multiple frames: first frame" aria-valuenow={multiSpan.from + 1}
+                  title="Edit multiple frames: drag to set the first frame edited" onPointerDown={(event) => dragMultiMark(event, "from")} />
+                <b className="cb-multi-mark to" role="slider" aria-label="Edit multiple frames: last frame" aria-valuenow={multiSpan.to + 1}
+                  title="Edit multiple frames: drag to set the last frame edited" onPointerDown={(event) => dragMultiMark(event, "to")} />
+              </div>
+            )}
+            <i ref={rulerHeadRef} className="cb-ruler-head" style={{ transform: `translateX(${playheadFrame * cell}px)`, width: `${cell}px` }} />
           </div>
         </div>
 
@@ -1277,7 +1337,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         {/* empty rows fill the panel so the frame grid runs to the bottom (Animate) */}
         <FillerRows count={fillerCount} showHint={timelineLayers.length === 0} />
         {/* one playhead line over every row, moved on the GPU (no row redraws while playing) */}
-        <i className="cb-playhead-line" aria-hidden="true" style={{ height: `${(timelineLayers.length + fillerCount) * ROW_HEIGHT}px`, transform: `translateX(${playheadX}px)` }} />
+        <i ref={playheadLineRef} className="cb-playhead-line" aria-hidden="true" style={{ height: `${(timelineLayers.length + fillerCount) * ROW_HEIGHT}px`, transform: `translateX(${playheadX}px)` }} />
       </div>
 
       {menu && pose && (() => {

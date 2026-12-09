@@ -95,6 +95,24 @@ export async function forgetKeptDoc(url: string): Promise<void> {
   try { db?.transaction(STORE, "readwrite").objectStore(STORE).delete(url); } catch { /* read again next time anyway (the key has the fixes) */ }
 }
 
+/** A frame worker (lib/scene/frameWorker.ts): the document the page read, used as this page's own for `url` (a worker cannot read the .fla). */
+export function primeNativeDoc(url: string, loaded: NativeLoaded) {
+  cache.set(url, Promise.resolve(loaded));
+}
+
+/** The addresses of the documents this page has read or is reading (for frame workers). */
+export const nativeDocUrls = (): string[] => [...cache.keys()];
+
+/** The page's read document of `url` when it has one (for frame workers: lib/scene/framePool.ts), else null. Its symbols are all read first. */
+export async function readNativeDoc(url: string): Promise<NativeLoaded | null> {
+  const found = cache.get(url);
+  if (!found) return null;
+  const loaded = await found.catch(() => null);
+  if (!loaded) return null;
+  (loaded.doc.symbols as Map<string, unknown> & { readMore?: () => boolean }).readMore?.(); // every symbol not read yet
+  return loaded;
+}
+
 export function loadNativeDoc(url: string, onProgress?: (fraction: number) => void): Promise<NativeLoaded> {
   let found = cache.get(url);
   if (!found) {

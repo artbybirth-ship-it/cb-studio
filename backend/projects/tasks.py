@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import math
 import os
 import shutil
@@ -200,26 +201,115 @@ async def _capture_frames(context, scene, width: int, height: int, capture_scale
     return extension
 
 
-def _encode_frames(frames_dir: Path, output: Path, fps: int, duration: float, final_width: int, final_height: int, extension: str = "png"):
+class _NoDirectFrames(Exception):
+    """The harness page has no __CBS_FRAME_JPEG__ (an older frontend): frames are filmed the older way."""
+
+
+def _render_tabs() -> int:
+    """How many tabs film a video at once: RENDER_TABS when set, else one per processor core, as many as the memory carries
+    (a 4K capture tab and its encoder need about 1.2 GB together), at most 12."""
+    given = os.getenv("RENDER_TABS")
+    if given:
+        return max(1, min(int(given), 16))
+    cores = os.cpu_count() or 4
+    try:
+        memory_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+    except (ValueError, OSError, AttributeError):
+        memory_gb = 8.0
+    return max(1, min(cores, int(memory_gb // 1.2), 12))
+
+
+async def _stream_video(context, scene, width: int, height: int, capture_scale: float, times: list[float], parts_dir: Path,
+                        fps: int, final_width: int, final_height: int, on_frame, tabs: int) -> list[Path]:
+    """MP4 frames straight from the scene engine into ffmpeg (multi-core step 7). The frames are split into `tabs` runs in time
+    order; each run is drawn by its own tab (its own renderer process), which hands every frame over as a JPEG straight from its
+    canvas (no page screenshot, no wait for the screen, no picture files), and encoded by its own ffmpeg into one piece of the
+    video, all at the same time. The pieces are joined afterwards without encoding again (_join_parts)."""
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    count = len(times)
+    tabs = max(1, min(tabs, count))
+    runs = [range(count * index // tabs, count * (index + 1) // tabs) for index in range(tabs)]
+    threads = max(1, (os.cpu_count() or 2) // tabs)
+    done = {"frames": 0}
+    # The page shrinks its supersampled frame to (about) the video's size itself, keeping its shape; ffmpeg then only pads and converts.
+    capture_width, capture_height = width * capture_scale, height * capture_scale
+    k = min(1.0, final_width / capture_width, final_height / capture_height)
+    out_width, out_height = max(2, int(round(capture_width * k))), max(2, int(round(capture_height * k)))
+    out_width -= out_width % 2
+    out_height -= out_height % 2
+
+    async def encode(number: int, run) -> Path:
+        page = await _open_harness(context, scene, width, height, capture_scale)
+        part = parts_dir / f"part-{number:03d}.mp4"
+        encoder = None
+        try:
+            if not await page.evaluate("typeof window.__CBS_FRAME_JPEG__ === 'function'"):
+                raise _NoDirectFrames()
+            encoder = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(fps), "-c:v", "mjpeg", "-i", "-",
+                "-vf", _video_filter(final_width, final_height), *X264_ARGS, "-threads", str(threads), "-r", str(fps), "-an", str(part),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+            for index in run:
+                data = await page.evaluate("([t, q, w, h]) => window.__CBS_FRAME_JPEG__(t, q, w, h)", [times[index], 0.95, out_width, out_height])
+                frame_error = await page.evaluate("window.__CBS_RENDER_ERROR__ || ''")
+                if frame_error:
+                    raise RuntimeError(f"Browser frame draw failed: {frame_error}")
+                encoder.stdin.write(base64.b64decode(data))
+                await encoder.stdin.drain()
+                done["frames"] += 1
+                if on_frame:
+                    on_frame(done["frames"], count)
+            encoder.stdin.close()
+            error = await encoder.stderr.read()
+            if await encoder.wait() != 0:
+                raise RuntimeError(f"Video encoder failed: {error.decode(errors='replace')[-1500:]}")
+            return part
+        except BaseException:
+            if encoder and encoder.returncode is None:
+                encoder.kill()
+                await encoder.wait()
+            raise
+        finally:
+            await page.close()
+
+    return list(await asyncio.gather(*(encode(number, run) for number, run in enumerate(runs))))
+
+
+def _video_filter(final_width: int, final_height: int) -> str:
     # Frames are captured at up to 2x logical resolution. Lanczos downsamples them
     # to Full HD, which gives cleaner vector/text edges and preserves high-res imports.
-    video_filter = (
+    return (
         f"scale={final_width}:{final_height}:force_original_aspect_ratio=decrease:flags=lanczos:out_range=tv,"
         f"pad={final_width}:{final_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
     )
-    # JPEG frames are full-range: out_range=tv and the bt709 tags give standard video colour, so
-    # every player shows the same colours as the editor.
+
+
+# JPEG frames are full-range: out_range=tv (above) and the bt709 tags give standard video colour, so
+# every player shows the same colours as the editor.
+X264_ARGS = ["-c:v", "libx264", "-preset", "medium", "-crf", "17",
+             "-pix_fmt", "yuv420p", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+
+
+def _encode_frames(frames_dir: Path, output: Path, fps: int, duration: float, final_width: int, final_height: int, extension: str = "png"):
     _run([
         "ffmpeg", "-y", "-framerate", str(fps),
         "-i", str(frames_dir / f"frame-%06d.{extension}"),
         "-t", f"{duration:.6f}",
-        "-vf", video_filter,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "17",
-        "-pix_fmt", "yuv420p", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-vf", _video_filter(final_width, final_height),
+        *X264_ARGS,
         "-r", str(fps), "-an",
         "-movflags", "+faststart",
         str(output),
     ])
+
+
+def _join_parts(parts: list[Path], output: Path, duration: float):
+    """The video pieces (each encoded by its own ffmpeg, in time order) joined into one video, without encoding again."""
+    listing = output.parent / f"parts-{output.stem}.txt"
+    listing.write_text("".join(f"file '{path.as_posix()}'\n" for path in parts))
+    _run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-t", f"{duration:.6f}", "-c", "copy", "-an",
+          "-movflags", "+faststart", str(output)])
+    listing.unlink(missing_ok=True)
 
 
 def _fit_within(width: int, height: int, limit: int) -> tuple[int, int]:
@@ -395,10 +485,13 @@ def render_project(self, job_id: str, export_format: str = "mp4", still_time: fl
                     _set_progress_from_playwright(job, value)
             return report
 
-        tabs = max(1, min(int(os.getenv("RENDER_TABS", "4")), 8))
+        tabs = _render_tabs()
         # A still keeps PNG frames (one frame, no speed to gain); video and GIF use JPEG.
         image_type = "png" if still else "jpeg"
         captured: list[tuple[Path, float, str]] = []
+        # MP4: frames streamed into ffmpeg (step 7), unless the harness page cannot hand them over (then filmed the older way).
+        streamed: dict[int, list[Path]] = {}
+        direct = {"ok": os.getenv("RENDER_DIRECT", "1") != "0"}
 
         async def capture_all():
             async with async_playwright() as playwright:
@@ -421,8 +514,18 @@ def render_project(self, job_id: str, export_format: str = "mp4", still_time: fl
                         # GIF: every scene's frames in one numbered sequence (one GIF, one palette).
                         frames_dir = work_dir / ("gif-frames" if fmt == "gif" else f"scene-{scene_index:03d}/frames")
                         start = next_frame if fmt == "gif" else 1
-                        extension = await _capture_frames(context, scene, width, height, capture_scale, times, frames_dir,
-                                                          start, image_type, frame_progress(scene_index), tabs)
+                        extension = None
+                        if fmt == "mp4" and direct["ok"]:
+                            try:
+                                parts = await _stream_video(context, scene, width, height, capture_scale, times, frames_dir.parent / "parts",
+                                                            fps, final_width, final_height, frame_progress(scene_index), tabs)
+                                streamed[scene_index] = parts
+                                extension = "parts"
+                            except _NoDirectFrames:
+                                direct["ok"] = False
+                        if extension is None:
+                            extension = await _capture_frames(context, scene, width, height, capture_scale, times, frames_dir,
+                                                              start, image_type, frame_progress(scene_index), tabs)
                         next_frame += len(times)
                         captured.append((frames_dir, duration, extension))
                     await context.close()
@@ -441,7 +544,10 @@ def render_project(self, job_id: str, export_format: str = "mp4", still_time: fl
                 video_only = scene_dir / "video.mp4"
                 audio_only = scene_dir / "audio.m4a"
                 final_scene = scene_dir / "scene.mp4"
-                _encode_frames(frames_dir, video_only, fps, duration, final_width, final_height, extension)
+                if scene_index in streamed:
+                    _join_parts(streamed[scene_index], video_only, duration)
+                else:
+                    _encode_frames(frames_dir, video_only, fps, duration, final_width, final_height, extension)
                 _scene_audio(scene, audio_only, duration)
                 _mux_scene(video_only, audio_only, final_scene, duration)
                 scene_outputs.append(final_scene)
