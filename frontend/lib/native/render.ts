@@ -364,6 +364,24 @@ export class NativeRenderer {
   }
   /** While a mask layer is drawn: masks always draw (they only cut what is under them), so a kept piece under one is not cut away. */
   private inMask = 0;
+  /**
+   * The canvases a masked group is drawn on (its content, and the mask), one pair for each depth of masks inside masks, kept from
+   * draw to draw: made new for every mask, a frame of 20 characters at 4K made and threw away hundreds of 33 MB canvases, and the
+   * desktop app's Chrome spent most of an export's time making and collecting them (some 1 s a frame instead of 17 ms).
+   */
+  private maskCanvases: Array<[OffscreenCanvas, OffscreenCanvas]> = [];
+  private maskDepth = 0;
+  private maskPair(width: number, height: number) {
+    let pair = this.maskCanvases[this.maskDepth];
+    if (!pair) pair = this.maskCanvases[this.maskDepth] = [new OffscreenCanvas(width, height), new OffscreenCanvas(width, height)];
+    for (const canvas of pair) {
+      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; continue; } // cleared and reset
+      const c = canvas.getContext("2d")!;
+      c.reset?.();
+      if (!c.reset) { c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; c.clearRect(0, 0, width, height); }
+    }
+    return pair;
+  }
   /** Part layers: "draw" (a kept part, or nothing is filtered), "path" (a piece on the way to one: draw it, its other pieces are left out) or "skip". */
   private onlyState(el: FlaElement, autoName: string): "draw" | "path" | "skip" {
     if (this.insideKept || !this.onlyKeys.length || this.inMask) return "draw";
@@ -1043,31 +1061,34 @@ export class NativeRenderer {
         continue;
       }
       const { width, height } = ctx.canvas;
-      const content = new OffscreenCanvas(width, height), mask = new OffscreenCanvas(width, height);
+      const [content, mask] = this.maskPair(width, height);
       const cc = content.getContext("2d")!, mc = mask.getContext("2d")!;
-      cc.setTransform(ctx.getTransform());
-      mc.setTransform(ctx.getTransform());
-      cc.globalAlpha = ctx.globalAlpha;
-      // Picking a colour: the top-most shape among the masked layers counts only where the mask covers the point.
-      const outer = this.probe;
-      const inner = outer ? { ...outer, hit: null as ShapeHit | null } : null;
-      this.probe = inner;
-      kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, layerKey(layers, j), j));
-      const coverage: ProbeState | null = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
-      this.probe = coverage;
-      this.inMask += 1;
-      try { this.drawLayer(mc, layers[maskIndex], frame, timeline.length, layerKey(layers, maskIndex), maskIndex); } finally { this.inMask -= 1; }
-      this.probe = outer;
-      if (outer) { if (inner?.hit && coverage?.hit) { outer.hit = inner.hit; outer.subPiece = inner.subPiece; outer.subShape = inner.subShape; } continue; }
-      cc.setTransform(1, 0, 0, 1, 0, 0);
-      cc.globalAlpha = 1;
-      cc.globalCompositeOperation = "destination-in";
-      cc.drawImage(mask, 0, 0);
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.globalAlpha = 1;
-      ctx.drawImage(content, 0, 0);
-      ctx.restore();
+      this.maskDepth += 1;
+      try {
+        cc.setTransform(ctx.getTransform());
+        mc.setTransform(ctx.getTransform());
+        cc.globalAlpha = ctx.globalAlpha;
+        // Picking a colour: the top-most shape among the masked layers counts only where the mask covers the point.
+        const outer = this.probe;
+        const inner = outer ? { ...outer, hit: null as ShapeHit | null } : null;
+        this.probe = inner;
+        kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, layerKey(layers, j), j));
+        const coverage: ProbeState | null = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
+        this.probe = coverage;
+        this.inMask += 1;
+        try { this.drawLayer(mc, layers[maskIndex], frame, timeline.length, layerKey(layers, maskIndex), maskIndex); } finally { this.inMask -= 1; }
+        this.probe = outer;
+        if (outer) { if (inner?.hit && coverage?.hit) { outer.hit = inner.hit; outer.subPiece = inner.subPiece; outer.subShape = inner.subShape; } continue; }
+        cc.setTransform(1, 0, 0, 1, 0, 0);
+        cc.globalAlpha = 1;
+        cc.globalCompositeOperation = "destination-in";
+        cc.drawImage(mask, 0, 0);
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(content, 0, 0);
+        ctx.restore();
+      } finally { this.maskDepth -= 1; }
     }
   }
 }

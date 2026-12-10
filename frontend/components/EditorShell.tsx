@@ -7698,13 +7698,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     try {
       await saveCurrentScene();
       setRenderFormat(format);
-      // The desktop app makes its MP4, JPEG and PNG exports itself (multi-core step 8), on this computer's own cores and video encoder.
-      if (format !== "gif" && await exportsHere()) { void renderHere(format, resolution); return; }
+      // The desktop app makes its exports itself (multi-core step 8), on this computer's own cores and video encoder.
+      if (await exportsHere()) { void renderHere(format, resolution); return; }
       showNotice(`${exportFormatLabel(format)} export queued…`);
       setRender(await api.startRender(projectId, { format, resolution, time: playhead, scene: scene?.id }));
     } catch (error) { showNotice(error instanceof Error ? error.message : "Export failed to start", "error"); }
   };
-  const renderHere = async (format: Exclude<ExportFormat, "gif">, resolution: ExportResolution) => {
+  const renderHere = async (format: ExportFormat, resolution: ExportResolution) => {
     const job: RenderJob = { id: `here-${Date.now()}`, project: projectId, status: "running", progress: 0, output_url: "", error: "" };
     setRender(job);
     let shown = 0;

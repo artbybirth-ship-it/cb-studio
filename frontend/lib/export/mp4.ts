@@ -139,8 +139,10 @@ export class Mp4Writer {
       const header = video ? fullBox("vmhd", 0, 1, new Bytes().zeros(8)) : fullBox("smhd", 0, 0, new Bytes().zeros(4));
       let entry: Uint8Array;
       if (video) {
-        // Standard HD video colour: BT.709 primaries, transfer and matrix, video range.
-        const colr = box("colr", new Bytes().text("nclx").u16(1).u16(1).u16(1).u8(0));
+        // The frames' own colour: BT.709 primaries and matrix, video range, and the sRGB tone curve (13) of the canvas they were drawn
+        // on, as the encoder itself writes in the stream. Labelled BT.709's curve (1) instead, QuickTime, Safari and the Finder
+        // show every colour lighter and faded (#68745e as #737f6a); with 13 they show the editor's colours (±1).
+        const colr = box("colr", new Bytes().text("nclx").u16(1).u16(13).u16(1).u8(0));
         entry = box("avc1", new Bytes().zeros(6).u16(1).zeros(16).u16(t.width!).u16(t.height!).u32(0x00480000).u32(0x00480000).u32(0).u16(1)
           .zeros(32).u16(0x0018).u16(0xffff), box("avcC", t.description), colr);
       } else {

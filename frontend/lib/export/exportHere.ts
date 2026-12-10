@@ -6,7 +6,7 @@
  * server mixes it (each sound from its start, for its length, at its volume) and encoded as AAC, and both written into one .mp4
  * (lib/export/mp4.ts).
  *
- * GIF stays the server's (an animated GIF needs a palette encoder the browser does not have).
+ * GIF as the server makes it (lib/export/gif.ts): 15 frames a second, at most 960 px, one palette for the whole animation.
  */
 import { api } from "../api";
 import { readNativeDoc, nativeDocUrls } from "../native/loadDoc";
@@ -16,9 +16,10 @@ import { cleanFps, setSceneFps, sceneFps } from "../frameRate";
 import { framePoolSize, payloadOf } from "../scene/framePool";
 import type { FromWorker, ToWorker } from "../scene/frameWorker";
 import { Mp4Writer } from "./mp4";
+import { ColourCount, GifWriter } from "./gif";
 import type { EditorData, Scene } from "@/types";
 
-export type HereFormat = "mp4" | "jpeg" | "png";
+export type HereFormat = "mp4" | "gif" | "jpeg" | "png";
 export type HereResolution = "hd" | "fullhd" | "4k";
 
 /** Whether this app makes its exports itself: the desktop app (its own /api answers), or a browser told to ("cb-export" = "here"). */
@@ -32,14 +33,20 @@ export async function exportsHere(): Promise<boolean> {
 }
 
 // ---- Sizes, as the server's export (backend/projects/tasks.py) works them out.
+const GIF_FPS = 15, GIF_MAX_EDGE = 960;
 const VIDEO_SIZES: Record<HereResolution, [number, number]> = { hd: [1280, 720], fullhd: [1920, 1080], "4k": [3840, 2160] };
 const even = (n: number) => n - (n % 2);
 function sizesFor(project: { width: number; height: number }, format: HereFormat, resolution: HereResolution) {
   const width = even(Math.max(320, Math.round(Number(project.width) || 1920)));
   const height = even(Math.max(240, Math.round(Number(project.height) || 1080)));
   const [long, short] = VIDEO_SIZES[format === "mp4" ? resolution : "fullhd"] || VIDEO_SIZES.fullhd;
-  const [finalWidth, finalHeight] = height > width ? [short, long] : [long, short];
-  const sharp = format !== "mp4" || resolution !== "hd";
+  let [finalWidth, finalHeight] = height > width ? [short, long] : [long, short];
+  // GIF: at most 960 px on its longer side (_fit_within), drawn at the project's own size (no supersampling).
+  if (format === "gif") {
+    const k = Math.min(1, GIF_MAX_EDGE / Math.max(finalWidth, finalHeight));
+    finalWidth = even(Math.max(2, Math.round(finalWidth * k))); finalHeight = even(Math.max(2, Math.round(finalHeight * k)));
+  }
+  const sharp = format === "jpeg" || format === "png" || (format === "mp4" && resolution !== "hd");
   // _capture_scale_for: at least the output size, supersampled up to 2× when sharp, at most about 4K pixels.
   const needed = Math.max(finalWidth / width, finalHeight / height);
   const requested = sharp ? 2 : 1;
@@ -67,11 +74,13 @@ type Job = { scenes: Scene[]; fps: number; sizes: ReturnType<typeof sizesFor> };
 /** Frame workers for an export: every character's document and picture sent once, then each scene, then its frames, several at once. */
 class ExportWorkers {
   private workers: Worker[] = [];
-  private waiting = new Map<string, { resolve: (bitmap: ImageBitmap) => void; reject: (error: Error) => void }>();
+  private waiting = new Map<string, { resolve: (value: ImageBitmap | ArrayBuffer) => void; reject: (error: Error) => void }>();
   private ready: Array<(message: Extract<FromWorker, { type: "ready" }>) => void> = [];
   private sentPictures = new Set<string>();
   private version = 0;
   readonly size = framePoolSize();
+  /** Time spent, for checks (window.__CBS_EXPORT_STATS__): the workers' drawing (summed over workers) and frames drawn. */
+  readonly stats = { drawMs: 0, frames: 0 };
 
   constructor() {
     for (let index = 0; index < this.size; index += 1) {
@@ -83,10 +92,13 @@ class ExportWorkers {
   }
   private heard(index: number, message: FromWorker) {
     if (message.type === "ready") { this.ready[index]?.(message); return; }
+    this.stats.drawMs += message.ms || 0; this.stats.frames += 1;
     const wait = this.waiting.get(message.key);
     if (!wait) { message.bitmap?.close(); return; }
     this.waiting.delete(message.key);
-    if (message.bitmap) wait.resolve(message.bitmap); else wait.reject(new Error(message.reason || "A frame could not be drawn"));
+    if (message.bitmap) wait.resolve(message.bitmap);
+    else if (message.data) wait.resolve(message.data);
+    else wait.reject(new Error(message.reason || "A frame could not be drawn"));
   }
   /** The documents the page has read (all characters of the export: prepared on the page first). */
   async sendDocs() {
@@ -119,7 +131,14 @@ class ExportWorkers {
   /** One frame, by worker `index`. */
   frame(index: number, message: Omit<Extract<ToWorker, { type: "frame" }>, "type" | "version" | "key">, key: string): Promise<ImageBitmap> {
     return new Promise((resolve, reject) => {
-      this.waiting.set(key, { resolve, reject });
+      this.waiting.set(key, { resolve: resolve as (value: ImageBitmap | ArrayBuffer) => void, reject });
+      this.workers[index].postMessage({ type: "frame", version: this.version, key, ...message } satisfies ToWorker);
+    });
+  }
+  /** One GIF frame's pixels (RGBA) or palette indices, by worker `index`. */
+  frameData(index: number, message: Omit<Extract<ToWorker, { type: "frame" }>, "type" | "version" | "key">, key: string): Promise<ArrayBuffer> {
+    return new Promise((resolve, reject) => {
+      this.waiting.set(key, { resolve: resolve as (value: ImageBitmap | ArrayBuffer) => void, reject });
       this.workers[index].postMessage({ type: "frame", version: this.version, key, ...message } satisfies ToWorker);
     });
   }
@@ -130,12 +149,12 @@ class ExportWorkers {
   }
 }
 
-/** Every frame time of a scene, as the server lists them (and the frame the export page draws for each). */
-function frameTimes(duration: number, fps: number) {
+/** Every frame time of a scene, as the server lists them (at `fps`), and the scene frame the export page draws for each (at `drawFps`). */
+function frameTimes(duration: number, fps: number, drawFps = fps) {
   const count = Math.max(1, Math.ceil(duration * fps - 0.05));
   return Array.from({ length: count }, (_, index) => {
     const time = Math.min(duration, index / fps);
-    return { time, seconds: Math.floor(Math.max(0, time) * fps + 1e-4) / fps };
+    return { time, seconds: Math.floor(Math.max(0, time) * drawFps + 1e-4) / drawFps };
   });
 }
 
@@ -266,7 +285,7 @@ export async function exportHere(options: { projectId: string; format: HereForma
   const project = await api.getProject(options.projectId);
   let scenes = [...(project.scenes || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.created_at).localeCompare(String(b.created_at)));
   if (!scenes.length) throw new Error("Project has no scenes to render");
-  const still = options.format !== "mp4";
+  const still = options.format === "jpeg" || options.format === "png";
   if (still) scenes = [scenes.find((s) => s.id === options.sceneId) || scenes[0]];
   const fps = cleanFps(project.fps);
   const sizes = sizesFor(project, options.format, options.resolution);
@@ -288,7 +307,8 @@ export async function exportHere(options: { projectId: string; format: HereForma
   const workers = new ExportWorkers();
   try {
     await workers.sendDocs();
-    const made = still ? await makeStill(job, workers, prepared[0], options) : await makeVideo(job, workers, prepared, progress);
+    const made = still ? await makeStill(job, workers, prepared[0], options)
+      : options.format === "gif" ? await makeGif(job, workers, prepared, progress) : await makeVideo(job, workers, prepared, progress);
     progress(100);
     return made;
   } finally {
@@ -318,6 +338,55 @@ async function makeStill(job: Job, workers: ExportWorkers, scene: PreparedScene,
   return canvas.convertToBlob(options.format === "png" ? { type: "image/png" } : { type: "image/jpeg", quality: 0.95 });
 }
 
+/**
+ * The GIF, in two passes over every frame (frames are not kept: a minute at 960 px would be some 1.8 GB): first the colours are
+ * counted and the palette made, then each frame is drawn again, mapped to it and written. Every scene, one after the other.
+ */
+async function makeGif(job: Job, workers: ExportWorkers, scenes: PreparedScene[], progress: (percent: number) => void) {
+  const { sizes, fps } = job;
+  const { width, height } = sizes.out;
+  const COLOURS = 255;
+  const lists = scenes.map((scene) => {
+    const duration = Math.max(0.1, Number(scene.scene.duration_seconds) || 0.1);
+    return { scene, duration, times: frameTimes(duration, GIF_FPS, fps) };
+  });
+  const total = lists.reduce((sum, l) => sum + l.times.length, 0) * 2;
+  let done = 0;
+  /** Every frame of every scene in order, `each` hearing its data; several drawn at once by the workers. */
+  const pass = async (gif: { palette?: Uint8Array; colours: number }, each: (data: ArrayBuffer, list: (typeof lists)[number], i: number, start: number) => void) => {
+    let start = 0;
+    for (const list of lists) {
+      await workers.setScene(list.scene.data, list.duration, fps, list.scene.images);
+      const pending = new Map<number, Promise<ArrayBuffer>>();
+      const ask = (i: number) => {
+        if (i < list.times.length && !pending.has(i)) pending.set(i, workers.frameData(i % workers.size, { ...frameMessage(job, list.times[i].seconds), gif }, `gif|${gif.palette ? 2 : 1}|${start}|${i}`));
+      };
+      for (let i = 0; i < workers.size * 2; i += 1) ask(i);
+      for (let i = 0; i < list.times.length; i += 1) {
+        ask(i + workers.size * 2 - 1);
+        const data = await pending.get(i)!;
+        pending.delete(i);
+        each(data, list, i, start);
+        done += 1;
+        progress(3 + (94 * done) / total);
+      }
+      start += list.duration;
+    }
+  };
+  // Pass 1: the colours (the first frame whole, then what changes).
+  const count = new ColourCount();
+  await pass({ colours: COLOURS }, (data) => count.add(new Uint8ClampedArray(data)));
+  const palette = count.palette(COLOURS);
+  // Pass 2: each frame mapped to the palette, on screen until the next frame's time (in hundredths of a second, kept to the clock).
+  const writer = new GifWriter(width, height, palette);
+  await pass({ palette, colours: COLOURS }, (data, list, i, start) => {
+    const from = start + list.times[i].time;
+    const to = start + (i + 1 < list.times.length ? list.times[i + 1].time : list.duration);
+    writer.add(new Uint8Array(data), Math.round(to * 100) - Math.round(from * 100));
+  });
+  return writer.finish();
+}
+
 async function makeVideo(job: Job, workers: ExportWorkers, scenes: PreparedScene[], progress: (percent: number) => void) {
   const { sizes, fps } = job;
   const { width, height } = sizes.out;
@@ -331,6 +400,8 @@ async function makeVideo(job: Job, workers: ExportWorkers, scenes: PreparedScene
     config.hardwareAcceleration = "no-preference";
     if (!(await VideoEncoder.isConfigSupported(config).catch(() => ({ supported: false }))).supported) throw new Error("This computer cannot encode H.264 video here");
   }
+  const stats = Object.assign(workers.stats, { hardware: config.hardwareAcceleration, codec: config.codec, waitFramesMs: 0, encodeCallMs: 0, waitEncoderMs: 0, started: performance.now(), framesDoneMs: 0 });
+  (globalThis as { __CBS_EXPORT_STATS__?: unknown }).__CBS_EXPORT_STATS__ = stats;
   const TIMESCALE = 90000;
   const units = (microseconds: number) => Math.round((microseconds * TIMESCALE) / 1e6);
   const samples: Array<{ data: Uint8Array; time: number; duration: number; key: boolean }> = [];
@@ -359,23 +430,30 @@ async function makeVideo(job: Job, workers: ExportWorkers, scenes: PreparedScene
     for (let i = 0; i < workers.size * 2; i += 1) ask(i);
     for (let i = 0; i < times.length; i += 1) {
       ask(i + workers.size * 2 - 1);
+      let t = performance.now();
       const bitmap = await pending.get(i)!;
+      stats.waitFramesMs += performance.now() - t;
       pending.delete(i);
       if (failed) throw failed;
       const from = start + times[i].time;
       const to = start + (i + 1 < times.length ? times[i + 1].time : duration);
+      t = performance.now();
       const frame = new VideoFrame(bitmap, { timestamp: Math.round(from * 1e6), duration: Math.max(1, Math.round((to - from) * 1e6)) });
       bitmap.close();
       encoder.encode(frame, { keyFrame: (done % (fps * 2)) === 0 });
       frame.close();
+      stats.encodeCallMs += performance.now() - t;
       done += 1;
       progress(3 + (85 * done) / total);
+      t = performance.now();
       if (encoder.encodeQueueSize > 6) await new Promise((resolve) => encoder.addEventListener("dequeue", resolve, { once: true }));
+      stats.waitEncoderMs += performance.now() - t;
     }
     start += duration;
   }
   await encoder.flush();
   encoder.close();
+  stats.framesDoneMs = performance.now() - stats.started;
   if (failed) throw failed;
   if (!avcC || !samples.length) throw new Error("The video encoder gave no frames");
 

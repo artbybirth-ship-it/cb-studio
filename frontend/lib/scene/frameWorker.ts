@@ -15,6 +15,7 @@ import { setSceneFps } from "../frameRate";
 import { primeNativeDoc } from "../native/loadDoc";
 import { NativeRenderer } from "../native/render";
 import { GOOGLE_FONTS_HREF, fontCss } from "../fonts";
+import { toPalette } from "../export/gif";
 import type { FlaDocument } from "../fla/xfl";
 
 type Scope = DedicatedWorkerGlobalScope & { fonts: FontFaceSet };
@@ -41,10 +42,12 @@ export type ToWorker =
       /** An export's frame (lib/export/exportHere.ts): drawn as the export page draws it (scene-harness.html drawScene), not as the editor shows it. */
       exported?: boolean;
       /** Then shrunk (smoothly) into a picture of width × height, at x, y as w × h (the rest black), as the server's export fits it. */
-      out?: { width: number; height: number; x: number; y: number; w: number; h: number } };
+      out?: { width: number; height: number; x: number; y: number; w: number; h: number };
+      /** A GIF's frame (lib/export/gif.ts): its pixels handed back (RGBA), or with a palette, its palette indices (dithered). */
+      gif?: { palette?: Uint8Array; colours: number } };
 export type FromWorker =
   | { type: "ready"; version: number; ok: boolean; reason?: string }
-  | { type: "frame"; version: number; key: string; bitmap: ImageBitmap | null; ms: number; reason?: string };
+  | { type: "frame"; version: number; key: string; bitmap: ImageBitmap | null; ms: number; reason?: string; data?: ArrayBuffer };
 
 /** Pictures by address, from the page as it decoded them (lib/scene/render.ts loadImage takes these in a worker). */
 const pictures = (globalThis as unknown as { __CBS_PICTURES__: Map<string, ImageBitmap> }).__CBS_PICTURES__ = new Map();
@@ -52,6 +55,12 @@ const pictures = (globalThis as unknown as { __CBS_PICTURES__: Map<string, Image
 let prepared: PreparedScene | null = null;
 let version = -1;
 let canvas: OffscreenCanvas | null = null;
+/** Each colour's palette match, kept for the GIF's palette (the same colours come back frame after frame). */
+let matches: { palette: Uint8Array; cache: Map<number, number> } | null = null;
+const paletteMatches = (palette: Uint8Array) => {
+  if (!matches || matches.palette.length !== palette.length || matches.palette.some((v, i) => v !== palette[i])) matches = { palette, cache: new Map() };
+  return matches.cache;
+};
 let small: OffscreenCanvas | null = null;
 const warm = new WeakMap<PreparedScene, string>();
 
@@ -145,6 +154,25 @@ function drawFrame(message: Extract<ToWorker, { type: "frame" }>) {
   draw();
   let bitmap: ImageBitmap;
   const out = message.out;
+  if (message.gif) {
+    // A GIF's frame: pixels (or palette indices) instead of a picture.
+    let source: OffscreenCanvas = canvas;
+    if (out) {
+      small ??= new OffscreenCanvas(1, 1);
+      if (small.width !== out.width || small.height !== out.height) { small.width = out.width; small.height = out.height; }
+      const shrink = small.getContext("2d")! as unknown as CanvasRenderingContext2D;
+      shrink.fillStyle = "#000000";
+      shrink.fillRect(0, 0, out.width, out.height);
+      shrink.imageSmoothingEnabled = true;
+      shrink.imageSmoothingQuality = "high";
+      shrink.drawImage(canvas, out.x, out.y, out.w, out.h);
+      source = small;
+    }
+    const pixels = (source.getContext("2d")! as unknown as CanvasRenderingContext2D).getImageData(0, 0, source.width, source.height).data;
+    const data = message.gif.palette ? toPalette(pixels, source.width, source.height, message.gif.palette, message.gif.colours, paletteMatches(message.gif.palette)).buffer : pixels.buffer;
+    scope.postMessage({ type: "frame", version, key: message.key, bitmap: null, ms: performance.now() - started, data: data as ArrayBuffer } satisfies FromWorker, [data as ArrayBuffer]);
+    return;
+  }
   if (out) {
     small ??= new OffscreenCanvas(1, 1);
     if (small.width !== out.width || small.height !== out.height) { small.width = out.width; small.height = out.height; }
