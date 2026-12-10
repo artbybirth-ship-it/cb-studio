@@ -637,8 +637,13 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   useEffect(() => {
     const tracks = tracksRef.current;
     if (!tracks) return;
+    // Width from the whole box (offset width less its borders), not clientWidth: that shrinks when the vertical scrollbar shows, and
+    // the frames drawn for the narrower view dropped both scrollbars again, so a wide timeline flickered between the two every frame.
+    // Drawn this way the frames always run past the view, so the horizontal scrollbar always shows and clientHeight stays put.
     const measure = () => {
-      setViewWidth(Math.max(100, tracks.clientWidth - layerPanelWidth));
+      const style = getComputedStyle(tracks);
+      const borders = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+      setViewWidth(Math.max(100, tracks.offsetWidth - borders - layerPanelWidth));
       setViewHeight(tracks.clientHeight);
     };
     measure();
