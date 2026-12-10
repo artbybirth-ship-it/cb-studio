@@ -20,9 +20,11 @@ type Props = {
   onAIBackground: (prompt: string) => void | Promise<void>;
   /** Adds an installed Backgrounds / FX / SFX library item to the scene. */
   onAddMediaItem: (item: MediaLibraryItem) => void;
+  /** Shrinks the panel to the compact strip (the » button in the tab bar). */
+  onCompact?: () => void;
 };
 
-type LibraryTab = "characters" | "background" | "fx" | "sfx";
+export type LibraryTab = "characters" | "background" | "fx" | "sfx";
 
 const matchesSearch = (query: string, ...values: string[]) =>
   !query || values.some((value) => value.toLowerCase().includes(query));
@@ -49,6 +51,8 @@ const rememberView = (view: RememberedView) => {
 };
 /** Makes the next library panel open on the Libraries home screen (used when leaving character editing). */
 export const showLibrariesHome = () => rememberView({ activeTab: null, characterView: null, openCharacterId: null });
+/** Makes the next library panel open straight on one library (the compact strip's tiles). */
+const showLibrary = (tab: LibraryTab) => rememberView({ activeTab: tab, characterView: null, openCharacterId: null });
 const characterCategory = (character: Html5CharacterLibraryCharacter) => character.category || "Other";
 
 /** Fixed category cards on the Characters home; admin characters join one by category name (any case). */
@@ -144,6 +148,45 @@ const LIBRARY_TILES = [
   ["sfx", "SFX"],
 ] as const;
 
+// Compact library strip, traced from "Compact CB Library panel.svg": « expands the panel again,
+// the four small tiles expand it straight onto that library, and the gear is reserved for settings.
+const CompactChevrons = ({ direction }: { direction: "expand" | "compact" }) => (
+  <svg viewBox="27.5 40.5 15 13.6" aria-hidden="true" style={direction === "compact" ? { transform: "scaleX(-1)" } : undefined}>
+    <g fill="none" stroke="currentColor" strokeMiterlimit="10">
+      <polyline points="34.34 52.58 29.06 47.3 34.34 42.02" />
+      <polyline points="40.94 52.58 35.66 47.3 40.94 42.02" />
+    </g>
+  </svg>
+);
+const CompactGearIcon = () => (
+  <svg viewBox="17.58 365.99 35.1 35.1" aria-hidden="true">
+    <rect x="17.58" y="365.99" width="35.1" height="35.1" rx="6.29" fill="#262626" />
+    <path fill="#b4b3b3" d="M41.64,383.53h.57c0-.51-.05-1-.16-1.47l-.55.11c-.09-.45-.24-.88-.42-1.3l.52-.23c-.2-.45-.46-.89-.74-1.28l-.46.34c-.27-.37-.57-.71-.91-1l.39-.44c-.37-.34-.77-.62-1.2-.87l-.29.51c-.39-.24-.81-.44-1.25-.56l.18-.56q-.7-.24-1.45-.31l-.05.57q-.35-.04-.7-.04t-.65.04l-.06-.57c-.49.05-.99.15-1.45.3l.17.56q-.65.2-1.24.55l-.29-.51c-.42.24-.84.53-1.21.87l.4.43c-.35.3-.65.64-.91,1l-.48-.34c-.28.39-.54.83-.74,1.28l.53.24c-.19.4-.34.84-.43,1.29l-.56-.13c-.11.48-.17.98-.17,1.47h.58v.04c0,.45.05.9.13,1.32l-.57.12c.11.47.26.94.45,1.4l.53-.23q.28.62.69,1.18l-.48.34c.29.4.61.77.98,1.11l.4-.44c.33.31.69.57,1.08.8l-.3.51c.43.25.89.46,1.36.62l.18-.56c.43.15.87.25,1.33.3l-.07.57c.26.04.53.05.8.05.23,0,.45-.01.68-.04l-.05-.57c.46-.04.91-.13,1.33-.28l.17.57c.48-.15.94-.35,1.36-.59l-.3-.52c.41-.22.77-.47,1.11-.78l.39.44c.37-.33.7-.69,1-1.09l-.47-.34c.29-.36.52-.76.7-1.18l.53.25c.2-.45.36-.92.47-1.41l-.56-.12C41.58,384.49,41.64,384.01,41.64,383.53ZM38.95,385.28c-.13.26-.28.52-.45.75-.18.24-.37.45-.59.64q-.33.3-.73.52c-.25.15-.52.26-.8.36-.28.08-.56.13-.86.16-.13,0-.26.02-.4.02q-.24,0-.48-.03c-.3-.03-.59-.1-.86-.19-.28-.09-.54-.2-.78-.35-.26-.15-.5-.33-.72-.53-.22-.2-.4-.42-.57-.66-.18-.23-.33-.48-.44-.76-.12-.26-.21-.55-.28-.84-.04-.28-.08-.56-.08-.85v-.02c0-.3.04-.6.09-.88.07-.29.17-.56.29-.83.12-.26.27-.53.44-.76.17-.24.37-.46.59-.64.21-.2.46-.38.71-.53.25-.14.52-.27.81-.35.27-.09.56-.15.86-.18.14-.01.27-.02.42-.02s.3,0,.45.02c.3.03.58.09.86.19.28.08.55.21.8.36.27.15.5.32.71.53.22.18.42.4.59.65.17.23.32.49.44.75q.19.4.28.83c.05.28.09.58.09.88v.06q0,.44-.11.86C39.16,384.73,39.07,385.01,38.95,385.28Z" />
+    <circle cx="35.12" cy="383.54" r="1.73" fill="#b4b3b3" />
+  </svg>
+);
+
+/** The narrow strip shown instead of the library panel while it is compact. */
+export function LibraryCompactStrip({ onExpand, onOpenLibrary }: { onExpand: () => void; onOpenLibrary: (tab: LibraryTab) => void }) {
+  return (
+    <aside className="cb-library-compact" aria-label="Libraries (compact)">
+      <button type="button" className="cb-library-compact-toggle" onClick={onExpand} title="Expand the library panel" aria-label="Expand the library panel">
+        <CompactChevrons direction="expand" />
+      </button>
+      <div className="cb-library-compact-tiles">
+        {LIBRARY_TILES.map(([tab, label]) => (
+          <button key={tab} type="button" className="cb-library-compact-tile" onClick={() => { showLibrary(tab); onOpenLibrary(tab); }} title={`Open ${label}`} aria-label={`Open ${label}`}>
+            <LibraryTileIcon kind={tab} />
+          </button>
+        ))}
+      </div>
+      <button type="button" className="cb-library-compact-settings" aria-disabled="true" title="Library settings — coming soon" aria-label="Library settings (coming soon)">
+        <CompactGearIcon />
+      </button>
+    </aside>
+  );
+}
+
 // Tab strip shown above the panel once a library is open (the home screen shows "Libraries").
 const LIBRARY_TABS = [
   ["characters", "Characters"],
@@ -159,7 +202,7 @@ const SEARCH_PLACEHOLDERS: Record<LibraryTab, string> = {
   sfx: "Search your SFX",
 };
 
-export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem }: Props) {
+export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem, onCompact }: Props) {
   const [activeTab, setActiveTab] = useState<LibraryTab | null>(() => readRememberedView().activeTab);
   const [prompt, setPrompt] = useState("");
   const [working, setWorking] = useState(false);
@@ -369,6 +412,9 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
             </button>
           ))}
         </div> : <strong>Libraries</strong>}
+        {onCompact && <button type="button" className="cb-library-compact-button" onClick={onCompact} title="Compact the library panel" aria-label="Compact the library panel">
+          <CompactChevrons direction="compact" />
+        </button>}
       </div>
 
       <div className="cb-library-scroll">

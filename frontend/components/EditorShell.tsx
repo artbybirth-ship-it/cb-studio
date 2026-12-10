@@ -29,7 +29,7 @@ import { ReflectDialog, RotateDialog, ScaleDialog } from "./TransformDialogs";
 import { cornersApply, isNothing, keepLook, layerPatches, strokesApply, wrapAngle, type DialogSpec, type LayerNow } from "@/lib/scaleRotate";
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
 import type { AnimationPlan, ArrowHead, BrushTip, DrawAnchor, DrawPath, GridOptions, OvalOptions, PolygonOptions, RectOptions, StarOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
-import AssetPanel, { showLibrariesHome } from "./AssetPanel";
+import AssetPanel, { LibraryCompactStrip, showLibrariesHome } from "./AssetPanel";
 import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
 import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFile } from "@/lib/projectFile";
@@ -673,6 +673,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // null = the stylesheet's default size; a custom size is remembered per browser.
   const [timelineHeight, setTimelineHeight] = useState<number | null>(null);
   const [sidePanelWidth, setSidePanelWidth] = useState<number | null>(null);
+  // Library panel shrunk to the narrow strip (» / «); remembered per browser like the panel width.
+  const [libraryCompact, setLibraryCompactState] = useState(false);
+  const setLibraryCompact = (compact: boolean) => {
+    setLibraryCompactState(compact);
+    try { window.localStorage.setItem("cb-library-compact", compact ? "1" : "0"); } catch { /* not persisted */ }
+  };
   const editorGridRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -681,6 +687,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const width = Number(window.localStorage.getItem("cb-side-panel-width"));
       if (height > 0) setTimelineHeight(height);
       if (width > 0) setSidePanelWidth(width);
+      if (window.localStorage.getItem("cb-library-compact") === "1") setLibraryCompactState(true);
     } catch { /* storage unavailable */ }
   }, []);
   // "y" = canvas/timeline border, "x" = right panel border. The canvas keeps 300px height and
@@ -8176,7 +8183,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
       <div className="cb-editor-grid" ref={editorGridRef} style={{
         ...(timelineHeight ? { ["--cb-timeline-height" as string]: `max(120px, min(${timelineHeight}px, calc(100dvh - 396px)))` } : {}),
-        ...(sidePanelWidth ? { ["--cb-side-panel-width" as string]: `min(${sidePanelWidth}px, 50vw)` } : {}),
+        ...(libraryCompact ? { ["--cb-side-panel-width" as string]: "44px" }
+          : sidePanelWidth ? { ["--cb-side-panel-width" as string]: `min(${sidePanelWidth}px, 50vw)` } : {}),
       }}>
         <aside className="cb-tool-rail">
           {/* Tool groups (Illustrator): a corner mark means more inside — hold, or click the mark. */}
@@ -8861,11 +8869,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           />
           )}
         </section>
-        <div className="cb-panel-border-x" role="separator" aria-orientation="vertical" aria-label="Resize the side panel"
+        {!libraryCompact && <div className="cb-panel-border-x" role="separator" aria-orientation="vertical" aria-label="Resize the side panel"
           title="Drag to resize the panel · double-click for the default size"
-          onPointerDown={(event) => beginBorderDrag(event, "x")} onDoubleClick={() => resetBorder("x")} />
+          onPointerDown={(event) => beginBorderDrag(event, "x")} onDoubleClick={() => resetBorder("x")} />}
 
-        {selected?.type === "character" ? (
+        {/* Compact: the strip stays even when a character is picked; « brings back whichever panel applies. */}
+        {libraryCompact ? (
+          <LibraryCompactStrip
+            onExpand={() => setLibraryCompact(false)}
+            onOpenLibrary={() => { selectObject(null); setActiveCharacterPart(null); setPartReplacementBrowserOpen(false); setLibraryCompact(false); }}
+          />
+        ) : selected?.type === "character" ? (
           <CharacterEditPanel
             character={selected}
             activePart={activeCharacterPart}
@@ -8909,6 +8923,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onUploadVoice={uploadVoice}
             onAIBackground={generateBackground}
             onAddMediaItem={(item) => void addMediaLibraryItem(item)}
+            onCompact={() => setLibraryCompact(true)}
           />
         )}
       </div>
