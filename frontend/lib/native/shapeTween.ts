@@ -12,7 +12,7 @@
  * This is not Animate's own matching (that has shape hints and more rules), so a tween re-matched
  * here can differ a little from what Animate would draw; unedited tweens keep Animate's curves.
  */
-import type { Cmd, Fill, FlaElement, Keyframe, Matrix, MorphSegment, Path, ShapeElement, Stroke } from "../fla/xfl";
+import { asQuads, type Cmd, type Fill, type FlaElement, type Keyframe, type Matrix, type MorphSegment, type Path, type ShapeElement, type Stroke } from "../fla/xfl";
 import { frameStyles, lerp } from "./evaluate";
 
 type Seg = { x0: number; y0: number; cx: number; cy: number; x1: number; y1: number; line: boolean };
@@ -64,7 +64,7 @@ function contoursOf(elements: FlaElement[]): Contour[] {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const add = (paths: Path[], m: Matrix, kind: "fill" | "stroke", style: number) => {
     // Each sub-outline (a path can hold several, started by a move) is matched on its own.
-    const subs = paths.flatMap((path) => { const out: Path[] = []; for (const c of path) { if (c[0] === "M") out.push([c]); else out[out.length - 1]?.push(c); } return out; });
+    const subs = paths.map((path) => asQuads(path)).flatMap((path) => { const out: Path[] = []; for (const c of path) { if (c[0] === "M") out.push([c]); else out[out.length - 1]?.push(c); } return out; });
     for (const path of subs) {
       const segs = segsOf(path, m);
       if (!segs.length) continue;

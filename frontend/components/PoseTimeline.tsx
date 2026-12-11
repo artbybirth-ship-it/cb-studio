@@ -157,6 +157,8 @@ function PoseTimelineView(props: Props) {
     const layer = layerAt(index);
     if (!layer || !editable?.[index] || lockedSet.has(index)) return;
     const anchors = fileAnchors(layer), k = anchors.findIndex((anchor, n) => n < anchors.length - 1 && anchor[1] === from);
+    // The first keyframe dragged later leaves a blank keyframe on frame 1 (Animate): the frame commands do that, the key list can't.
+    if (k === 0 && to > from) { void runOp("move", { layers: [index], from, to: from }, to - from); return; }
     if (k <= 0) return;
     const next = moveAnchor(anchors, k, to);
     if (next) onSetKeys(index, isUnchanged(layer, next) ? null : next);

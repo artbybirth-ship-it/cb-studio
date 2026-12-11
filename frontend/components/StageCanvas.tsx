@@ -3,7 +3,8 @@
 import PartMenu from "./PartMenu";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent, MutableRefObject, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { isPictureUrl } from "@/lib/pictureUrl";
+import type { MouseEvent as ReactMouseEvent, MutableRefObject, PointerEvent as ReactPointerEvent, SyntheticEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject } from "@/types";
 import { textCss } from "@/lib/textStyle";
 import { SKEW_CURSOR_H, SKEW_CURSOR_V, hairline } from "@/lib/boxLook";
@@ -26,6 +27,7 @@ import DirectOverlay from "@/components/DirectOverlay";
 import TextBaselines from "@/components/TextBaselines";
 import { LiveScene } from "@/lib/scene/live";
 import { drawSceneWith, paintsWithin, pickAt, type LivePatch } from "@/lib/scene/render";
+import { backgroundBox } from "@/lib/scene/backgroundBox";
 import { drawOnionSkin, type OnionSkin } from "@/lib/scene/onion";
 import { pivotAt as nativePivotAt, skewAt as nativeSkewAt } from "@/lib/native/partMath";
 import type { PartEdit } from "@/lib/native/render";
@@ -205,6 +207,9 @@ type Props = {
 
 /** The canvas view, moved from outside (a native pose open in place): zoom by a factor about a screen point; move by screen pixels. */
 export type StageViewApi = { /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** How far the middle of a character's artwork at the playhead is from the middle of its box, in the box's own px; null until it has loaded. */ artworkOffset?: (objectId: string) => { x: number; y: number } | null; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
+
+/** A picture that fails to load hides itself (no broken-picture box on the stage; see lib/pictureUrl for player pages given as pictures). */
+const hideBrokenPicture = (event: SyntheticEvent<HTMLImageElement>) => { event.currentTarget.style.visibility = "hidden"; };
 
 export type TransformPatch = Partial<Pick<EditorObject, "x" | "y" | "scale" | "rotation" | "pivotX" | "pivotY" | "stretchX" | "stretchY" | "skewX" | "skewY" | "flipX">>;
 type Fit = { scale: number; left: number; top: number };
@@ -413,6 +418,11 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const [nativeReady, setNativeReady] = useState<ReadonlySet<string>>(new Set());
   // The scene engine (Stage C3a/C3b, set up below): declared here because the artwork measures read it.
   const engineRef = useRef<LiveScene | null>(null);
+  // Stretch as shown at the playhead: a keyframe can have its own (Animate's classic tween sizes too: lib/keyframes).
+  const stretchNow = (object: EditorObject) => {
+    const t = object.keyframes?.length ? resolveObjectTransformAtTime(object, playhead) : null;
+    return t?.stretchX != null || t?.stretchY != null ? stretchOf({ ...object, stretchX: t.stretchX, stretchY: t.stretchY } as EditorObject) : stretchOf(object);
+  };
   const playheadNowRef = useRef({ seconds: playhead, playing: Boolean(isPlaying) });
   playheadNowRef.current = { seconds: playhead, playing: Boolean(isPlaying) };
   /** The artwork's box (source px) measured from the engine's drawing, per character; kept while playing. */
@@ -1181,8 +1191,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   // position. Characters: their measured artwork; text and props: the element, scaled.
   if (layerGeometryRef) layerGeometryRef.current = (objectId: string) => {
     const object = objects.find((item) => item.id === objectId);
-    if (!object || object.type === "background" || object.type === "audio" || object.type === "empty") return null;
-    const stretch = stretchOf(object);
+    if (!object || (object.type === "background" && !object.placed) || object.type === "audio" || object.type === "empty") return null;
+    const stretch = stretchNow(object);
     if (object.type === "character") {
       const sourceWidth = Math.max(1, Number(object.sourceWidth || 1920));
       const sourceHeight = Math.max(1, Number(object.sourceHeight || 1920));
@@ -1710,7 +1720,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     return paintsWithin(view.engine.prepared, view.stage, { ...view.options, x0: a.x, y0: a.y, x1: b.x, y1: b.y }, object.id);
   };
   /** What a click may pick: shown, unlocked, drawn by the engine; inside a ⌘G group or a character, only what is in focus. */
-  const pickable = (object: EditorObject) => enginePaints(object) && !object.locked && !object.hidden && (!isolating || inFocus(object));
+  const pickable = (object: EditorObject) => (enginePaints(object) || Boolean(object.type === "background" && object.placed)) && !object.locked && !object.hidden && (!isolating || inFocus(object));
   /** Whether this object's own artwork is painted at the point (whatever lies over it). */
   const enginePaintedAt = (object: EditorObject, clientX: number, clientY: number) => Boolean(enginePick(clientX, clientY, (item) => item.id === object.id));
   /** The element a press on this object goes to (its handlers), or null when it has none on screen. */
@@ -1839,7 +1849,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     }
     const oldScale = Math.max(0.001, fit.scale * previousZoom);
     const newScale = Math.max(0.001, fit.scale * editorZoom);
-    const selectedAnchor = objects.find((item) => item.id === selectedObjectId && item.type !== "background" && item.type !== "audio") || null;
+    const selectedAnchor = objects.find((item) => item.id === selectedObjectId && (item.type !== "background" || item.placed) && item.type !== "audio") || null;
     // Like Animate: zoom about the centre of what is selected (its visible box on screen), so the
     // selection stays put while everything else grows or shrinks. The DOM already shows the new
     // scale at the old pan, so the box's centre maps back to the stage with the new scale.
@@ -2660,7 +2670,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   }, [characterObjects, isPlaying, playhead, renderMode, renderSeekRevision]);
 
   const beginDrag = (event: ReactPointerEvent<HTMLElement>, object: EditorObject, onClickWithoutDrag?: (clientX: number, clientY: number) => void) => {
-    if (renderMode || object.type === "background" || object.type === "audio" || object.locked) return;
+    if (renderMode || (object.type === "background" && !object.placed) || object.type === "audio" || object.locked) return;
     if (spacePanning) return;
     // The right button opens the menu (onContextMenu): it neither drags nor picks (a multi-selection stays, as in Illustrator).
     if (event.button === 2) { event.stopPropagation(); return; }
@@ -2688,7 +2698,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
 
     const movers = (groupIds || [object.id]).flatMap((id) => {
       const item = objects.find((candidate) => candidate.id === id);
-      if (!item || item.type === "background" || item.type === "audio") return [];
+      if (!item || (item.type === "background" && !item.placed) || item.type === "audio") return [];
       const element = id === object.id
         ? target
         : hostRef.current?.querySelector<HTMLElement>(`[data-editor-object-id="${CSS.escape(id)}"]`) || null;
@@ -2780,7 +2790,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         return;
       }
       // Anything the marquee touches is selected; characters use their tight artwork box.
-      const hits = objects.filter((item) => item.type !== "background" && item.type !== "audio" && !item.locked).filter((item) => {
+      const hits = objects.filter((item) => (item.type !== "background" || item.placed) && item.type !== "audio" && !item.locked).filter((item) => {
         const element = host.querySelector<HTMLElement>(`[data-editor-object-id="${CSS.escape(item.id)}"]`);
         if (!element) return false;
         const box = (element.querySelector<HTMLElement>(".cb-character-tight-hitbox") || element).getBoundingClientRect();
@@ -2822,7 +2832,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       object,
       element,
       start: { x: t.x, y: t.y, scale: Math.max(0.02, Number(t.scale || 1)), rotation: Number(t.rotation || 0) },
-      stretch: stretchOf(object),
+      stretch: stretchNow(object),
     };
   };
   /** Scale by (fx, fy) along the object's own axes about a fixed world point, and preview it.
@@ -3163,7 +3173,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   // outside a corner turns everything about the centre (Shift: 45° steps). One edit on release.
   const groupBoxRef = useRef<HTMLDivElement | null>(null);
   const groupBoxIds = !renderMode && !drawTool && (selectionBox || keepsPivot || selectedIds.some((id) => objects.find((item) => item.id === id)?.type !== "drawing")) && onTransformMany && (toolMode === "transform" || toolMode === "scale") && selectedIds.length > 1 && !symbolView
-    ? selectedIds.filter((id) => { const item = objects.find((object) => object.id === id); return Boolean(item) && !["background", "audio", "empty"].includes(item!.type) && !item!.hidden && !item!.locked; })
+    ? selectedIds.filter((id) => { const item = objects.find((object) => object.id === id); return Boolean(item) && !["audio", "empty"].includes(item!.type) && !(item!.type === "background" && !item!.placed) && !item!.hidden && !item!.locked; })
     : [];
   const [groupBox, setGroupBox] = useState<WorldBox | null>(null);
   // The selection is one whole ⌘G group: its registration point shows, and turning / Option-scaling use it.
@@ -4178,7 +4188,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   /** Screen px per layer px of a drawing (its scale and the stage zoom), so outlines and knobs keep their size on screen. */
   const screenPerLayer = (object: EditorObject) => {
     const viewScale = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
-    const stretch = stretchOf(object);
+    const stretch = stretchNow(object);
     const layerScale = Math.max(0.02, Number(resolveObjectTransformAtTime(object, playhead).scale || 1));
     return viewScale * layerScale * Math.sqrt(Math.abs(stretch.x * stretch.y) || 1);
   };
@@ -4274,7 +4284,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     // Screen px per box px along each axis. Characters are sized in px; other layers are
     // CSS-scaled (scale × stretch), so their gizmo is counter-scaled per axis to stay crisp.
     const viewScale = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
-    const stretch = stretchOf(object);
+    const stretch = stretchNow(object);
     const layerScale = object.type === "character" ? 1 : Math.max(0.02, Number(resolveObjectTransformAtTime(object, playhead).scale || 1));
     const zoomX = object.type === "character" ? viewScale : viewScale * layerScale * stretch.x;
     const zoomY = object.type === "character" ? viewScale : viewScale * layerScale * stretch.y;
@@ -4519,7 +4529,21 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
 
         {objects.map((object, index) => {
           if (object.type !== "background" || object.assetKind !== "image" || !object.assetUrl || (object.hidden && !renderMode)) return null;
-          return <img key={object.id} className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} style={{ opacity: object.opacity ?? 1, zIndex: index + 1 }} />;
+          if (!object.placed) return <img key={object.id} className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} style={{ opacity: object.opacity ?? 1, zIndex: index + 1 }} />;
+          // A placed background is a picture (Animate's bitmap): the size that covers the stage, then its layer's move, scale, turn
+          // and tween; picked and dragged like one (lib/scene/backgroundBox).
+          if (!showsAt(object, playhead)) return null;
+          const shown = resolveObjectTransformAtTime(object, playhead), box = backgroundBox(object, { width, height });
+          return (
+            <div key={object.id} data-editor-object-id={object.id} data-symbol-focus={inFocus(object) ? "" : undefined} data-engine-drawn={enginePaints(object) ? "" : undefined}
+              className={`cb-stage-prop cb-stage-background-layer ${object.locked && !renderMode ? "cb-layer-locked" : ""} ${selectedIds.includes(object.id) && !renderMode ? "selected" : ""}`}
+              style={{ left: `${shown.x}px`, top: `${shown.y}px`, opacity: object.opacity ?? 1, zIndex: 100 + index, width: `${box.width}px`, height: `${box.height}px`,
+                transform: layerTransformCss(object, shown.rotation || 0, shown.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
+              onPointerDown={(event) => beginDrag(event, object)}>
+              <img className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} />
+              {renderSelectionGizmo(object, selectedIds.includes(object.id))}
+            </div>
+          );
         })}
 
         {/* Stage C3a: the scene engine's picture, covering the visible part of the canvas at the screen's sharpness. */}
@@ -4606,18 +4630,19 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                 className={`cb-stage-character ${lockClass} ${selected && !renderMode ? "selected" : ""} ${selected && activeCharacterPart && !renderMode ? "part-edit-mode" : ""}`}
                 style={{
                   ...baseStyle,
-                  ...characterBoxCss(sourceWidth * scale * stretchOf(object).x, sourceHeight * scale * stretchOf(object).y),
+                  ...characterBoxCss(sourceWidth * scale * stretchNow(object).x, sourceHeight * scale * stretchNow(object).y),
                   transform: characterTransformCss(object, resolvedTransform.rotation || 0),
                   transformOrigin: "50% 50%",
                   pointerEvents: "none",
                 }}
               >
-                {!editsDrawn.has(object.id) && object.previewUrl && !heldForSwaps(object) && !snapshotUrls[object.id] && (snapshotLooked.has(object.id) || !snapshotKeyOf(object)) && (
+                {!editsDrawn.has(object.id) && isPictureUrl(object.previewUrl) && !heldForSwaps(object) && !snapshotUrls[object.id] && (snapshotLooked.has(object.id) || !snapshotKeyOf(object)) && (
                   <img
                     src={object.previewUrl}
                     alt=""
                     draggable={false}
                     className="cb-character-preview-fallback"
+                    onError={hideBrokenPicture}
                   />
                 )}
                 {snapshotUrls[object.id] && (snapshotShown.has(object.id) || !snapshotSettled.has(object.id)) && !renderMode && (
@@ -4626,6 +4651,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                     alt=""
                     draggable={false}
                     className="cb-character-preview-fallback"
+                    onError={hideBrokenPicture}
                     style={{
                       objectFit: "fill", zIndex: 5, maxWidth: "none", maxHeight: "none", // the picture can be larger than the box (it covers the player's margin too)
                       ...(snapshotViews[object.id] ? { inset: "auto", left: `${snapshotViews[object.id]!.x * 100}%`, top: `${snapshotViews[object.id]!.y * 100}%`, width: `${snapshotViews[object.id]!.width * 100}%`, height: `${snapshotViews[object.id]!.height * 100}%` } : {}),
@@ -4692,7 +4718,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                   ...baseStyle,
                   width: `${object.sourceWidth || 300}px`,
                   height: `${object.sourceHeight || 300}px`,
-                  transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchOf(object).x, stretchOf(object).y),
+                  transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y),
                   transformOrigin: "50% 50%",
                 }}
                 onPointerDown={(event) => beginDrag(event, object)}
@@ -4722,7 +4748,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                 data-symbol-focus={inFocus(object) ? "" : undefined}
                 data-engine-drawn={enginePaints(object) ? "" : undefined}
                 className={`cb-stage-drawing ${lockClass} ${selected && !renderMode ? "selected" : ""}`}
-                style={{ ...baseStyle, width: `${w}px`, height: `${h}px`, transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchOf(object).x, stretchOf(object).y), transformOrigin: "50% 50%" }}
+                style={{ ...baseStyle, width: `${w}px`, height: `${h}px`, transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
                 onPointerDown={(event) => beginDrag(event, object)}
                 onContextMenu={(event) => openShapeMenu(event, object)}
               >
@@ -4747,7 +4773,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                 data-symbol-focus={inFocus(object) ? "" : undefined}
                 data-engine-drawn={enginePaints(object) ? "" : undefined}
                 className={`cb-stage-text ${lockClass} ${selected && !renderMode && !editing ? "selected" : ""} ${editing ? "cb-stage-text-editing" : ""}`}
-                style={{ ...baseStyle, ...textCss(object), transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchOf(object).x, stretchOf(object).y), transformOrigin: "50% 50%" }}
+                style={{ ...baseStyle, ...textCss(object), transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
                 onPointerDown={(event) => { if (!editing) beginDrag(event, object); }}
                 onContextMenu={(event) => { if (!editing) openShapeMenu(event, object); }}
                 onDoubleClick={(event) => { if (!editing && !object.locked && toolMode !== "zoom") { event.stopPropagation(); onEditText?.(object.id, event.clientX, event.clientY); } }}
@@ -4761,7 +4787,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                   // Direct Selection (A): Illustrator's point-type marks (baselines and the anchor square), not the box.
                   ? (() => {
                       const view = Math.max(0.02, effectiveScale / Math.max(0.001, browserZoomFactor));
-                      const layerScale = Math.max(0.02, Number(resolvedTransform.scale || 1)), stretch = stretchOf(object);
+                      const layerScale = Math.max(0.02, Number(resolvedTransform.scale || 1)), stretch = stretchNow(object);
                       return <TextBaselines text={String(object.text ?? object.name ?? "")} align={object.textAlign || "center"} zoomX={view * layerScale * stretch.x} zoomY={view * layerScale * stretch.y} />;
                     })()
                   : renderSelectionGizmo(object, selected))}
@@ -4776,7 +4802,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
               data-symbol-focus={inFocus(object) ? "" : undefined}
               data-engine-drawn={enginePaints(object) ? "" : undefined}
               className={`cb-stage-prop ${lockClass} ${selected && !renderMode ? "selected" : ""}`}
-              style={{ ...baseStyle, background: object.fillColor || "#17343a", transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchOf(object).x, stretchOf(object).y), transformOrigin: "50% 50%" }}
+              style={{ ...baseStyle, background: object.fillColor || "#17343a", transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
               onPointerDown={(event) => beginDrag(event, object)}
             >
               <span>◇</span><small>{object.name}</small>{renderSelectionGizmo(object, selected)}

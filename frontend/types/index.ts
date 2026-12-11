@@ -147,6 +147,13 @@ export type CharacterKeyframe = {
   y: number;
   scale?: number;
   rotation?: number;
+  /** Stretch (non-uniform size) of a keyframe that has its own look. */
+  stretchX?: number;
+  stretchY?: number;
+  /** Set: scale, rotation and stretch are this keyframe's own and tween to the next (Animate's classic tween: size and turn too).
+   *  Unset (older keyframes): only x / y are the keyframe's; size and turn are the object's (the scale / rotation saved on such
+   *  keyframes are stale and not used). */
+  look?: true;
   generatedBy?: "ai" | "manual";
   /** Animate tween from this keyframe to the next: an ease object = tween (ease in 0..100 slows
    *  the start, ease out 0..100 slows the end); false = no tween, the position holds until the
@@ -225,6 +232,9 @@ export type EditorObject = {
   name: string;
   x: number;
   y: number;
+  /** A background placed like a picture (it moves, scales, turns and tweens; Animate's bitmap). Backgrounds without it are
+   *  from before 2026-12-11: drawn covering the stage, their x / y unused, until the editor opens them and places them. */
+  placed?: true;
   scale?: number;
   rotation?: number;
   /** Registration (transformation) point, normalized to the selection box: 0..1 is inside,

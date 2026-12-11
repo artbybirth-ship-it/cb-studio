@@ -79,6 +79,9 @@ export function insertBlankKeyframe(layer: Layer, frame: number): Layer {
 
 /** F5: `count` frames inserted at `frame`; everything from there on slides later. */
 export function insertFrames(layer: Layer, frame: number, count = 1): Layer {
+  // Past the layer's end (F5 on empty frames after it): the layer is drawn on up to the last of those frames, as in Animate.
+  const lastKey = layer.frames.length ? sorted(layer.frames)[layer.frames.length - 1] : null;
+  if (lastKey && frame >= end(lastKey)) return withFrames(layer, layer.frames.map((k) => (k === lastKey ? { ...k, d: frame + count - k.i } : k)));
   const state = layerStateAt(layer, frame);
   const frames = layer.frames.map((k) => {
     if (k.i > frame) return { ...k, i: k.i + count };
@@ -145,6 +148,8 @@ export function moveKeyframe(layer: Layer, from: number, to: number): Layer {
   }
   if (!d) d = after ? after.i - to : moving.d;                     // in empty frames: up to the next keyframe; past the end: its own length
   out.push({ ...moving, i: to, d, morph: undefined });
+  // The layer's first keyframe dragged later: the frames before it become a blank keyframe (Animate keeps frame 1 a keyframe).
+  if (from === 0 && to > 0 && !out.some((k) => k.i === 0)) out.push({ i: 0, d: Math.min(...out.map((k) => k.i)), elements: [] });
   // A tween that no longer meets a following key stops tweening.
   const frames = sorted(out);
   return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
@@ -286,16 +291,19 @@ export function blankKeyframes(layer: Layer, from: number, to: number): Layer {
 }
 
 /**
- * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first keyframe of the layer stays). Keyframes outside
+ * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first one only later, leaving a blank keyframe). Keyframes outside
  * the selection where they land are cleared first; one landing on a keyframe replaces it.
  */
 export function moveFrames(layer: Layer, from: number, to: number, by: number): Layer {
   if (!by) return layer;
-  const picked = layer.frames.filter((k) => k.i > 0 && k.i >= from && k.i <= to).map((k) => k.i);
+  // The first keyframe moves too (later only: frame 1 then becomes a blank keyframe, as in Animate); a blank first keyframe is left behind.
+  const first = sorted(layer.frames)[0];
+  const blankFirst = (k: Keyframe) => k === first && k.i === 0 && !k.elements.length;
+  const picked = layer.frames.filter((k) => k.i >= from && k.i <= to && !blankFirst(k) && (k.i > 0 || by > 0)).map((k) => k.i);
   if (!picked.length) return layer;
   let out = layer;
   for (let f = Math.max(1, from + by); f <= to + by; f += 1) if ((f < from || f > to) && out.frames.some((k) => k.i === f)) out = clearKeyframe(out, f);
-  for (const i of by > 0 ? [...picked].sort((a, b) => b - a) : [...picked].sort((a, b) => a - b)) out = moveKeyframe(out, i, Math.max(1, i + by));
+  for (const i of by > 0 ? [...picked].sort((a, b) => b - a) : [...picked].sort((a, b) => a - b)) out = moveKeyframe(out, i, Math.max(i === 0 ? 0 : 1, i + by));
   return out;
 }
 

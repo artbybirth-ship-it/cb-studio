@@ -454,6 +454,8 @@ async function makeVideo(job: Job, workers: ExportWorkers, scenes: PreparedScene
   await encoder.flush();
   encoder.close();
   stats.framesDoneMs = performance.now() - stats.started;
+  lastSummary = exportSummary(stats, workers.size);
+  console.info(`[CB export] ${width}x${height} ${lastSummary}`, stats);
   if (failed) throw failed;
   if (!avcC || !samples.length) throw new Error("The video encoder gave no frames");
 
@@ -476,6 +478,17 @@ async function makeVideo(job: Job, workers: ExportWorkers, scenes: PreparedScene
   progress(100);
   return writer.finish();
 }
+
+let lastSummary = "";
+/** One line on where the last MP4's time went: waiting for drawn frames (drawing is slow) or for the encoder (encoding is slow). */
+const exportSummary = (s: { frames: number; drawMs: number; waitFramesMs: number; encodeCallMs: number; waitEncoderMs: number; framesDoneMs: number; hardware?: string }, workers: number) => {
+  const total = Math.max(1, s.framesDoneMs);
+  const share = (ms: number) => `${Math.round((100 * ms) / total)}%`;
+  const fps = s.frames / (total / 1000);
+  return `${s.frames} frames in ${(total / 1000).toFixed(1)} s (${fps.toFixed(fps < 10 ? 1 : 0)} frames/s) · waiting for drawing ${share(s.waitFramesMs)} · waiting for encoder ${share(s.encodeCallMs + s.waitEncoderMs)} · ${s.hardware === "prefer-hardware" ? "hardware" : "system-chosen"} encoder · ${workers} drawing workers, ${(s.drawMs / Math.max(1, s.frames)).toFixed(0)} ms a frame`;
+};
+/** The last MP4 export's timing line (empty before the first). */
+export const lastExportSummary = () => lastSummary;
 
 // For checks (tools/stage-c): an export made here without the Save window.
 if (typeof window !== "undefined") (window as unknown as { __CBS_EXPORT_HERE__?: typeof exportHere }).__CBS_EXPORT_HERE__ = exportHere;

@@ -6,7 +6,7 @@
  * the next fill that shares the edge. Moving a point therefore moves every copy of it, so the fill and its outline stay together.
  * Everything here is pure: the shape given is never changed, a new one comes back.
  */
-import type { Cmd, Path, ShapeElement } from "../fla/xfl";
+import { quadShape, type Cmd, type Path, type ShapeElement } from "../fla/xfl";
 
 export type Pt = [number, number];
 /** An anchor (a corner or end where segments meet), or the control point that bends one curve between two anchors. */
@@ -17,10 +17,11 @@ const near = (p: Pt, q: Pt) => Math.abs(p[0] - q[0]) <= EPS && Math.abs(p[1] - q
 const ends = (cmd: Cmd): Pt => (cmd[0] === "Q" ? [cmd[3], cmd[4]] : [cmd[1], cmd[2]]);
 const every = (el: ShapeElement): Path[] => [...el.fills.flatMap((f) => f.paths), ...el.strokes.flatMap((s) => s.paths)];
 /** The shape's outlines (its fills' and strokes' paths), in its own space: what Direct selection draws in blue over a picked shape. */
-export const shapeOutlines = (el: ShapeElement): Path[] => every(el);
+export const shapeOutlines = (el: ShapeElement): Path[] => every(quadShape(el));
 
 /** The shape's distinct anchors, and its curve control points (each with the two anchors of its curve), in the shape's own space. */
 export function shapePoints(el: ShapeElement): { anchors: Pt[]; controls: Array<Extract<PointRef, { kind: "control" }>> } {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const anchors: Pt[] = [], controls: Array<Extract<PointRef, { kind: "control" }>> = [];
   const noteAnchor = (p: Pt) => { if (!anchors.some((a) => near(a, p))) anchors.push(p); };
   for (const path of every(el)) {
@@ -42,6 +43,7 @@ export function shapePoints(el: ShapeElement): { anchors: Pt[]; controls: Array<
 
 /** Where the point `ref` is dragged to: every copy of it moves. An anchor leaves the curves' control points where they are (as Animate does). */
 export function movePoint(el: ShapeElement, ref: PointRef, to: Pt): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const remap = (path: Path): Path => {
     const out: Path = [];
     let was: Pt = [0, 0];
@@ -68,11 +70,12 @@ export function movePoint(el: ShapeElement, ref: PointRef, to: Pt): ShapeElement
 
 /** Where each of the anchors `from` goes (same order as `to`): every copy of each moves; the curves' control points stay. */
 export function moveAnchors(el: ShapeElement, from: Pt[], to: Pt[]): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const target = (p: Pt): Pt | null => { const i = from.findIndex((f) => near(f, p)); return i >= 0 ? to[i] : null; };
   const remap = (path: Path): Path => path.map((cmd) => {
     const moved = target(ends(cmd));
     if (!moved) return cmd;
-    return cmd[0] === "Q" ? ["Q", cmd[1], cmd[2], moved[0], moved[1]] : [cmd[0], moved[0], moved[1]];
+    return cmd[0] === "Q" ? ["Q", cmd[1], cmd[2], moved[0], moved[1]] : cmd[0] === "C" ? cmd : [cmd[0], moved[0], moved[1]];
   });
   return mapPaths(el, remap);
 }
@@ -117,6 +120,7 @@ function joined(a: Seg, b: Seg): Seg {
 
 /** The anchors `points` taken out: their neighbours are joined. A closed outline left with too little to enclose anything goes, as does an empty line. */
 export function deleteAnchors(el: ShapeElement, points: Pt[]): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const gone = (p: Pt) => points.some((q) => near(p, q));
   return mapPaths(el, (path) => {
     const runs = runsOf(path).map((run) => {
@@ -156,6 +160,7 @@ export type EdgeRef = { a: Pt; b: Pt; c: Pt | null };
 
 /** The edge nearest the point p (shape space) within `reach`, and where along it (t from a to b). */
 export function edgeAt(el: ShapeElement, p: Pt, reach: number): { edge: EdgeRef; t: number; d: number } | null {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   let best: { edge: EdgeRef; t: number; d: number } | null = null;
   for (const path of every(el)) for (const run of runsOf(path)) for (const s of run.segs) {
     let bt = 0, bd = Infinity;
@@ -173,6 +178,7 @@ export function edgeAt(el: ShapeElement, p: Pt, reach: number): { edge: EdgeRef;
 
 /** A new anchor on `edge` at t (0..1 from a to b), on every copy of the edge; the outline keeps its exact shape. Answers the new shape and the new anchor. */
 export function addAnchor(el: ShapeElement, edge: EdgeRef, t: number): { shape: ShapeElement; point: Pt } {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const ref: Seg = { from: edge.a, to: edge.b, c: edge.c };
   const point = at(ref, t);
   const split = (s: Seg): Seg[] => {
@@ -190,6 +196,7 @@ export function addAnchor(el: ShapeElement, edge: EdgeRef, t: number): { shape: 
  * stay. A straight edge becomes a curve; a curved one is bent again. Every copy of the edge bends together.
  */
 export function bendEdge(el: ShapeElement, edge: EdgeRef, t: number, through: Pt): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const ref: Seg = { from: edge.a, to: edge.b, c: edge.c };
   const u = Math.min(0.95, Math.max(0.05, t)), k = 2 * u * (1 - u);
   const c: Pt = [(through[0] - (1 - u) ** 2 * edge.a[0] - u * u * edge.b[0]) / k, (through[1] - (1 - u) ** 2 * edge.a[1] - u * u * edge.b[1]) / k];
@@ -202,6 +209,7 @@ export function bendEdge(el: ShapeElement, edge: EdgeRef, t: number, through: Pt
  * before it to the one after it.
  */
 export function convertAnchor(el: ShapeElement, p: Pt): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const touching: Seg[] = [];
   let tangent: Pt | null = null;
   for (const path of every(el)) for (const run of runsOf(path)) {
@@ -229,6 +237,7 @@ export function convertAnchor(el: ShapeElement, p: Pt): ShapeElement {
 
 /** Is any edge meeting at the anchor p curved (a curve point, as far as Convert Anchor goes)? */
 export function curvedAt(el: ShapeElement, p: Pt): boolean {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   for (const path of every(el)) for (const run of runsOf(path)) if (run.segs.some((s) => s.c && (near(s.from, p) || near(s.to, p)))) return true;
   return false;
 }
@@ -238,6 +247,7 @@ export function curvedAt(el: ShapeElement, p: Pt): boolean {
  * their control points opposite each other along the drag (the one after p at `to`). Every copy of an edge bends together.
  */
 export function pullAnchor(el: ShapeElement, p: Pt, to: Pt): ShapeElement {
+  el = quadShape(el); // Direct Selection's cubics ("C") as Animate's quadratics: this file knows only those
   const after: Pt = [to[0], to[1]], before: Pt = [2 * p[0] - to[0], 2 * p[1] - to[1]];
   // The neighbours of p along the first outline through it: which side each edge is on.
   let prev: Pt | null = null, next: Pt | null = null;

@@ -20,6 +20,7 @@ import { resolveObjectTransformAtTime } from "../groupMotion";
 import { resolvePartOverridesAtTime, resolveSourceSeekMs } from "../partKeyframes";
 import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 import { pathsBounds } from "../drawing";
+import { backgroundBox } from "./backgroundBox";
 import { fontCss } from "../fonts";
 import { BOX_H, BOX_W, createNativeCharacter, hasNativePose, type CoverageSource, type Fit, type NativeCharacter } from "../native/character";
 import { exportFitOf } from "../native/exportFit";
@@ -131,7 +132,7 @@ export type LivePatch = { transform?: Partial<Transform>; paths?: EditorObject["
 /** The element's layer transform at `seconds` (its keyframes and its group's motion, or an edit in progress). */
 function transformAt(o: EditorObject, seconds: number, live?: LivePatch): Transform {
   const t = resolveObjectTransformAtTime(o, seconds);
-  return { ...transformOf(o), x: t.x, y: t.y, scale: t.scale, rotation: t.rotation, ...(live?.transform || {}) };
+  return { ...transformOf(o), x: t.x, y: t.y, scale: t.scale, rotation: t.rotation, ...(t.stretchX != null ? { stretchX: t.stretchX } : {}), ...(t.stretchY != null ? { stretchY: t.stretchY } : {}), ...(live?.transform || {}) };
 }
 const matrixAt = (o: EditorObject, seconds: number, live?: LivePatch) => composeMatrix(transformAt(o, seconds, live));
 const apply = (ctx: Ctx, base: DOMMatrix, m: number[]) => ctx.setTransform(base.multiply(new DOMMatrix(m)));
@@ -140,11 +141,11 @@ function drawBitmap(ctx: Ctx, prepared: PreparedScene, element: SceneElement, ba
   const o = element.source, img = o.assetUrl ? prepared.images.get(o.assetUrl) : null;
   if (!img) return;
   if (o.type === "background") {
-    // object-fit: cover over the whole stage.
-    const s = Math.max(stage.width / img.naturalWidth, stage.height / img.naturalHeight);
-    const w = img.naturalWidth * s, h = img.naturalHeight * s;
-    ctx.setTransform(base);
-    ctx.drawImage(img, (stage.width - w) / 2, (stage.height - h) / 2, w, h);
+    // The size that covers the stage (object-fit: cover); a placed background moves, scales, turns and tweens from there (lib/scene/backgroundBox).
+    const { width: w, height: h } = backgroundBox(o, stage, { width: img.naturalWidth, height: img.naturalHeight });
+    if (!o.placed) { ctx.setTransform(base); ctx.drawImage(img, (stage.width - w) / 2, (stage.height - h) / 2, w, h); return; }
+    apply(ctx, base, matrixAt(o, seconds, live));
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
     return;
   }
   // A picture layer: its own pixel size (sourceWidth × sourceHeight), the image fitted inside (object-fit: contain).
@@ -366,8 +367,13 @@ function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, b
 }
 
 /** The box an element is picked by, in its own units about its centre: text, pictures and props (Animate picks these by their box). */
-function pickBox(ctx: Ctx, prepared: PreparedScene, element: SceneElement): { w: number; h: number } | null {
+function pickBox(ctx: Ctx, prepared: PreparedScene, element: SceneElement, stage: { width: number; height: number }): { w: number; h: number } | null {
   const o = element.source;
+  if (o.type === "background") {
+    const img = o.assetUrl ? prepared.images.get(o.assetUrl) : null;
+    const box = backgroundBox(o, stage, img ? { width: img.naturalWidth, height: img.naturalHeight } : null);
+    return { w: box.width, h: box.height };
+  }
   if (element.k === "prop") return { w: 130, h: 130 };
   if (element.k === "bitmap") {
     const img = o.assetUrl ? prepared.images.get(o.assetUrl) : null;
@@ -409,10 +415,11 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
   if (ctx.canvas.width !== size || ctx.canvas.height !== size) { ctx.canvas.width = size; ctx.canvas.height = size; }
   // The probe's pixel (reach, reach) is the canvas pixel (x, y).
   const shifted = new DOMMatrix().translate(reach - x, reach - y).multiply(base);
-  const shown = shownElements(prepared, options).filter((element) => element.source.type !== "background" && (!options.can || options.can(element)));
+  // Placed backgrounds are picked like pictures (by their box), under everything else.
+  const shown = shownElements(prepared, options).filter((element) => (element.source.type !== "background" || element.source.placed) && (!options.can || options.can(element)));
   for (let i = shown.length - 1; i >= 0; i--) {
     const element = shown[i], patch = live?.get(element.id);
-    const box = options.ink ? null : pickBox(ctx, prepared, element);
+    const box = options.ink ? null : pickBox(ctx, prepared, element, stage);
     if (box) {
       const m = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch)));
       const local = m.inverse().transformPoint(new DOMPoint(x, y));

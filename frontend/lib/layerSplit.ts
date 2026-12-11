@@ -36,7 +36,9 @@ export function extractFrames(item: EditorObject, a: number, b: number, shift: n
     const kept: CharacterKeyframe[] = keys.filter((key) => inRange(key.time)).map((key) => ({ ...key }));
     const at = (time: number, tween: CharacterKeyframe["tween"]): CharacterKeyframe => {
       const state = resolveCharacterTransformAtTime(item, time);
-      return { id: uid("kf"), time, x: state.x, y: state.y, generatedBy: "manual", tween };
+      // Keys with their own size / turn / stretch: the cut key takes the ones shown there too.
+      const look = keys.some((key) => key.look) ? { look: true as const, scale: state.scale, rotation: state.rotation, stretchX: state.stretchX, stretchY: state.stretchY } : {};
+      return { id: uid("kf"), time, x: state.x, y: state.y, ...look, generatedBy: "manual", tween };
     };
     if (!kept.some((key) => Math.round(key.time * fps) === a)) {
       const left = [...keys].reverse().find((key) => key.time < from);

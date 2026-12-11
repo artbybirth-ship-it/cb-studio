@@ -78,6 +78,7 @@ function pathOf(cmds: Cmd[]): Path2D {
   for (const c of cmds) {
     if (c[0] === "M") p.moveTo(c[1], c[2]);
     else if (c[0] === "L") p.lineTo(c[1], c[2]);
+    else if (c[0] === "C") p.bezierCurveTo(c[1], c[2], c[3], c[4], c[5], c[6]);
     else p.quadraticCurveTo(c[1], c[2], c[3], c[4]);
   }
   return p;
@@ -86,7 +87,7 @@ function pathOf(cmds: Cmd[]): Path2D {
 type SvgOut = { body: string[]; defs: string[]; ids: number; clipping: number; skipped: Record<string, number>; box: { x0: number; y0: number; x1: number; y1: number } };
 const svgNum = (v: number) => String(Math.round(v * 100) / 100);
 const svgMatrix = (m: DOMMatrix) => `matrix(${[m.a, m.b, m.c, m.d, m.e, m.f].map((v) => Math.round(v * 10000) / 10000).join(" ")})`;
-const svgD = (cmds: Cmd[]) => cmds.map((c) => (c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNum(c[2])} ${svgNum(c[3])} ${svgNum(c[4])}` : `${c[0]}${svgNum(c[1])} ${svgNum(c[2])}`)).join("");
+const svgD = (cmds: Cmd[]) => cmds.map((c) => (c[0] === "C" ? `C${c.slice(1).map((v) => svgNum(v as number)).join(" ")}` : c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNum(c[2])} ${svgNum(c[3])} ${svgNum(c[4])}` : `${c[0]}${svgNum(c[1])} ${svgNum(c[2])}`)).join("");
 const svgAlpha = (name: string, a: number) => (a < 0.999 ? ` ${name}="${svgNum(Math.max(0, a))}"` : "");
 
 function paint(ctx: Ctx, style: Fill, path: Path2D, rule: CanvasFillRule | null, stroke = false) {
@@ -117,6 +118,25 @@ function strokeSetup(ctx: Ctx, s: Stroke, width = s.w) {
   ctx.lineCap = CAPS[s.caps] || "round";
   ctx.lineJoin = s.joints === "miter" ? "miter" : s.joints === "bevel" ? "bevel" : "round";
   ctx.miterLimit = s.miter || 3;
+}
+/**
+ * A line with extras (dashes, a width shape, arrowheads: Stroke.line) is drawn as the scene draws its lines (lib/drawStroke). That
+ * code is handed in by lib/native/drawShape (loaded with the character engine and the pose editor), so this file stays free of it;
+ * until then such a line is drawn plain.
+ */
+export type LineShape = { d: string; width?: number; dash?: number[] };
+let lineShapes: ((style: Stroke, cmds: Path) => LineShape[]) | null = null;
+export function setLineShapes(make: (style: Stroke, cmds: Path) => LineShape[]) { lineShapes = make; }
+type LinePiece = { path: Path2D; width?: number; dash?: number[] };
+const linePieces = new WeakMap<object, LinePiece[]>();
+function piecesOfLine(entry: { style: Stroke; paths: Path[] }): LinePiece[] | null {
+  if (!lineShapes) return null;
+  const had = linePieces.get(entry);
+  if (had) return had;
+  const make = lineShapes;
+  const pieces = entry.paths.flatMap((cmds) => make(entry.style, cmds).map((shape): LinePiece => ({ path: new Path2D(shape.d), width: shape.width, dash: shape.dash })));
+  linePieces.set(entry, pieces);
+  return pieces;
 }
 const lastPoint = (cmds: Cmd[]): [number, number] => { const c = cmds[cmds.length - 1]; return [c[c.length - 2] as number, c[c.length - 1] as number]; };
 
@@ -871,6 +891,18 @@ export class NativeRenderer {
     for (let i = 0; i < el.strokes.length; i += 1) {
       const s0 = el.strokes[i], style = recolourStroke(s0.style, rules);
       if (style.brush && s0.paths.every((c) => this.drawBrush(ctx, style, c[0][1] as number, c[0][2] as number, ...lastPoint(c)))) continue;
+      const pieces = style.line && !style.brush ? piecesOfLine(s0) : null;
+      if (pieces) {
+        // Dashes, a width shape, arrowheads: drawn as the scene draws its lines.
+        for (const piece of pieces) {
+          if (piece.width == null) { paint(ctx, style.fill, piece.path, "nonzero"); continue; }
+          strokeSetup(ctx, style, piece.width);
+          if (piece.dash?.length) ctx.setLineDash(piece.dash);
+          paint(ctx, style.fill, piece.path, null, true);
+          if (piece.dash?.length) ctx.setLineDash([]);
+        }
+        continue;
+      }
       strokeSetup(ctx, style);
       paint(ctx, style.fill, cached.strokes[i], null, true);
     }

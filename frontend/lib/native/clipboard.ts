@@ -17,6 +17,8 @@ export type NativeClip = {
   /** The parts, as they stand in the pose's own space (the position of the level they were copied from is already folded in). */
   elements: FlaElement[];
   label: string;
+  /** Paths copied with Direct Selection (A): pasted back with all their points picked (Illustrator). */
+  paths?: true;
 };
 
 const KEY = "cb-native-clip";

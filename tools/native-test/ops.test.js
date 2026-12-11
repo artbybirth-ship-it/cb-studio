@@ -28,6 +28,18 @@ assert.equal(spans(o.clearKeyframe(a, 4)), "0+10");
 // Move keyframe
 // (as Animate: the frames left join the span before; the key shows until the next keyframe; keys after it stay)
 assert.equal(spans(o.moveKeyframe(a, 4, 7)), "0+7 7+3", "later, inside its own span");
+// F5 on empty frames past the layer's end draws the layer on up to the last of them (Animate)
+assert.equal(spans(o.insertFrames(l, 15, 6)), "0+21", "F5 past the end");
+assert.equal(spans(o.insertFrames(a, 10, 1)), "0+4 4+7", "F5 on the first frame after the end");
+assert.equal(spans(o.insertFrames(a, 2, 3)), "0+7 7+6", "F5 inside still inserts");
+// The first keyframe dragged later: frame 1 becomes a blank keyframe
+{ const m = o.moveKeyframe(a, 0, 2); assert.equal(spans(m), "0+2 2+2 4+6", spans(m)); assert.equal(m.frames[0].elements.length, 0); assert.equal(m.frames[1].elements.length, 1); }
+{ const m = o.moveFrames(a, 0, 0, 3); assert.equal(spans(m), "0+3 3+1 4+6", spans(m)); assert.equal(m.frames[0].elements.length, 0); }
+{ const m = o.moveFrames(a, 0, 4, 2); assert.equal(spans(m), "0+2 2+4 6+4", spans(m)); assert.equal(m.frames[0].elements.length, 0); }
+{ const back = o.moveKeyframe(o.moveKeyframe(a, 0, 2), 2, 0); assert.equal(spans(back), "0+4 4+6", "and back onto frame 1"); assert.equal(back.frames[0].elements.length, 1); }
+assert.equal(o.moveFrames(a, 0, 0, -1), a, "the first keyframe can't move earlier");
+{ const blank = o.moveKeyframe(a, 0, 2); assert.equal(spans(o.moveFrames(blank, 0, 0, 2)), spans(blank), "a blank first keyframe stays"); }
+
 assert.equal(spans(o.moveKeyframe(a, 4, 2)), "0+2 2+8", "earlier: it shows up to the next keyframe (the layer's end)");
 {
   const three = L([{ i: 0, d: 4, elements: [inst(0)] }, { i: 4, d: 4, elements: [inst(1)] }, { i: 8, d: 4, elements: [inst(2)] }]);
@@ -35,7 +47,7 @@ assert.equal(spans(o.moveKeyframe(a, 4, 2)), "0+2 2+8", "earlier: it shows up to
   assert.equal(spans(o.moveKeyframe(three, 4, 9)), "0+8 8+1 9+3", "over the next key: cuts its span");
   assert.equal(spans(o.moveKeyframe(three, 4, 8)), "0+8 8+4", "onto the next key: replaces it");
   assert.equal(o.moveKeyframe(three, 4, 8).frames[1].elements[0].m[4], 1, "...with the moved key's content");
-  assert.equal(spans(o.moveKeyframe(three, 0, 2)), "2+2 4+4 8+4", "the first key moved later leaves empty frames");
+  assert.equal(spans(o.moveKeyframe(three, 0, 2)), "0+2 2+2 4+4 8+4", "the first key moved later leaves a blank keyframe on frame 1 (Animate)");
   assert.equal(spans(o.moveKeyframe(three, 8, 15)), "0+4 4+8 15+4", "past the end: keeps its length, the span before carries on");
   const tw = L([{ i: 0, d: 4, elements: [inst(0)], tween: "motion" }, { i: 4, d: 4, elements: [inst(10)] }, { i: 8, d: 2, elements: [inst(20)] }]);
   assert.equal(spans(o.moveKeyframe(tw, 4, 6)), "0+6t 6+2 8+2", "the tween before now runs to where the key went");
@@ -221,3 +233,22 @@ console.log("ops: all assertions passed");
     assert.equal(ev.innerFrame(split[e], f - 4, 7), ev.innerFrame(layer.frames[0].elements[e], f, 7), `same inner frame at ${f} (element ${e})`);
   console.log("F6 carries nested animation on ok");
 }
+
+// Cubics ("C", written by Direct Selection) read as Animate's quadratics where only those are known: same ends, close to the curve.
+{
+  const x = require("./fla/xfl.js");
+  const path = [["M", 0, 0], ["C", 0, -100, 100, -100, 100, 0], ["L", 100, 50]];
+  const q = x.asQuads(path);
+  assert(q.every((c) => c[0] !== "C"), "no cubics left");
+  assert.deepEqual(q[q.length - 2].slice(-2), [100, 0], "the cubic's end kept");
+  assert.deepEqual(q[q.length - 1], ["L", 100, 50]);
+  const bez = (t) => { const u = 1 - t; return [3 * u * t * t * 100 + t * t * t * 100, 3 * u * u * t * -100 + 3 * u * t * t * -100]; };
+  const samples = Array.from({ length: 2001 }, (_, i) => bez(i / 2000));
+  const offCurve = (px, py) => Math.min(...samples.map(([sx, sy]) => Math.hypot(sx - px, sy - py)));
+  assert(q.length > 3, "split into several quadratics");
+  for (const c of q) if (c[0] === "Q") assert(offCurve(c[3], c[4]) < 0.1, `piece end ${c[3]},${c[4]} on the curve`);
+  assert.strictEqual(x.asQuads([["M", 0, 0], ["Q", 1, 1, 2, 0]])[1][0], "Q", "a path without cubics is the same");
+  const shape = { fills: [{ paths: [path] }], strokes: [] };
+  assert(x.quadShape(shape).fills[0].paths[0].every((c) => c[0] !== "C"));
+}
+console.log("cubics ok");

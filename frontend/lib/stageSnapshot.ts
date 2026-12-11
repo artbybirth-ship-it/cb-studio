@@ -2,6 +2,7 @@ import type { EditorData, EditorObject } from "@/types";
 import { resolveCharacterTransformAtTime } from "@/lib/keyframes";
 import { resolveSourceSeekMs } from "@/lib/partKeyframes";
 import { textStrokeWidth } from "@/lib/textStyle";
+import { backgroundBox } from "@/lib/scene/backgroundBox";
 
 /**
  * The scene drawn into a canvas at any size (project thumbnails; the canvas eyedropper's sharp
@@ -100,10 +101,22 @@ export async function renderStage(data: EditorData, projectWidth: number, projec
         if (object.assetKind !== "image" || !object.assetUrl) continue;
         const image = await loadImage(object.assetUrl);
         if (!image) continue;
-        context.save();
-        context.globalAlpha = object.opacity ?? 1;
-        drawCover(context, image, width, height);
-        context.restore();
+        if (!object.placed) {
+          context.save();
+          context.globalAlpha = object.opacity ?? 1;
+          drawCover(context, image, width, height);
+          context.restore();
+          continue;
+        }
+        // A placed background: the stage-covering size, moved / scaled / turned (keyframed: at this time) like a picture.
+        const box = backgroundBox(object, { width: projectWidth, height: projectHeight }, { width: image.width, height: image.height });
+        const at = object.keyframes?.length ? resolveCharacterTransformAtTime(object, seconds) : null;
+        const bs = at?.scale ?? (object.scale || 1);
+        placed(context, k, object, at?.x ?? object.x, at?.y ?? object.y, at?.rotation ?? (object.rotation || 0), () => {
+          context.scale(bs * (at?.stretchX ?? object.stretchX ?? 1) * k, bs * (at?.stretchY ?? object.stretchY ?? 1) * k);
+          if (object.flipX) context.scale(-1, 1);
+          context.drawImage(image, -box.width / 2, -box.height / 2, box.width, box.height);
+        });
         continue;
       }
       const element = elementFor(object.id);
@@ -113,8 +126,8 @@ export async function renderStage(data: EditorData, projectWidth: number, projec
         if (!snapshot) continue;
         const transform = resolveCharacterTransformAtTime(object, seconds);
         const scale = transform.scale || 0.28;
-        const drawWidth = (object.sourceWidth || 1920) * scale * (object.stretchX ?? 1) * k;
-        const drawHeight = (object.sourceHeight || 1920) * scale * (object.stretchY ?? 1) * k;
+        const drawWidth = (object.sourceWidth || 1920) * scale * (transform.stretchX ?? object.stretchX ?? 1) * k;
+        const drawHeight = (object.sourceHeight || 1920) * scale * (transform.stretchY ?? object.stretchY ?? 1) * k;
         const ratio = Math.min(2, characterCap / Math.max(drawWidth, drawHeight));
         const picture = snapshot(drawWidth * ratio, drawHeight * ratio, resolveSourceSeekMs(object, seconds), object.loopMode === "loop");
         if (!picture) continue;
@@ -126,12 +139,14 @@ export async function renderStage(data: EditorData, projectWidth: number, projec
         continue;
       }
       if (!element) continue;
-      const scale = object.scale || 1;
+      // Keyframed (a classic tween between two of its keyframes): where, how big and how turned it is at this time.
+      const keyed = object.keyframes?.length ? resolveCharacterTransformAtTime(object, seconds) : null;
+      const scale = keyed?.scale ?? (object.scale || 1);
       const localWidth = element.offsetWidth;
       const localHeight = element.offsetHeight;
       const image = object.type === "prop" && object.assetKind === "image" && object.assetUrl ? await loadImage(object.assetUrl) : null;
-      placed(context, k, object, object.x, object.y, object.rotation || 0, () => {
-        context.scale(scale * (object.stretchX ?? 1) * k, scale * (object.stretchY ?? 1) * k);
+      placed(context, k, object, keyed?.x ?? object.x, keyed?.y ?? object.y, keyed?.rotation ?? (object.rotation || 0), () => {
+        context.scale(scale * (keyed?.stretchX ?? object.stretchX ?? 1) * k, scale * (keyed?.stretchY ?? object.stretchY ?? 1) * k);
         if (object.flipX) context.scale(-1, 1);
         if (image) context.drawImage(image, -localWidth / 2, -localHeight / 2, localWidth, localHeight);
         else if (object.type === "text") drawText(context, object, element, localWidth, localHeight);

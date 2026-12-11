@@ -8,9 +8,10 @@
  * stay within a small fraction of a unit of the cubic. And back: Direct Selection inside a character edits a shape's outlines as CB
  * paths (each quadratic is an exact cubic) and writes them back the same way.
  */
-import type { Cmd, Fill, Matrix, Path, ShapeElement, Stroke } from "../fla/xfl";
+import type { Cmd, CubicRun, Fill, Matrix, Path, ShapeElement, Stroke } from "../fla/xfl";
 import type { DrawAnchor, DrawPath, EditorObject } from "@/types";
-import { drawingShapes, MITER_LIMIT } from "../drawStroke";
+import { drawingShapes, MITER_LIMIT, type StrokeStyle } from "../drawStroke";
+import { setLineShapes } from "./render";
 
 type P = [number, number];
 type Seg = ["L", number, number] | ["C", number, number, number, number, number, number];
@@ -69,21 +70,6 @@ export function parsePathData(d: string): Sub[] {
   return subs.filter((sub) => sub.segs.length);
 }
 
-/** One cubic as quadratic pieces (Animate's curves), split until each is within `tolerance` of the cubic. */
-function cubicToQuads(p0: P, p1: P, p2: P, p3: P, tolerance: number, out: Cmd[], depth = 0) {
-  // How far the best single quadratic can stray from this cubic: √3/36 · |p3 − 3p2 + 3p1 − p0|.
-  const ex = p3[0] - 3 * p2[0] + 3 * p1[0] - p0[0], ey = p3[1] - 3 * p2[1] + 3 * p1[1] - p0[1];
-  if (depth >= 8 || (Math.sqrt(3) / 36) * Math.hypot(ex, ey) <= tolerance) {
-    const q: P = [(3 * (p1[0] + p2[0]) - p0[0] - p3[0]) / 4, (3 * (p1[1] + p2[1]) - p0[1] - p3[1]) / 4];
-    out.push(["Q", q[0], q[1], p3[0], p3[1]]);
-    return;
-  }
-  const mid = (a: P, b: P): P => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3), ab = mid(a, b), bc = mid(b, c), m = mid(ab, bc);
-  cubicToQuads(p0, a, ab, m, tolerance, out, depth + 1);
-  cubicToQuads(m, bc, c, p3, tolerance, out, depth + 1);
-}
-
 /** A sub-path as Animate path commands (through `m`); a fill outline is always closed. */
 function subToCmds(sub: Sub, m: Matrix, close: boolean, tolerance: number): Path {
   const start = applyM(m, sub.start);
@@ -93,7 +79,8 @@ function subToCmds(sub: Sub, m: Matrix, close: boolean, tolerance: number): Path
     if (seg[0] === "L") { const p = applyM(m, [seg[1], seg[2]]); out.push(["L", p[0], p[1]]); at = p; continue; }
     const c1 = applyM(m, [seg[1], seg[2]]), c2 = applyM(m, [seg[3], seg[4]]), p = applyM(m, [seg[5], seg[6]]);
     const straight = Math.hypot(c1[0] - at[0], c1[1] - at[1]) < 1e-6 && Math.hypot(c2[0] - p[0], c2[1] - p[1]) < 1e-6;
-    if (straight) out.push(["L", p[0], p[1]]); else cubicToQuads(at, c1, c2, p, tolerance, out);
+    // A curve stays one cubic ("C"), so it comes back as one segment between its two points (not as quadratic pieces, each a point).
+    if (straight) out.push(["L", p[0], p[1]]); else out.push(["C", c1[0], c1[1], c2[0], c2[1], p[0], p[1]]);
     at = p;
   }
   if ((close || sub.closed) && Math.hypot(at[0] - start[0], at[1] - start[1]) > 1e-6) out.push(["L", start[0], start[1]]);
@@ -123,6 +110,22 @@ export function solidOf(colour: string, alpha = 1): Fill {
  * Dashes are not kept (Animate's strokes here are solid).
  */
 export function shapeFromDrawing(object: EditorObject, tolerance = 0.05): ShapeElement | null {
+  // A line with a dash pattern, a width shape or arrowheads stays a line (Stroke.line), so it can still be changed inside the pose.
+  const extras: Stroke["line"] = {
+    ...(object.strokeDash != null ? { dash: object.strokeDash, gap: object.strokeGap, dash2: object.strokeDash2, gap2: object.strokeGap2 } : {}),
+    ...(object.strokeProfile && object.strokeProfile !== "uniform" ? { profile: object.strokeProfile } : {}),
+    ...(object.arrowStart && object.arrowStart !== "none" ? { arrowStart: object.arrowStart } : {}),
+    ...(object.arrowEnd && object.arrowEnd !== "none" ? { arrowEnd: object.arrowEnd } : {}),
+  };
+  if (Object.keys(extras).length && object.strokeColor && object.strokeColor !== "none" && (object.strokeWidth ?? 1) > 0 && !object.brushKind) {
+    const filled = object.fillColor ? shapeFromDrawing({ ...object, strokeColor: undefined, strokeDash: undefined, strokeProfile: undefined, arrowStart: undefined, arrowEnd: undefined }, tolerance) : null;
+    const cap = object.strokeCap ?? "round", join = object.strokeJoin ?? "round";
+    const style: Stroke = { w: object.strokeWidth ?? 1, caps: cap === "butt" ? "none" : cap, joints: join, miter: join === "miter" ? MITER_LIMIT : 3, scale: "normal", fill: solidOf(object.strokeColor, 1), line: extras };
+    const identity: Matrix = [1, 0, 0, 1, 0, 0];
+    const lines = (object.paths || []).filter((path) => path.anchors.length >= 2).map((path) => cmdsOfDrawPath(path, identity, false, tolerance));
+    if (!lines.length) return filled;
+    return { k: "shape", m: [1, 0, 0, 1, Number(object.x || 0), Number(object.y || 0)], fills: filled?.fills || [], strokes: [{ style, paths: lines }], fillStyles: filled?.fillStyles || {}, strokeStyles: { 1: style } };
+  }
   const { shapes } = drawingShapes(object, object.paths || []);
   const fills: ShapeElement["fills"] = [];
   const strokes: ShapeElement["strokes"] = [];
@@ -147,13 +150,215 @@ export function shapeFromDrawing(object: EditorObject, tolerance = 0.05): ShapeE
 const corner = (x: number, y: number): DrawAnchor => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 const NEAR = 1e-4;
 
-/** An Animate path (in its shape's space) as a CB path in the level (through the shape's matrix); its quadratics become exact cubics. */
-export function drawPathOf(cmds: Path, m: Matrix): DrawPath {
+/** Animate's curves of a shape (ShapeElement.cubics) by their two end points, for drawPathOf. */
+const runIndex = new WeakMap<CubicRun[], Map<string, CubicRun[]>>();
+const spot = (x: number, y: number) => `${Math.round(x * 100)},${Math.round(y * 100)}`;
+function runsAt(runs: CubicRun[]): Map<string, CubicRun[]> {
+  let index = runIndex.get(runs);
+  if (index) return index;
+  index = new Map();
+  for (const run of runs) for (const key of [spot(run[0], run[1]), spot(run[6], run[7])]) (index.get(key) || index.set(key, []).get(key)!).push(run);
+  runIndex.set(runs, index);
+  return index;
+}
+
+type Piece = { from: P; to: P; cmd: Cmd };
+/** One sub-path's pieces (null when the path holds several sub-paths: those are left as they are). */
+function piecesOf(cmds: Path): { pieces: Piece[]; closed: boolean } | null {
+  const pieces: Piece[] = [];
+  let at: P = [0, 0], start: P = [0, 0];
+  for (const cmd of cmds) {
+    if (cmd[0] === "M") { if (pieces.length) return null; at = start = [cmd[1], cmd[2]]; continue; }
+    const to: P = cmd[0] === "C" ? [cmd[5], cmd[6]] : cmd[0] === "Q" ? [cmd[3], cmd[4]] : [cmd[1], cmd[2]];
+    pieces.push({ from: at, to, cmd });
+    at = to;
+  }
+  return { pieces, closed: pieces.length > 1 && spot(at[0], at[1]) === spot(start[0], start[1]) };
+}
+
+/**
+ * Where a point of the shape's outlines must stay a point: where three or more edges meet (the outlines through it do not all go on to
+ * the same two neighbours). An edge two fills share then gets the same points in both outlines, so editing one keeps them together.
+ */
+const junctionsOf = new WeakMap<ShapeElement, Set<string>>();
+function junctions(shape: ShapeElement): Set<string> {
+  let out = junctionsOf.get(shape);
+  if (out) return out;
+  const around = new Map<string, Set<string>>();
+  for (const cmds of [...shape.fills.flatMap((f) => f.paths), ...shape.strokes.flatMap((st) => st.paths)]) {
+    const made = piecesOf(cmds);
+    if (!made) continue;
+    const { pieces, closed } = made, n = pieces.length;
+    for (let k = 0; k < n; k += 1) {
+      if (!closed && k === 0) continue;
+      const before = pieces[(k - 1 + n) % n].from, here = pieces[k].from, after = pieces[k].to;
+      const pair = [spot(before[0], before[1]), spot(after[0], after[1])].sort().join("|");
+      const key = spot(here[0], here[1]);
+      (around.get(key) || around.set(key, new Set()).get(key)!).add(pair);
+    }
+  }
+  out = new Set([...around].filter(([, pairs]) => pairs.size > 1).map(([key]) => key));
+  junctionsOf.set(shape, out);
+  return out;
+}
+
+const sub = (a: P, b: P): P => [a[0] - b[0], a[1] - b[1]];
+const len = (a: P) => Math.hypot(a[0], a[1]);
+const unit = (a: P): P => { const l = len(a); return l > 1e-9 ? [a[0] / l, a[1] / l] : [0, 0]; };
+const bez = (p0: P, p1: P, p2: P, p3: P, u: number): P => {
+  const v = 1 - u, a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u, d = u * u * u;
+  return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+};
+const quadAt = (p: Piece, t: number): P => {
+  const c = p.cmd as ["Q", number, number, number, number], v = 1 - t;
+  return [v * v * p.from[0] + 2 * v * t * c[1] + t * t * p.to[0], v * v * p.from[1] + 2 * v * t * c[2] + t * t * p.to[1]];
+};
+const ctrlOf = (p: Piece): P => [(p.cmd as ["Q", number, number, number, number])[1], (p.cmd as ["Q", number, number, number, number])[2]];
+
+/**
+ * A run of quadratic pieces between two points that must stay (corners, junctions, lines) as Animate shows it: as few cubics as follow
+ * the pieces to within a fraction of a pixel, each with the run's own end directions; where one cubic does not fit, the run is cut at
+ * the piece end it misses most and each side tried again (the same cut from either end, so a shared edge comes out the same both ways).
+ */
+function fitRun(run: Piece[], out: Cmd[]) {
+  if (run.length === 1) { out.push(run[0].cmd); return; }
+  const p0 = run[0].from, p3 = run[run.length - 1].to;
+  const t0 = unit(sub(ctrlOf(run[0]), p0)), t3 = unit(sub(ctrlOf(run[run.length - 1]), p3));
+  // Samples along the pieces (their ends inside the run, and three spots on each), placed by length along them.
+  const samples: P[] = [p0], ends: number[] = [];
+  run.forEach((piece, k) => { for (const t of [0.25, 0.5, 0.75]) samples.push(quadAt(piece, t)); if (k < run.length - 1) { ends.push(samples.length); samples.push(piece.to); } });
+  samples.push(p3);
+  const along = [0];
+  for (let i = 1; i < samples.length; i += 1) along.push(along[i - 1] + len(sub(samples[i], samples[i - 1])));
+  const total = along[along.length - 1] || 1;
+  let us = along.map((d) => d / total);
+  const chord = len(sub(p3, p0));
+  let a = chord / 3, b = chord / 3;
+  for (let pass = 0; pass < 3; pass += 1) {
+    // Least squares for the two handle lengths (Schneider), then each sample's spot on the curve found again.
+    let c11 = 0, c12 = 0, c22 = 0, x1 = 0, x2 = 0;
+    samples.forEach((d, i) => {
+      const u = us[i], v = 1 - u, b0 = v * v * v, b1 = 3 * v * v * u, b2 = 3 * v * u * u, b3 = u * u * u;
+      const A1: P = [t0[0] * b1, t0[1] * b1], A2: P = [t3[0] * b2, t3[1] * b2];
+      const r: P = [d[0] - (b0 + b1) * p0[0] - (b2 + b3) * p3[0], d[1] - (b0 + b1) * p0[1] - (b2 + b3) * p3[1]];
+      c11 += A1[0] * A1[0] + A1[1] * A1[1]; c12 += A1[0] * A2[0] + A1[1] * A2[1]; c22 += A2[0] * A2[0] + A2[1] * A2[1];
+      x1 += A1[0] * r[0] + A1[1] * r[1]; x2 += A2[0] * r[0] + A2[1] * r[1];
+    });
+    const det = c11 * c22 - c12 * c12;
+    const na = Math.abs(det) > 1e-12 ? (x1 * c22 - x2 * c12) / det : chord / 3, nb = Math.abs(det) > 1e-12 ? (c11 * x2 - c12 * x1) / det : chord / 3;
+    a = na > 1e-6 && na < chord * 3 + 1 ? na : chord / 3; b = nb > 1e-6 && nb < chord * 3 + 1 ? nb : chord / 3;
+    const p1: P = [p0[0] + t0[0] * a, p0[1] + t0[1] * a], p2: P = [p3[0] + t3[0] * b, p3[1] + t3[1] * b];
+    us = us.map((u, i) => {
+      if (i === 0 || i === us.length - 1) return u;
+      // One Newton step towards the curve's nearest spot.
+      const q = bez(p0, p1, p2, p3, u), h = 1e-4, q1 = bez(p0, p1, p2, p3, Math.min(1, u + h)), q0 = bez(p0, p1, p2, p3, Math.max(0, u - h));
+      const d1: P = [(q1[0] - q0[0]) / (2 * h), (q1[1] - q0[1]) / (2 * h)], d2: P = [(q1[0] - 2 * q[0] + q0[0]) / (h * h), (q1[1] - 2 * q[1] + q0[1]) / (h * h)];
+      const diff = sub(q, samples[i]), num = diff[0] * d1[0] + diff[1] * d1[1], den = d1[0] * d1[0] + d1[1] * d1[1] + diff[0] * d2[0] + diff[1] * d2[1];
+      return Math.abs(den) > 1e-12 ? Math.max(0, Math.min(1, u - num / den)) : u;
+    });
+  }
+  const p1: P = [p0[0] + t0[0] * a, p0[1] + t0[1] * a], p2: P = [p3[0] + t3[0] * b, p3[1] + t3[1] * b];
+  const misses = samples.map((d, i) => len(sub(bez(p0, p1, p2, p3, us[i]), d)));
+  const tolerance = Math.max(0.45, total * 0.009);
+  if (Math.max(...misses) <= tolerance) { out.push(["C", p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]]); return; }
+  // Cut at the piece end the curve misses most (inner ends only).
+  let cut = 1, worst = -1;
+  ends.forEach((sampleIndex, k) => { if (misses[sampleIndex] > worst + 1e-9) { worst = misses[sampleIndex]; cut = k + 1; } });
+  fitRun(run.slice(0, cut), out);
+  fitRun(run.slice(cut), out);
+}
+
+/**
+ * A path as Direct Selection shows it, Animate's way: the runs of pieces that stand for one of Animate's saved curves become that curve
+ * (ShapeElement.cubics), and the other smooth runs of quadratic pieces become as few cubics as follow them (fitRun). Corners, lines,
+ * junctions and cubics already there stay points. What is drawn is not changed by this (only what Direct Selection shows and edits).
+ */
+const shownAs = new WeakMap<Path, Path>();
+function asAnimateShows(cmds: Path, shape: ShapeElement): Path {
+  const had = shownAs.get(cmds);
+  if (had) return had;
+  const made = piecesOf(cmds);
+  if (!made || made.pieces.length < 2) return cmds;
+  let { pieces } = made;
+  const { closed } = made;
+  const index = shape.cubics?.length ? runsAt(shape.cubics) : null;
+  const keepAt = junctions(shape);
+  // 1. Animate's saved curves.
+  const fits = (list: Piece[], i: number): { run: CubicRun; reversed: boolean } | null => {
+    if (!index) return null;
+    const from = list[i].from;
+    for (const run of index.get(spot(from[0], from[1])) || []) {
+      const n = run[8];
+      if (i + n > list.length) continue;
+      const forward = spot(run[0], run[1]) === spot(from[0], from[1]);
+      const end = list[i + n - 1].to, want = forward ? [run[6], run[7]] : [run[0], run[1]];
+      if (spot(end[0], end[1]) !== spot(want[0], want[1])) continue;
+      if (list.slice(i, i + n).some((p) => p.cmd[0] === "C")) continue;
+      return { run, reversed: !forward };
+    }
+    return null;
+  };
+  if (index) {
+    let order = pieces;
+    if (closed) {
+      const k = pieces.findIndex((_, i) => fits(pieces, i) != null);
+      if (k > 0) order = [...pieces.slice(k), ...pieces.slice(0, k)];
+    }
+    const merged: Piece[] = [];
+    for (let i = 0; i < order.length;) {
+      const hit = fits(order, i);
+      if (!hit) { merged.push(order[i]); i += 1; continue; }
+      const r = hit.run, n = r[8];
+      const cmd: Cmd = hit.reversed ? ["C", r[4], r[5], r[2], r[3], r[0], r[1]] : ["C", r[2], r[3], r[4], r[5], r[6], r[7]];
+      merged.push({ from: order[i].from, to: order[i + n - 1].to, cmd });
+      i += n;
+    }
+    pieces = merged;
+  }
+  // 2. The other smooth quadratic runs, between the points that must stay.
+  /** Whether the point between piece k - 1 and piece k of `list` stays a point: next to a line or cubic, at a junction, or at a corner. */
+  const keeps = (list: Piece[], k: number) => {
+    const a = list[(k - 1 + list.length) % list.length], b = list[k];
+    if (a.cmd[0] !== "Q" || b.cmd[0] !== "Q") return true;
+    if (keepAt.has(spot(b.from[0], b.from[1]))) return true;
+    const tin = unit(sub(a.to, ctrlOf(a))), tout = unit(sub(ctrlOf(b), b.from));
+    if (!len(tin) || !len(tout)) return true;
+    return tin[0] * tout[0] + tin[1] * tout[1] < Math.cos((12 * Math.PI) / 180);
+  };
+  let order = pieces;
+  if (closed) { const k = pieces.findIndex((_, i) => keeps(pieces, i)); if (k > 0) order = [...pieces.slice(k), ...pieces.slice(0, k)]; }
+  const keepFlags = order.map((_, i) => i === 0 || keeps(order, i));
+  const out: Cmd[] = [["M", order[0].from[0], order[0].from[1]]];
+  let run: Piece[] = [];
+  const flush = () => { if (run.length) fitRun(run, out); run = []; };
+  order.forEach((piece, i) => {
+    if (keepFlags[i]) flush();
+    if (piece.cmd[0] === "Q") run.push(piece); else { flush(); out.push(piece.cmd); }
+  });
+  flush();
+  shownAs.set(cmds, out);
+  return out;
+}
+
+/**
+ * An Animate path (in its shape's space) as a CB path in the level (through the shape's matrix); its quadratics become exact cubics.
+ * With its shape, the path is read as Animate's Direct Selection shows it (asAnimateShows: Animate's points, not every quadratic piece).
+ */
+export function drawPathOf(source: Path, m: Matrix, shape?: ShapeElement): DrawPath {
+  const cmds = shape ? asAnimateShows(source, shape) : source;
   const anchors: DrawAnchor[] = [];
   let at: P = [0, 0];
   for (const cmd of cmds) {
     if (cmd[0] === "M") { at = [cmd[1], cmd[2]]; const p = applyM(m, at); anchors.push(corner(p[0], p[1])); continue; }
     if (cmd[0] === "L") { at = [cmd[1], cmd[2]]; const p = applyM(m, at); anchors.push(corner(p[0], p[1])); continue; }
+    if (cmd[0] === "C") {
+      const c1 = applyM(m, [cmd[1], cmd[2]]), c2 = applyM(m, [cmd[3], cmd[4]]), p = applyM(m, [cmd[5], cmd[6]]);
+      const prev = anchors[anchors.length - 1];
+      if (prev) { prev.outX = c1[0]; prev.outY = c1[1]; }
+      anchors.push({ x: p[0], y: p[1], inX: c2[0], inY: c2[1], outX: p[0], outY: p[1] });
+      at = [cmd[5], cmd[6]];
+      continue;
+    }
     const q: P = [cmd[1], cmd[2]], to: P = [cmd[3], cmd[4]];
     const c1 = applyM(m, [at[0] + (2 / 3) * (q[0] - at[0]), at[1] + (2 / 3) * (q[1] - at[1])]);
     const c2 = applyM(m, [to[0] + (2 / 3) * (q[0] - to[0]), to[1] + (2 / 3) * (q[1] - to[1])]);
@@ -186,3 +391,16 @@ export function cmdsOfDrawPath(path: DrawPath, back: Matrix, close: boolean, tol
   }
   return subToCmds({ start: [a0.x, a0.y], segs, closed: path.closed }, back, close, tolerance);
 }
+
+/** A pose line with extras (Stroke.line: dashes, a width shape, arrowheads) in the scene's terms (lib/drawStroke). */
+export const lineStyleOf = (s: Stroke): StrokeStyle => ({
+  strokeColor: "#000000", strokeWidth: s.w, strokeCap: s.caps === "none" ? "butt" : s.caps === "square" ? "square" : "round",
+  strokeJoin: s.joints === "miter" ? "miter" : s.joints === "bevel" ? "bevel" : "round",
+  strokeDash: s.line?.dash, strokeGap: s.line?.gap, strokeDash2: s.line?.dash2, strokeGap2: s.line?.gap2,
+  strokeProfile: (s.line?.profile || undefined) as StrokeStyle["strokeProfile"],
+  arrowStart: (s.line?.arrowStart || undefined) as StrokeStyle["arrowStart"], arrowEnd: (s.line?.arrowEnd || undefined) as StrokeStyle["arrowEnd"],
+});
+// The native renderer draws such lines with the scene's own line code: lines with their dash pattern, outlines and arrowheads filled.
+setLineShapes((style, cmds) => drawingShapes(lineStyleOf(style), [drawPathOf(cmds, [1, 0, 0, 1, 0, 0])]).shapes.map((shape) => (shape.stroke
+  ? { d: shape.d, width: shape.strokeWidth, dash: shape.dash ? shape.dash.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n)) : undefined }
+  : { d: shape.d })));

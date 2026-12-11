@@ -18,9 +18,11 @@ import { convertLegacyEdits } from "../lib/native/legacyConvert";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, acceptPictures, pictureSize, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint, rig }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, acceptPictures, pictureSize, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint, rig, startAt }: {
   /** Auto rig (NativePoseEditor). */
   rig?: NativeRig | null;
+  /** Where the scene is in this pose when it is opened (NativePoseEditor). */
+  startAt?: { seekMs: number; loop: boolean };
   /** The scene engine paints the pose in the character's place (Stage C4d-3); see NativePoseEditor. */
   enginePaint?: { register: (paint: ((ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void) | null) => void; redraw: () => void } | null;
   flaUrl: string; item: string; poseName: string;
@@ -150,7 +152,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
       uploadPicture={uploadPicture} acceptPictures={acceptPictures} pictureSize={pictureSize} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} transformRef={transformRef} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint} rig={rig}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} onLibrary={onLibrary} enginePaint={enginePaint} rig={rig} startAt={startAt}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }

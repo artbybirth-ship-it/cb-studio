@@ -1204,3 +1204,48 @@ export const joinOpenPaths = (paths: DrawPath[], touch = 0.5): DrawPath => {
   }
   return current;
 };
+
+/**
+ * What Copy takes of a drawing picked with Direct Selection (Illustrator): a drawing picked with none of its points or segments, whole;
+ * otherwise the segments picked themselves and, for each solid (picked) point, the two segments it joins, as open paths (a closed path
+ * all of whose segments are taken stays closed). Their end points keep only the handles inside. Open points between take nothing.
+ */
+export function copiedPieces(paths: DrawPath[], picked: (p: number, i: number) => boolean, segment: (p: number, i: number) => boolean): DrawPath[] {
+  const anyPicked = paths.some((path, p) => path.anchors.some((_, i) => picked(p, i) || segment(p, i)));
+  if (!anyPicked) return paths.map((path) => ({ closed: path.closed, anchors: path.anchors.map((a) => ({ ...a })) }));
+  const out: DrawPath[] = [];
+  paths.forEach((path, p) => {
+    const n = path.anchors.length;
+    if (n < 2) return;
+    if (path.anchors.every((_, i) => picked(p, i))) { out.push({ closed: path.closed, anchors: path.anchors.map((a) => ({ ...a })) }); return; }
+    const count = path.closed ? n : n - 1;
+    // Illustrator: a solid (picked) point takes both segments it joins; a segment picked itself is taken alone. Open points take nothing.
+    const span = new Set<number>();
+    path.anchors.forEach((_, i) => {
+      if (!picked(p, i)) return;
+      if (i < count) span.add(i); // the segment from this point on
+      if (i > 0) span.add(i - 1); else if (path.closed) span.add(n - 1); // the segment into it
+    });
+    const on = (i: number) => segment(p, i) || span.has(i);
+    if (path.closed && Array.from({ length: count }, (_, i) => i).every(on)) { out.push({ closed: true, anchors: path.anchors.map((a) => ({ ...a })) }); return; }
+    // A closed path is walked from a segment that is not picked, so a run over its start stays one piece.
+    const start = path.closed ? Math.max(0, Array.from({ length: count }, (_, i) => i).find((i) => !on(i)) ?? 0) + 1 : 0;
+    let run: number[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      const anchors = [...run.map((i) => ({ ...path.anchors[i % n] })), { ...path.anchors[(run[run.length - 1] + 1) % n] }];
+      const first = anchors[0], last = anchors[anchors.length - 1];
+      first.inX = first.x; first.inY = first.y;
+      last.outX = last.x; last.outY = last.y;
+      out.push({ closed: false, anchors });
+      run = [];
+    };
+    for (let k = 0; k < count; k += 1) {
+      const i = (start + k) % n;
+      if (i >= count) { flush(); continue; }
+      if (on(i)) run.push(i); else flush();
+    }
+    flush();
+  });
+  return out;
+}

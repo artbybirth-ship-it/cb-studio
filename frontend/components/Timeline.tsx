@@ -189,7 +189,7 @@ const layerSpan = (layer: EditorObject, lastSceneFrame: number) => {
 };
 
 /** Rows whose keyframes move something: characters, and ⌘G groups (the group's own motion). */
-const hasMotionKeys = (layer: EditorObject) => layer.type === "character" || isGroupRow(layer.id);
+const hasMotionKeys = (layer: EditorObject) => layer.type === "character" || isGroupRow(layer.id) || Boolean(layer.keyframes?.length);
 /** Frames that hold a keyframe: where the content starts, plus every position keyframe. */
 export const layerKeyframeFrames = (layer: EditorObject, lastSceneFrame: number) => {
   const { startFrame } = layerSpan(layer, lastSceneFrame);
@@ -559,6 +559,8 @@ type DragState = {
   lane?: HTMLElement;
   anchorRow?: number;
   lastCell?: string;
+  /** Held past the right edge, the grid runs on by itself: at most this far (25 seconds past where the grid ended when the drag began). */
+  reachLimit?: number;
   /** Up / down onto another layer (move, keyframe and start-cell drags on one layer). */
   originY?: number;
   sourceRow?: number;
@@ -613,7 +615,11 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   // Frame grid geometry (Animate): fixed-width frame cells; empty cells continue past the last
   // frame so a keyframe can be added there, and the playhead can be put there (the stage is empty there).
   const cell = cellWidthFor(timelineZoom);
-  const cells = Math.max(frameCount + FPS, Math.ceil(viewWidth / cell) + 1);
+  // A frame selection dragged past the end makes room as it goes (edgeRun below); the room stays for the next drag.
+  const [reachCells, setReachCells] = useState(0);
+  useEffect(() => { setReachCells(0); }, [activeId]);
+  // 25 seconds of empty frames after the end, to scroll to (or drag a selection into) at once; a drag held past them adds 25 more.
+  const cells = Math.max(frameCount + Math.round(25 * Math.max(1, labelFps)), Math.ceil(viewWidth / cell) + 1, reachCells);
   playheadLimitRef.current = cells - 1;
   // Fit: the scene's frames fill the visible frames area. Kept the same function, so the memoized zoom control does not redraw while playing.
   const fitRef = useRef(() => {});
@@ -884,6 +890,53 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     onSelectFrames?.({ layerId: layer.id, from: span.startFrame, to: span.endFrame });
   };
 
+  /**
+   * A frame selection held past the grid's right edge: the grid scrolls on and the selection grows with it, slowly at first
+   * (6 frames a second for a second, so the place to stop can be seen), then speeding up to the timeline's own speed. One drag
+   * reaches at most 25 seconds past where the grid ended when it began; the next drag can go 25 seconds further.
+   */
+  const edgeRef = useRef<{ x: number; y: number; since: number; last: number; carry: number; frame: number | null; raf: number } | null>(null);
+  const stopEdgeRun = () => { if (edgeRef.current?.raf) window.cancelAnimationFrame(edgeRef.current.raf); edgeRef.current = null; };
+  const edgeRunRef = useRef<(now: number) => void>(() => {});
+  edgeRunRef.current = (now: number) => {
+    const edge = edgeRef.current, tracks = tracksRef.current;
+    if (!edge) return;
+    edge.raf = 0;
+    if (!tracks || !drag || drag.mode !== "select" || !drag.lane) { stopEdgeRun(); return; }
+    const box = tracks.getBoundingClientRect();
+    if (edge.x <= box.right - 16) { stopEdgeRun(); return; }
+    const fps = Math.max(1, Math.round(labelFps));
+    drag.reachLimit ??= cells - 1 + 25 * fps;
+    const held = (now - edge.since) / 1000, dt = Math.min(0.1, Math.max(0, (now - edge.last) / 1000));
+    edge.last = now;
+    const speed = held < 1 ? 6 : held < 3 ? 6 + (fps - 6) * ((held - 1) / 2) : fps;
+    edge.carry += speed * dt;
+    const steps = Math.floor(edge.carry);
+    if (steps > 0) {
+      edge.carry -= steps;
+      const lane = drag.lane.getBoundingClientRect();
+      const from = edge.frame ?? Math.max(0, Math.floor((box.right - 17 - lane.left) / cell));
+      const frame = Math.min(drag.reachLimit, from + steps);
+      edge.frame = frame;
+      if (frame + 2 > cells) setReachCells((now) => Math.max(now, frame + 2));
+      // Keep the frame reached just inside the right edge.
+      const overshoot = lane.left + (frame + 1) * cell - (box.right - 17);
+      if (overshoot > 0) tracks.scrollLeft += overshoot;
+      const rows = [...tracks.querySelectorAll<HTMLElement>(".cb-timeline-row:not(.cb-filler-row)")];
+      let row = rows.findIndex((element) => { const rect = element.getBoundingClientRect(); return edge.y >= rect.top && edge.y < rect.bottom; });
+      if (row < 0) row = rows.length && edge.y < rows[0].getBoundingClientRect().top ? 0 : Math.max(0, rows.length - 1);
+      const cellKey = `${row}:${frame}`;
+      if (cellKey !== drag.lastCell) {
+        drag.lastCell = cellKey;
+        drag.active = true;
+        onSelectFrames?.(blockSelection(drag.anchorRow ?? row, row, drag.pressedFrame, frame));
+      }
+      if (frame >= drag.reachLimit) { stopEdgeRun(); return; }
+    }
+    edge.raf = window.requestAnimationFrame((t) => edgeRunRef.current(t));
+  };
+  useEffect(() => { if (!drag || drag.mode !== "select") stopEdgeRun(); }, [drag]);
+
   useEffect(() => {
     if (!drag) return;
     const releaseSelection = blockTextSelection();
@@ -891,10 +944,15 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       if (drag.mode === "select") {
         const tracks = tracksRef.current;
         if (!tracks || !drag.lane) return;
-        // Scroll the frame grid when the pointer runs past its edges.
+        // Scroll the frame grid when the pointer runs past its edges. Held at the right edge it runs on by itself (edgeRun).
         const box = tracks.getBoundingClientRect();
-        if (event.clientX > box.right - 16) tracks.scrollLeft += cell;
-        else if (event.clientX < box.left + layerPanelWidth + 16 && tracks.scrollLeft > 0) tracks.scrollLeft -= cell;
+        if (event.clientX > box.right - 16) {
+          edgeRef.current = { x: event.clientX, y: event.clientY, since: edgeRef.current?.since ?? performance.now(), last: edgeRef.current?.last ?? performance.now(), carry: edgeRef.current?.carry ?? 0, frame: edgeRef.current?.frame ?? null, raf: edgeRef.current?.raf ?? 0 };
+          if (!edgeRef.current.raf) edgeRef.current.raf = window.requestAnimationFrame((now) => edgeRunRef.current(now));
+          return;
+        }
+        stopEdgeRun();
+        if (event.clientX < box.left + layerPanelWidth + 16 && tracks.scrollLeft > 0) tracks.scrollLeft -= cell;
         if (event.clientY > box.bottom - 12) tracks.scrollTop += ROW_HEIGHT / 2;
         else if (event.clientY < box.top + RULER_HEIGHT + 12 && tracks.scrollTop > 0) tracks.scrollTop -= ROW_HEIGHT / 2;
         const frame = Math.min(cells - 1, frameAt(event.clientX, drag.lane));
@@ -1291,7 +1349,11 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
 
       <div className="cb-layer-panel-resizer" style={{ left: `${layerPanelWidth - 3}px` }} onMouseDown={beginLayerPanelResize} title="Drag left/right to resize Layers panel" />
 
-      <div className="cb-timeline-tracks" ref={tracksRef}>
+      <div className="cb-timeline-tracks" ref={tracksRef} onPointerDown={(event) => {
+        // A click on the timeline's empty space (below the layers, or the panel itself) clears the selected frames (Animate).
+        const target = event.target as HTMLElement;
+        if (event.button === 0 && frameSelection && (target === event.currentTarget || target.closest(".cb-filler-row"))) onSelectFrames?.(null);
+      }}>
         <div className="cb-timeline-ruler-grid">
           <div className="cb-layer-tools">
             {layerTools ?? <>

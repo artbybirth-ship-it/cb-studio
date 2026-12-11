@@ -44,6 +44,9 @@ const shiftKeys = (span: SceneSpan, after: number, by: number) => {
   for (const element of span.elements) if (element.keys.length) element.keys = element.keys.map((key) => (key.f > after ? { ...key, f: Math.max(0, key.f + by) } : key));
 };
 const holdsCharacter = (span: SceneSpan | undefined) => Boolean(span?.elements.some((element) => element.k === "character"));
+/** An element that moves by motion keys: a character, or a picture / drawing / text joined by a classic tween (its keys are its keyframes). */
+const movesByKeys = (element: SceneElement) => element.k === "character" || element.keys.length > 0;
+const holdsMover = (span: SceneSpan | undefined) => Boolean(span?.elements.some(movesByKeys));
 /** Whether a layer's keyframe actions are this module's (no character on it) or the editor's motion keys. */
 export const isContentLayer = (layer: SceneLayer) => !layer.spans.some(holdsCharacter);
 
@@ -63,7 +66,7 @@ function withSource(element: SceneElement, source: EditorObject): SceneElement {
 }
 const sourceOf = (element: SceneElement): EditorObject => JSON.parse(JSON.stringify(element.source));
 /** Whether frame `f` of a span is a keyframe: its first frame, or a motion key of a character in it. */
-const isKeyAt = (span: SceneSpan, f: number) => f === span.i || span.elements.some((element) => isCharacter(element) && element.keys.some((key) => key.f === f));
+const isKeyAt = (span: SceneSpan, f: number) => f === span.i || span.elements.some((element) => movesByKeys(element) && element.keys.some((key) => key.f === f));
 /** A character's own clock moved on by `ms`: the body animation shown at `ms` into it is where the copy starts. */
 function clockOn(source: EditorObject, ms: number) {
   if (source.sourceAnimationClips?.length) {
@@ -100,6 +103,8 @@ function characterFrom(element: SceneElement, f: number, id: string): SceneEleme
   const at = resolveCharacterTransformAtTime(source, f / SCENE_FPS);
   source.id = id;
   source.x = at.x; source.y = at.y;
+  // Keys with their own size / turn / stretch: the copy shows them as they were there.
+  if ((source.keyframes || []).some((key) => key.look)) { source.scale = at.scale; source.rotation = at.rotation; source.stretchX = at.stretchX; source.stretchY = at.stretchY; }
   source.keyframes = (source.keyframes || []).filter((key) => Math.round(Number(key.time || 0) * SCENE_FPS) >= f);
   if (source.keyframes.length < 2 && source.manualMotionRange) source.manualMotionRange = null;
   clockOn(source, ((f - start) / SCENE_FPS) * 1000);
@@ -208,17 +213,17 @@ export function keyframe(layer: SceneLayer, from: number, newId: IdMaker): Frame
   const spans = sorted(layer);
   const at = spanAt(layer, from);
   if (at && isKeyAt(at, from)) return no("There is already a keyframe on this frame.");
-  if (at && holdsCharacter(at)) {
+  if (at && holdsMover(at)) {
     // A character's keyframe is a motion key (where it is drawn there); what else the span holds stays as it is.
-    at.elements = at.elements.map((element) => (isCharacter(element) ? addMotionKey(element, from) : element));
+    at.elements = at.elements.map((element) => (movesByKeys(element) ? addMotionKey(element, from) : element));
     return ok;
   }
   const last = spans.filter((span) => end(span) <= from).pop();
-  if (last && holdsCharacter(last) && !spans.some((span) => span.i > from)) {
+  if (last && holdsMover(last) && !spans.some((span) => span.i > from)) {
     // Past the end: the character is held up to the new keyframe, a motion key there.
     last.d = from + 1 - last.i;
     last.open = false;
-    last.elements = last.elements.map((element) => (isCharacter(element) ? addMotionKey(element, from) : element));
+    last.elements = last.elements.map((element) => (movesByKeys(element) ? addMotionKey(element, from) : element));
     return ok;
   }
   if (at) {

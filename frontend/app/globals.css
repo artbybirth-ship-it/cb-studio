@@ -1939,6 +1939,8 @@ button{cursor:pointer}
 .cb-reference-library-panel .cb-similar-characters h3{display:flex;align-items:center;gap:12px;font-size:clamp(14px,1.5vw,22px);font-weight:400;margin:0 0 20px;color:#f1f1f1}
 .cb-reference-library-panel .cb-similar-characters h3:after{content:"";height:1px;background:#262626;flex:1}
 .cb-reference-library-panel .cb-pose-browser{max-height:min(72vh,980px);overflow:auto;scrollbar-width:thin;scrollbar-color:#bcbcbc #535353}
+/* Inside the library panel the panel itself scrolls: the list scrolling too showed a second scrollbar. */
+.cb-reference-library-panel .cb-library-scroll .cb-pose-browser{max-height:none;overflow:visible}
 .cb-timeline{background:#666;border-color:#252525}
 .cb-timeline-toolbar{background:#232323;border-bottom:1px solid #4d4d4d;min-height:46px}
 .cb-timeline-ruler-grid{background:#292929}
@@ -2167,6 +2169,8 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 /* v113: FX image layers from the library (no placeholder frame). */
 .cb-stage-prop.cb-stage-prop-image{display:block;border:0;border-radius:0;background:transparent!important;color:inherit;padding:0}
 .cb-stage-prop.cb-stage-prop-image>img{display:block;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none}
+/* A placed background (a picture covering the stage, movable like Animate's bitmap): a plain box, the picture filling it. */
+.cb-stage-prop.cb-stage-background-layer{display:block;border:0;border-radius:0;background:transparent!important;color:inherit;padding:0}
 /* v113: Backgrounds / FX / SFX library browsers in the editor panel. */
 .cb-library-v2 .cb-media-library{display:grid;gap:14px}
 .cb-library-v2 .cb-media-tools{display:flex;flex-wrap:wrap;gap:8px}

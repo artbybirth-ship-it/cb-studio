@@ -13,6 +13,7 @@ import { resolvePartTransformAtTime } from "@/lib/partKeyframes";
 import { resolveReplacementCategory } from "@/lib/partReplacementLibrary";
 import { useCharacterLibrary } from "@/lib/characterLibrary";
 import { symbolPlayerUrl, usePartVariants } from "@/lib/partVariants";
+import { pictureOr } from "@/lib/pictureUrl";
 
 type Props = {
   character: EditorObject;
@@ -206,7 +207,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
     .map((item) => ({
       id: item.id,
       label: item.name,
-      thumbUrl: item.actions[0]?.thumbUrl || character.previewUrl || EMPTY_PREVIEW,
+      thumbUrl: item.actions[0]?.thumbUrl || pictureOr(character.previewUrl) || EMPTY_PREVIEW,
       sourceFolder: item.sourceFolder,
       actionCount: item.actions.length,
     })), [character.previewUrl, characterLibrary, objectLibraryCharacter?.category, objectLibraryCharacter?.id]);
@@ -243,7 +244,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
         id: libraryCharacter.id,
         label: libraryCharacter.name,
         sourceFolder: libraryCharacter.sourceFolder,
-        thumbUrl: libraryCharacter.actions[0]?.thumbUrl || character.previewUrl || EMPTY_PREVIEW,
+        thumbUrl: libraryCharacter.actions[0]?.thumbUrl || pictureOr(character.previewUrl) || EMPTY_PREVIEW,
         firstAssetUrl: libraryCharacter.actions[0]?.assetUrl || "",
         actions: filteredActions,
       };
@@ -633,7 +634,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
         <input ref={replacementInputRef} type="file" accept="image/*,.svg" hidden onChange={handleReplacementFile} />
         {showReferenceStyleBrowserPanel ? renderHtml5Browser(showVisualReferenceBrowser ? "part" : "whole") : <>
         <section className="cb-character-summary">
-          <img src={character.previewUrl || EMPTY_PREVIEW} alt={character.name} />
+          <img src={pictureOr(character.previewUrl) || EMPTY_PREVIEW} alt={character.name} />
           <div><strong>{character.name}</strong><span>{character.actionName || "Talking"}</span><small>{sceneFps} FPS · {Math.round((character.actionDurationMs || 0) / 1000 * sceneFps)} frames · {((character.actionDurationMs || 0) / 1000).toFixed(2)} sec</small></div>
         </section>
 
@@ -667,7 +668,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
           )}
           {effectivePart && activeMeta && (
             <div className="cb-selected-part-summary">
-              <span className="cb-selected-part-thumb"><img src={activeMeta.thumb || character.previewUrl || EMPTY_PREVIEW} alt={activeMeta.label} /></span>
+              <span className="cb-selected-part-thumb"><img src={activeMeta.thumb || pictureOr(character.previewUrl) || EMPTY_PREVIEW} alt={activeMeta.label} /></span>
               <div><strong>{activeMeta.label}</strong><small>Part edit · full character stays visible · double-click the same part again to open the reference browser · drag / scale / rotate / flip · Arrow keys = move · Shift+Arrow = 10px · Enter = play/pause · Cmd/Ctrl + K = keyframe</small></div>
               <button onClick={() => onActivePart(null)}>×</button>
             </div>
@@ -682,7 +683,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
               <div className="cb-part-replacement-grid">
                 <div className="cb-part-replacement-card">
                   <span>Current source part</span>
-                  <div className="cb-part-replacement-preview-box"><img src={activeMeta.thumb || character.previewUrl || EMPTY_PREVIEW} alt={activeMeta.label} /></div>
+                  <div className="cb-part-replacement-preview-box"><img src={activeMeta.thumb || pictureOr(character.previewUrl) || EMPTY_PREVIEW} alt={activeMeta.label} /></div>
                   <strong>{activeMeta.label}</strong>
                   <small>Original body part from this character.</small>
                 </div>
@@ -711,7 +712,7 @@ export default function CharacterEditPanel({ character, activePart, onActivePart
                   return (
                     <div key={part.key} className={`cb-part-thumb-card ${effectivePart === part.key ? "active" : ""}`}>
                       <button className="cb-part-thumb-main" onClick={() => onActivePart(part.key)}>
-                        <span className="cb-part-thumb-image">{replacementAsset ? replacementPreview(replacementAsset.assetUrl, part.label, replacementAsset.renderKind) : <img src={(part.thumb || character.previewUrl || EMPTY_PREVIEW)} alt={part.label} />}</span>
+                        <span className="cb-part-thumb-image">{replacementAsset ? replacementPreview(replacementAsset.assetUrl, part.label, replacementAsset.renderKind) : <img src={(part.thumb || pictureOr(character.previewUrl) || EMPTY_PREVIEW)} alt={part.label} />}</span>
                         <span><strong>{part.label}</strong><small>{replacementAsset ? `Replacement ready · ${replacementAsset.name || "custom"}` : "Click to edit / replace"}</small></span>
                       </button>
                     </div>

@@ -51,7 +51,7 @@ export function applyGroupPose(own: CharacterTransform, motion: GroupMotion | un
   if (isRestPose(pose)) return own;
   const pivot = pivotOf(motion);
   const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
-  return { x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
+  return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
 }
 /** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
 export function removeGroupPose(drawn: CharacterTransform, motion: GroupMotion | undefined, pose: GroupPose): CharacterTransform {
@@ -64,7 +64,8 @@ export function removeGroupPose(drawn: CharacterTransform, motion: GroupMotion |
 /** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
  *  moved by its group's motion. */
 export function resolveObjectTransformAtTime(object: EditorObject, timeSeconds: number): CharacterTransform {
-  const own = object.type === "character"
+  // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
+  const own = object.type === "character" || (object.keyframes || []).length
     ? resolveCharacterTransformAtTime(object, timeSeconds)
     : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
   return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;

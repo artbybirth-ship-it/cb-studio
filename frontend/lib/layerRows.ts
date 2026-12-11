@@ -87,7 +87,7 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
     // A group's row shows the group's own motion (keyframes and tweens).
     const keyframes: CharacterKeyframe[] = isGroupRow(key)
       ? (top.groupMotion?.keyframes || []).map((frame) => ({ id: frame.id, time: frame.time, x: frame.x, y: frame.y, rotation: frame.rotation, scale: frame.scale, tween: frame.tween }))
-      : characters.flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false as const : frame.tween })));
+      : members.filter((item) => item.type === "character" || (item.keyframes || []).length).flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false as const : frame.tween })));
     const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
     // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
     const rowKeys = isGroupRow(key) ? undefined : Array.from(members.reduce((map, item) => {

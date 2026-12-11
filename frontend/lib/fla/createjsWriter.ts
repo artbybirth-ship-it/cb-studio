@@ -14,7 +14,7 @@
  *   transformation point (regX/regY), like Animate; shape tweens are drawn frame by frame.
  * - A simple ease of intensity −100 is Ease.get(1) (ease out): Animate's sign is flipped.
  */
-import { displayName, type Brush, type Ease, type Fill, type FlaDocument, type FlaElement, type InstanceElement, type Keyframe, type Layer, type Matrix, type Path, type ShapeElement, type Stroke, type Timeline } from "./xfl";
+import { asQuads, displayName, type Brush, type Ease, type Fill, type FlaDocument, type FlaElement, type InstanceElement, type Keyframe, type Layer, type Matrix, type Path, type ShapeElement, type Stroke, type Timeline } from "./xfl";
 import { decodeBitmap } from "./bitmaps";
 
 export type PoseChoice = { item: string; name: string; include: boolean };
@@ -90,8 +90,9 @@ const transformBox = (box: Box | null, m: Matrix): Box | null => {
   for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) { const p = apply(m, x, y); out = growBox(out, p[0], p[1]); }
   return out;
 };
-const transformPath = (path: Path, m: Matrix): Path => path.map((cmd) => {
+const transformPath = (path: Path, m: Matrix): Path => asQuads(path).map((cmd) => {
   if (cmd[0] === "Q") { const c = apply(m, cmd[1], cmd[2]); const p = apply(m, cmd[3], cmd[4]); return ["Q", c[0], c[1], p[0], p[1]]; }
+  if (cmd[0] === "C") return cmd; // asQuads leaves none
   const p = apply(m, cmd[1], cmd[2]);
   return [cmd[0], p[0], p[1]];
 });
@@ -118,7 +119,7 @@ const transformArgs = (p: Props, allowRotation = true) => {
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 function encodePaths(paths: Path[], dx: number, dy: number): string {
   let out = "";
-  for (const path of paths) {
+  for (const path of paths.map((p) => asQuads(p))) {
     let x = 0, y = 0;
     for (const cmd of path) {
       const code = cmd[0] === "M" ? 0 : cmd[0] === "L" ? 1 : 2;
@@ -263,7 +264,8 @@ function brushAlong(art: BrushArt, x0: number, y0: number, x1: number, y1: numbe
 /** How far along the stroke (px) the artwork turns through a knee, so the bend does not crack. */
 const BRUSH_BEND_SMOOTHING = 6;
 /** The artwork bent along a stroke: art x is the distance along it, art y the distance across it. */
-function brushOnPath(art: BrushArt, path: Path, weight: number): Array<{ style: Fill; paths: Path[] }> {
+function brushOnPath(art: BrushArt, source: Path, weight: number): Array<{ style: Fill; paths: Path[] }> {
+  const path = asQuads(source);
   const line: Point[] = [[path[0][1], path[0][2]]];
   for (const cmd of path.slice(1)) {
     const from = line[line.length - 1];
@@ -296,7 +298,7 @@ function brushOnPath(art: BrushArt, path: Path, weight: number): Array<{ style: 
   const bend = (source: Path): Path => {
     const out: Path = [];
     let x = 0, y = 0;
-    for (const cmd of source) {
+    for (const cmd of asQuads(source)) {
       if (cmd[0] === "M") { x = cmd[1]; y = cmd[2]; out.push(["M", ...place(x, y)]); continue; }
       const ex = cmd[0] === "L" ? cmd[1] : cmd[3], ey = cmd[0] === "L" ? cmd[2] : cmd[4];
       const pieces = Math.max(1, Math.ceil(Math.hypot(ex - x, ey - y) / step));

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DrawPath, EditorObject, RectOptions } from "@/types";
 import { AI_BLUE, CURSORS, type CursorKind, type OverlayInput } from "@/lib/drawCursors";
-import { deleteAnchorsSplit, dragSegment, drawingLineScale, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, pathsBounds, segmentEnds, segmentsInBox, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
+import { copiedPieces, deleteAnchorsSplit, dragSegment, drawingLineScale, drawingToWorld, hitAnchor, hitSegment, liveCornerKnobs, moveHandle, pathD, pathsBounds, segmentEnds, segmentsInBox, shiftAnchor, worldToDrawing, type Pt } from "@/lib/drawing";
 import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
 import { isTypingTarget } from "@/lib/typingTarget";
 
@@ -14,6 +14,24 @@ const parseKey = (key: string) => {
   return { id: key.slice(0, a), p: Number(key.slice(a + 1, b)), i: Number(key.slice(b + 1)) };
 };
 type Box = { x0: number; y0: number; x1: number; y1: number };
+
+/** The Direct Selections on screen (the scene's, and a pose's inside it), the one picked in last at the end, for Copy. */
+const shownSelections = new Set<() => Array<{ drawing: EditorObject; paths: DrawPath[] }>>();
+/**
+ * What ⌘C takes of the Direct Selection on screen (Illustrator): each picked drawing with the paths copied from it (lib/drawing
+ * copiedPieces: whole paths, or runs of the picked segments as open paths). Null when the A tool has nothing picked.
+ */
+/** Drawings to show with every point picked once they are on screen (Illustrator: what was just pasted is picked, its points filled). */
+let pickAllWhenShown: Set<string> | null = null;
+export function pickAllPointsOf(ids: string[]) { pickAllWhenShown = ids.length ? new Set(ids) : null; }
+
+export function directCopyNow(): Array<{ drawing: EditorObject; paths: DrawPath[] }> | null {
+  for (const read of [...shownSelections].reverse()) {
+    const pieces = read().filter((piece) => piece.paths.length);
+    if (pieces.length) return pieces;
+  }
+  return null;
+}
 type Radii = RectOptions["radii"];
 
 type Props = {
@@ -126,6 +144,38 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
 
   const drawingsRef = useRef(drawings);
   drawingsRef.current = drawings;
+  // Copy (⌘C) reads the selection as it is now.
+  const pickRef = useRef({ ids: selectedIds, points, segments });
+  pickRef.current = { ids: selectedIds, points, segments };
+  useEffect(() => {
+    const read = () => pickRef.current.ids.flatMap((id) => {
+      const drawing = drawingsRef.current.find((item) => item.id === id);
+      if (!drawing) return [];
+      const { points: pts, segments: segs } = pickRef.current;
+      return [{ drawing, paths: copiedPieces(drawing.paths || [], (p, i) => pts.has(keyOf(id, p, i)), (p, i) => segs.has(keyOf(id, p, i))) }];
+    });
+    readRef.current = read;
+    shownSelections.add(read);
+    return () => { shownSelections.delete(read); };
+  }, []);
+  // Just pasted (pickAllPointsOf): once those drawings are here and picked, all their points are picked.
+  useEffect(() => {
+    const want = pickAllWhenShown;
+    if (!want) return;
+    const here = drawings.filter((item) => want.has(item.id) && selectedIds.includes(item.id));
+    if (!here.length) return;
+    pickAllWhenShown = null;
+    setPoints(new Set(here.flatMap((item) => (item.paths || []).flatMap((path, p) => path.anchors.map((_, i) => keyOf(item.id, p, i))))));
+    setSegments(new Set());
+  }, [drawings, selectedIds]);
+  // Picking here makes this the selection Copy reads first.
+  const readRef = useRef<(() => Array<{ drawing: EditorObject; paths: DrawPath[] }>) | null>(null);
+  useEffect(() => {
+    const read = readRef.current;
+    if (!read || (!points.size && !segments.size)) return;
+    shownSelections.delete(read);
+    shownSelections.add(read);
+  }, [points, segments]);
   // Read through a ref: the key handler is set up once and must see the drawings as they are now.
   const byId = (id: string) => drawingsRef.current.find((item) => item.id === id);
   const pathsOf = (item: EditorObject): DrawPath[] => live?.[item.id] ?? item.paths ?? [];

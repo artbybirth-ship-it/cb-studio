@@ -11,18 +11,67 @@
 import { readZip } from "./zip";
 
 export type Matrix = [number, number, number, number, number, number];
-export type Cmd = ["M", number, number] | ["L", number, number] | ["Q", number, number, number, number];
+/**
+ * Path commands. Animate's own curves are quadratics (Q); "C" (a cubic: two handles, then the end) is CB's own, written where a curve
+ * was reshaped with Direct Selection, so it stays one segment between its two points (Illustrator) instead of breaking into many
+ * quadratic pieces, each of which would come back as a point. Code that only knows Animate's curves reads paths through asQuads.
+ */
+export type Cmd = ["M", number, number] | ["L", number, number] | ["Q", number, number, number, number] | ["C", number, number, number, number, number, number];
 export type Path = Cmd[];
+type Pt2 = [number, number];
+/** One cubic as quadratic pieces (Animate's curves), split until each is within `tolerance` of the cubic. */
+export function cubicToQuads(p0: Pt2, p1: Pt2, p2: Pt2, p3: Pt2, tolerance: number, out: Cmd[], depth = 0) {
+  // How far the best single quadratic can stray from this cubic: √3/36 · |p3 − 3p2 + 3p1 − p0|.
+  const ex = p3[0] - 3 * p2[0] + 3 * p1[0] - p0[0], ey = p3[1] - 3 * p2[1] + 3 * p1[1] - p0[1];
+  if (depth >= 8 || (Math.sqrt(3) / 36) * Math.hypot(ex, ey) <= tolerance) {
+    out.push(["Q", (3 * (p1[0] + p2[0]) - p0[0] - p3[0]) / 4, (3 * (p1[1] + p2[1]) - p0[1] - p3[1]) / 4, p3[0], p3[1]]);
+    return;
+  }
+  const mid = (a: Pt2, b: Pt2): Pt2 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3), ab = mid(a, b), bc = mid(b, c), m = mid(ab, bc);
+  cubicToQuads(p0, a, ab, m, tolerance, out, depth + 1);
+  cubicToQuads(m, bc, c, p3, tolerance, out, depth + 1);
+}
+/** A path with only Animate's commands (M, L, Q): its cubics as quadratic pieces. The same path when it has none. */
+export function asQuads(path: Path, tolerance = 0.05): Path {
+  if (!path.some((c) => c[0] === "C")) return path;
+  const out: Cmd[] = [];
+  let at: Pt2 = [0, 0];
+  for (const c of path) {
+    if (c[0] === "C") { cubicToQuads(at, [c[1], c[2]], [c[3], c[4]], [c[5], c[6]], tolerance, out); at = [c[5], c[6]]; continue; }
+    out.push(c);
+    at = c[0] === "Q" ? [c[3], c[4]] : [c[1], c[2]];
+  }
+  return out;
+}
+/** A shape with only Animate's commands in its paths (asQuads); the same shape when it has no cubics. */
+export function quadShape<T extends { fills: Array<{ paths: Path[] }>; strokes: Array<{ paths: Path[] }> }>(el: T): T {
+  const has = (list: Array<{ paths: Path[] }>) => list.some((entry) => entry.paths.some((path) => path.some((c) => c[0] === "C")));
+  if (!has(el.fills) && !has(el.strokes)) return el;
+  return { ...el, fills: el.fills.map((f) => ({ ...f, paths: f.paths.map((p) => asQuads(p)) })), strokes: el.strokes.map((st) => ({ ...st, paths: st.paths.map((p) => asQuads(p)) })) };
+}
 export type Fill =
   | { t: "solid"; color: string; alpha: number }
   | { t: "linear" | "radial"; m: Matrix; stops: Array<[number, string, number]>; focal: number };
-export type Stroke = { w: number; caps: string; joints: string; miter: number; scale: string; fill: Fill; brush?: string };
+/**
+ * A line's extras beyond a plain solid line, as the scene's drawings have them (lib/drawStroke): a dash pattern (dash, gap[, dash, gap];
+ * Animate's dashed and dotted lines read into it), a width shape and arrowheads. Width shapes and arrowheads are CB's own (kept in
+ * CB's save of the pose; Animate has neither).
+ */
+export type LineExtras = { dash?: number; gap?: number; dash2?: number; gap2?: number; profile?: string; arrowStart?: string; arrowEnd?: string };
+export type Stroke = { w: number; caps: string; joints: string; miter: number; scale: string; fill: Fill; brush?: string; line?: LineExtras };
 export type ShapeElement = {
   k: "shape"; m: Matrix;
   fills: Array<{ style: Fill; paths: Path[] }>;
   strokes: Array<{ style: Stroke; paths: Path[] }>;
   fillStyles: Record<number, Fill>;
   strokeStyles: Record<number, Stroke>;
+  /**
+   * Animate's own curves (the Edge "cubics" Animate saves beside the quadratic pieces it draws with): each is [start x, y, handle 1 x, y,
+   * handle 2 x, y, end x, y, how many pieces], in shape px. The pieces are still what is drawn; Direct Selection reads a run of them as the
+   * one curve they stand for, so it shows Animate's points (lib/native/drawShape drawPathOf). Matched by place, so edits never misalign them.
+   */
+  cubics?: CubicRun[];
 };
 export type InstanceElement = {
   k: "instance"; item: string; symbolType: string; m: Matrix; pivot: [number, number];
@@ -115,6 +164,27 @@ function matrixOf(el: Element_ | null): Matrix {
 // ---------- edges → contours
 type Point = [number, number];
 type Piece = ["L", Point, Point] | ["Q", Point, Point, Point];
+export type CubicRun = [number, number, number, number, number, number, number, number, number];
+/** An Edge's "cubics" text → its curves of two or more pieces (one piece shows one segment already): "!x y (;c1 c2 end q… Q… q…);". */
+function parseCubics(text: string, out: CubicRun[]) {
+  for (const group of text.matchAll(/!\s*(\S+)\s+(\S+)\s*\(([^)]*)\)/g)) {
+    const start: Point = [xflNumber(group[1]), xflNumber(group[2])];
+    for (const part of group[3].split(";")) {
+      const head = part.match(/^\s*(\S+),(\S+)\s+(\S+),(\S+)\s+([^\s,]+),([^\sqQ]+)/);
+      if (!head) continue;
+      const [c1, c2, end] = [[head[1], head[2]], [head[3], head[4]], [head[5], head[6]]].map(([x, y]) => [xflNumber(x), xflNumber(y)] as Point);
+      // The pieces it stands for: their points follow "q" (Q marks their control points).
+      let mode = "", anchors = 0;
+      const rest = part.slice(head[0].length).match(/[qQ]|#[0-9A-Fa-f]+(?:\.[0-9A-Fa-f]+)?|-?\d+(?:\.\d+)?/g) || [];
+      for (let i = 0; i < rest.length;) {
+        if (rest[i] === "q" || rest[i] === "Q") { mode = rest[i]; i += 1; continue; }
+        if (mode === "q") anchors += 1;
+        i += 2;
+      }
+      if (anchors - 1 >= 2) out.push([px(start[0]), px(start[1]), px(c1[0]), px(c1[1]), px(c2[0]), px(c2[1]), px(end[0]), px(end[1]), anchors - 1]);
+    }
+  }
+}
 const TOKEN = /[!|/[\]]|S\d+|#[0-9A-Fa-f]+(?:\.[0-9A-Fa-f]+)?|-?\d+(?:\.\d+)?/g;
 
 /** An edge string → one piece per segment, in twips. */
@@ -206,6 +276,9 @@ function strokeOf(el: Element_): Stroke | null {
     fill: fill ? fillOf(fill) : { t: "solid", color: "#000000", alpha: 1 },
   };
   if (s.localName === "PaintBrushStroke" && s.getAttribute("paintBrushDefinition")) out.brush = s.getAttribute("paintBrushDefinition")!;
+  // Animate's dashed line (dash1 long, dash2 apart) and dotted line (round dots the line's weight across, dotSpace apart).
+  if (s.localName === "DashedStroke") out.line = { dash: num(s.getAttribute("dash1"), 6), gap: num(s.getAttribute("dash2"), 6) };
+  if (s.localName === "DottedStroke") { out.caps = "round"; out.line = { dash: 0, gap: num(s.getAttribute("dotSpace"), 3) + out.w }; }
   return out;
 }
 
@@ -216,7 +289,10 @@ function shapeOf(el: Element_): ShapeElement {
   for (const s of kids(child(el, "strokes"), "StrokeStyle")) { const style = strokeOf(s); if (style) strokeStyles[num(s.getAttribute("index"))] = style; }
   const byFill = new Map<number, Piece[]>();
   const byStroke = new Map<number, Piece[]>();
+  const cubics: CubicRun[] = [];
   for (const edge of kids(child(el, "edges"), "Edge")) {
+    const curves = edge.getAttribute("cubics");
+    if (curves) parseCubics(curves, cubics);
     const text = edge.getAttribute("edges");
     if (!text) continue;
     const pieces = parseEdges(text);
@@ -232,6 +308,7 @@ function shapeOf(el: Element_): ShapeElement {
     fills: sorted(byFill).map(([index, pieces]) => ({ style: fillStyles[index] || { t: "solid", color: "#000000", alpha: 0 }, paths: contours(pieces) })),
     strokes: sorted(byStroke).filter(([index]) => strokeStyles[index]).map(([index, pieces]) => ({ style: strokeStyles[index], paths: strokePaths(pieces) })),
     fillStyles, strokeStyles,
+    ...(cubics.length ? { cubics } : {}),
   };
 }
 
@@ -457,7 +534,7 @@ export async function readFla(file: Blob, name: string, onProgress?: (fraction: 
  * the browser; one read by other code (an older version of these functions) is never used, it is read again.
  */
 export const FLA_READER_STAMP = (() => {
-  const source = [kids, child, path_, num, displayName, xflNumber, matrixOf, parseEdges, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
+  const source = [kids, child, path_, num, displayName, xflNumber, matrixOf, parseEdges, parseCubics, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
     fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, readZip].map(String).join("\n") + TOKEN.source;
   let hash = 0x811c9dc5;
   for (let index = 0; index < source.length; index += 1) hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;

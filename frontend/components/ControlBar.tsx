@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { AlignAction } from "@/lib/layerTransform";
-import { changePosePart, usePoseNumbers } from "@/lib/poseNumbers";
+import { changePosePart, changePoseStroke, usePoseNumbers } from "@/lib/poseNumbers";
 import { scrubProps } from "@/lib/scrub";
 import { useSqueeze } from "@/lib/squeeze";
 import AlignPanel, { icons } from "./AlignPanel";
@@ -34,7 +34,7 @@ export type ControlBarProps = {
   /** Mirrors the selection: 90 left to right, 0 upside down. */
   onFlip?: (angle: 0 | 90) => void;
   /** A pose is open: the part picked in it. */
-  pose?: { linked: boolean; onLinked: (linked: boolean) => void };
+  pose?: { linked: boolean; onLinked: (linked: boolean) => void; onStrokePanel?: () => void; onNote?: (text: string) => void };
 };
 
 /** What goes when there is no room, the farthest from the corner first. 1: X Y W H become the word Transform; 2: the paragraph icons, a shorter font name, the
@@ -216,14 +216,18 @@ export default function ControlBar({ label, target, size, fill, stroke, weight, 
   const part = usePoseNumbers();
   const faded = pose ? (part && part.count === 1 && part.alpha != null ? { value: part.alpha * 100, disabled: part.locked, onChange: (value: number) => changePosePart({ alpha: value / 100 }) } : undefined) : opacity;
   const of = pose ? part?.label || "" : target;
+  // In a pose: the weight of the picked drawn shapes' lines (blank when they differ), set on all of them.
+  const lineWeight: { value: number | null; disabled?: boolean; title: string; onChange: (value: number) => void; onPanel?: () => void } | undefined = pose
+    ? (part?.stroke ? { value: part.stroke.w, disabled: part.locked, title: "Stroke weight of the picked shapes", onChange: (w) => { const why = changePoseStroke({ w }); if (why) pose.onNote?.(why); }, onPanel: pose.onStrokePanel } : undefined)
+    : weight;
   return (
     <div ref={bar} className="cb-control-bar" role="toolbar" aria-label={`Control bar: ${pose ? part?.label || "pose" : label}`} data-text-ui>
       <Aligns align={align} />
       <div className="cb-ctl-group cb-ctl-stroke" key={`w-${of}`}>
-        {weight?.onPanel ? <button type="button" className="cb-ctl-word cb-ctl-text" title="Open the Stroke panel" onClick={weight.onPanel}>Stroke</button> : <span className={`cb-ctl-text ${weight ? "" : "off"}`}>Stroke</span>}
+        {lineWeight?.onPanel ? <button type="button" className="cb-ctl-word cb-ctl-text" title="Open the Stroke panel" onClick={lineWeight.onPanel}>Stroke</button> : <span className={`cb-ctl-text ${lineWeight ? "" : "off"}`}>Stroke</span>}
         <SwatchButton swatch={stroke || NONE} ring />
-        <Num label={weight?.title || "Stroke weight"} unit="pt" value={weight?.value ?? null} min={0} max={200} step={0.1} disabled={!weight || weight.disabled} onChange={(value) => weight?.onChange(value)} />
-        <Presets label="Stroke weights" values={WEIGHTS} unit="pt" current={weight?.value ?? null} disabled={!weight || weight.disabled} onPick={(value) => weight?.onChange(value)} />
+        <Num label={lineWeight?.title || "Stroke weight"} unit="pt" value={lineWeight?.value ?? null} min={0} max={200} step={0.1} disabled={!lineWeight || lineWeight.disabled} onChange={(value) => lineWeight?.onChange(value)} />
+        <Presets label="Stroke weights" values={WEIGHTS} unit="pt" current={lineWeight?.value ?? null} disabled={!lineWeight || lineWeight.disabled} onPick={(value) => lineWeight?.onChange(value)} />
       </div>
       <Opacity key={`o-${of}`} value={faded ? faded.value : null} disabled={!faded || faded.disabled} off={!faded} onChange={(value) => faded?.onChange(value)} />
       {pose ? <PosePart {...pose} /> : <>

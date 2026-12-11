@@ -4,13 +4,13 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useHeadSlot } from "@/lib/headSlot";
-import { exportHere, exportsHere } from "@/lib/export/exportHere";
+import { exportHere, exportsHere, lastExportSummary } from "@/lib/export/exportHere";
 import { createPlaybackClock } from "@/lib/playbackClock";
 import { api } from "@/lib/api";
 import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import { compileAnimationPlan } from "@/lib/animationCompiler";
-import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe } from "@/lib/keyframes";
+import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "@/lib/keyframes";
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
 import { fromScene, toScene } from "@/lib/scene/document";
@@ -21,6 +21,7 @@ import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
 import { useCharacterLibrary } from "@/lib/characterLibrary";
 import { useEditorStore } from "@/store/editor";
+import { directCopyNow, pickAllPointsOf } from "@/components/DirectOverlay";
 // The timeline's frames a second: the project's frame rate (a live value, set when the project is loaded).
 import { sceneFps as TIMELINE_FPS } from "@/lib/frameRate";
 import { addAnchor, clearKeyframe, fileAnchors, fileOf, insertFrames, isUnchanged, grownBlanks, grownTweens, keyframeAt, moveAnchor, removeAnchor, removeFrames, shownFrames, spanAt, type Anchor, type Tween } from "@/lib/symbolKeys";
@@ -28,8 +29,9 @@ import { EXTRA_BASE, addSymbolLayer, arrangeSymbolLayers, duplicateLayers, group
 import { ReflectDialog, RotateDialog, ScaleDialog } from "./TransformDialogs";
 import { cornersApply, isNothing, keepLook, layerPatches, strokesApply, wrapAngle, type DialogSpec, type LayerNow } from "@/lib/scaleRotate";
 import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent, partBox, rotatePart, scalePart, skewPart, stageToLocal, type PartInfo, type Pt, type ScaleHandle, type SkewEdge } from "@/lib/partTransform";
-import type { AnimationPlan, ArrowHead, BrushTip, DrawAnchor, DrawPath, GridOptions, OvalOptions, PolygonOptions, RectOptions, StarOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
+import type { AnimationPlan, ArrowHead, CharacterKeyframe, BrushTip, DrawAnchor, DrawPath, GridOptions, OvalOptions, PolygonOptions, RectOptions, StarOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { LibraryCompactStrip, showLibrariesHome } from "./AssetPanel";
+import { changePoseStroke } from "@/lib/poseNumbers";
 import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
 import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFile } from "@/lib/projectFile";
@@ -54,7 +56,7 @@ import PanelClose from "./PanelClose";
 import DontShowAgain from "./DontShowAgain";
 import { isDontShow, type DontShowId } from "@/lib/dontShow";
 import { AddAnchorIcon, BrushToolIcon, ConvertAnchorIcon, DeleteAnchorIcon, LibraryToolIcon, PenPanelIcon, PencilToolIcon, PenToolIcon, ShapesToolIcon, ShiftGlyph, StrokeToolIcon } from "./drawIcons";
-import { aspectBox, dragBox, drawingToWorld, GRID_DEFAULTS, gridPaths, joinOpenPaths, lineBox, linePaths, makeDrawing, OVAL_DEFAULTS, ovalPaths, plainShape, POLYGON_DEFAULTS, polygonAspect, polygonPaths, RECT_DEFAULTS, rectPaths, recentre, regularBox, STAR_DEFAULTS, starAspect, starPaths, worldToDrawing } from "@/lib/drawing";
+import { aspectBox, dragBox, drawingToWorld, GRID_DEFAULTS, gridPaths, joinOpenPaths, lineBox, linePaths, makeDrawing, OVAL_DEFAULTS, ovalPaths, plainShape, POLYGON_DEFAULTS, polygonAspect, polygonPaths, RECT_DEFAULTS, rectPaths, recentre, regularBox, STAR_DEFAULTS, starAspect, starPaths, worldToDrawing, SHAPE_KEYS } from "@/lib/drawing";
 import ShapesDialog, { type ShapeTool } from "./ShapesDialog";
 import { GridPanel, PolygonPanel, ShapeNumbersDialog, StarPanel, type NumberSpec } from "./ShapePanels";
 import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
@@ -163,6 +165,17 @@ const moveKeyframedPosition = (item: EditorObject, time: number, x: number, y: n
     || [...frames].reverse().find((key) => key.time <= time + 1e-6)
     || frames[0];
   item.keyframes = frames.map((key) => (key.id === target.id ? { ...key, x: key.x + dx, y: key.y + dy } : key));
+};
+
+/** Sizing, turning or stretching a keyframed character (Animate's classic tween sizes and turns too): the change goes into the keyframe
+ *  on this frame, or else the one that controls it, as a move does; every keyframe then keeps its own look (lib/keyframes). */
+const setKeyframedLook = (item: EditorObject, time: number, patch: { scale?: number; rotation?: number; stretchX?: number; stretchY?: number }) => {
+  const frames = withKeyedLook(item);
+  const frame = Math.round(time * TIMELINE_FPS);
+  const target = frames.find((key) => Math.round(key.time * TIMELINE_FPS) === frame)
+    || [...frames].reverse().find((key) => key.time <= time + 1e-6)
+    || frames[0];
+  item.keyframes = frames.map((key) => (key.id === target.id ? { ...key, ...patch } : key));
 };
 
 // ---- ⌘G group motion (lib/groupMotion.ts). Every member carries the same groupMotion.
@@ -439,6 +452,19 @@ const normalizeEditorData = (value: EditorData | null | undefined): EditorData =
     // The project's Library (⌘L): its symbols, kept with the scene.
     ...(value?.library && Array.isArray(value.library.symbols) ? { library: value.library } : {}),
   };
+};
+
+/** Backgrounds from before they could move (2026-12-11) were always drawn covering the stage, whatever their x / y said: they start
+ *  there as placed pictures (lib/scene/backgroundBox), so they look the same and from now on move, scale and tween like Animate's bitmaps. */
+const placeBackgrounds = (data: EditorData): EditorData => {
+  const stage = useEditorStore.getState().project;
+  if (!stage?.width || !stage?.height) return data;
+  for (const item of data.objects) {
+    if (item.type !== "background" || item.placed) continue;
+    Object.assign(item, { x: stage.width / 2, y: stage.height / 2, scale: 1, placed: true });
+    for (const key of ["rotation", "stretchX", "stretchY", "skewX", "skewY", "flipX", "keyframes"] as const) delete item[key];
+  }
+  return data;
 };
 
 const readAudioDuration = (file: File): Promise<number> => new Promise((resolve) => {
@@ -765,6 +791,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // (quietPanel names it until the tool is picked from the Draw menu). A dialog whose shortcut only opens it says so in a
   // notice instead, and the same shortcut again within 2 s opens it anyway (Scale/Rotate has no menu entry).
   const [quietPanel, setQuietPanel] = useState<DontShowId | null>(null);
+  useEffect(() => {
+    const key = `${activeTool}|${penMode}`;
+    if (key !== toolKeyRef.current) {
+      const first = !toolKeyRef.current;
+      toolKeyRef.current = key;
+      // Only a panel that was already open goes (one opened with the tool itself, as Eyedropper Options is, stays).
+      const was = floatingWasRef.current;
+      if (!first) { if (was.stroke) setStrokeOpen(false); if (was.pencil) setPencilOptionsOpen(false); if (was.dropper) setDropperOptionsOpen(false); }
+    }
+    floatingWasRef.current = { stroke: strokeOpen, pencil: pencilOptionsOpen, dropper: dropperOptionsOpen };
+  });
   const toolByKey = (tool: "pen" | "brush" | ShapeTool, id?: DontShowId) => { setActiveTool(tool); setQuietPanel(id && isDontShow(id) ? id : null); };
   const dontShowRef = useRef<{ id: DontShowId; at: number } | null>(null);
   const blockedByDontShow = (id: DontShowId, shortcut: string) => {
@@ -787,6 +824,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [pencilPrefs, setPencilPrefs] = useState<PencilPrefs>(PENCIL_DEFAULTS);
   const [pencilOptionsOpen, setPencilOptionsOpen] = useState(false);
   const [dropperOptionsOpen, setDropperOptionsOpen] = useState(false);
+  // One panel at a time: while the Stroke panel, Pencil Options or Eyedropper Options is open the tool's own panel (Pen, Brush, the
+  // shapes) gives way; opening one of the three closes the other two; choosing another tool (or Pen mode) closes the one that was open.
+  const floatingOpen = strokeOpen || pencilOptionsOpen || dropperOptionsOpen;
+  useEffect(() => { if (strokeOpen) { setPencilOptionsOpen(false); setDropperOptionsOpen(false); } }, [strokeOpen]);
+  useEffect(() => { if (pencilOptionsOpen) { setStrokeOpen(false); setDropperOptionsOpen(false); } }, [pencilOptionsOpen]);
+  useEffect(() => { if (dropperOptionsOpen) { setStrokeOpen(false); setPencilOptionsOpen(false); } }, [dropperOptionsOpen]);
+  const toolKeyRef = useRef("");
+  const floatingWasRef = useRef({ stroke: false, pencil: false, dropper: false });
   const pencilPrefsLoaded = useRef(false);
   useEffect(() => { const saved = loadPencilPrefs(); setPencilPrefs(saved); setPencilSmooth(saved.fidelity * 25); pencilPrefsLoaded.current = true; }, []);
   useEffect(() => { if (pencilPrefsLoaded.current) savePencilPrefs({ ...pencilPrefs, fidelity: Math.round(pencilSmooth / 25) }); }, [pencilPrefs, pencilSmooth]);
@@ -835,7 +880,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const backup = readSceneBackup(target.id);
     const useBackup = Boolean(backup && backup.savedAt > (Date.parse(target.updated_at) || 0));
     if (backup && !useBackup) clearSceneBackup(target.id);
-    setDraft(clone(normalizeEditorData(useBackup ? backup!.editor_data : target.editor_data)));
+    setDraft(placeBackgrounds(clone(normalizeEditorData(useBackup ? backup!.editor_data : target.editor_data))));
     setDuration(useBackup ? backup!.duration : target.duration_seconds);
     historyPastRef.current = [];
     historyFutureRef.current = [];
@@ -1655,6 +1700,30 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (patch.cap) setDrawCap(patch.cap);
     if (patch.corner) setDrawCorner(patch.corner);
     if (patch.arrowStart || patch.arrowEnd) setDrawArrows((arrows) => ({ start: patch.arrowStart || arrows.start, end: patch.arrowEnd || arrows.end }));
+    // In a pose: everything the panel sets goes on the lines of the picked drawn shapes too (weight, cap and corner as Animate has
+    // them; dashes, width shapes and arrowheads as the scene's lines, kept on the line: lib/fla/xfl Stroke.line).
+    if (nativePoseOpen) {
+      const line = {
+        ...(dash ? (dash.on && (dash.dash > 0 || dash.gap > 0) ? { dash: dash.dash, gap: dash.gap || undefined, dash2: dash.dash2 || undefined, gap2: dash.gap2 || undefined } : { dash: null }) : {}),
+        ...(patch.profile ? { profile: patch.profile } : {}), ...(patch.arrowStart ? { arrowStart: patch.arrowStart } : {}), ...(patch.arrowEnd ? { arrowEnd: patch.arrowEnd } : {}),
+      };
+      if (patch.strokeWidth != null || patch.cap || patch.corner || Object.keys(line).length) {
+        const dashNow = dash ?? drawDash, cap = patch.cap ?? drawCap ?? "butt";
+        const base = {
+          w: patch.strokeWidth ?? drawStyle.strokeWidth, caps: cap === "butt" ? "none" : cap, joints: patch.corner ?? drawCorner, colour: drawStyle.strokeColor || "#000000",
+          line: {
+            ...(dashNow.on && (dashNow.dash > 0 || dashNow.gap > 0) ? { dash: dashNow.dash, gap: dashNow.gap || undefined, dash2: dashNow.dash2 || undefined, gap2: dashNow.gap2 || undefined } : {}),
+            ...((patch.profile ?? drawProfile) !== "uniform" ? { profile: patch.profile ?? drawProfile } : {}),
+            ...((patch.arrowStart ?? drawArrows.start) !== "none" ? { arrowStart: patch.arrowStart ?? drawArrows.start } : {}),
+            ...((patch.arrowEnd ?? drawArrows.end) !== "none" ? { arrowEnd: patch.arrowEnd ?? drawArrows.end } : {}),
+          },
+        };
+        const why = changePoseStroke({ ...(patch.strokeWidth != null ? { w: patch.strokeWidth } : {}), ...(patch.cap ? { caps: patch.cap === "butt" ? "none" : patch.cap } : {}), ...(patch.corner ? { joints: patch.corner } : {}),
+          ...(Object.keys(line).length ? { line } : {}), base });
+        if (why) showNotice(why);
+      }
+      return;
+    }
     const ids = drawingIds();
     if (!ids.length) return;
     mutate((data) => {
@@ -2650,6 +2719,45 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const right = keys.find((key) => frameOf(key.time) > frame);
       return { left, right };
     };
+    // Create Classic Tween on a picture, background, drawing or text (Animate): the keyframe at the frame and the next one, holding the
+    // same thing, become one object with two keyframes (its place, size and turn at each) and a tween between them.
+    if (action === "tween" && draft) {
+      const objects = draft.objects;
+      const sameThing = (a: EditorObject, b: EditorObject) => a.type === b.type && (a.assetUrl || "") === (b.assetUrl || "") && (a.text || "") === (b.text || "")
+        && JSON.stringify(a.paths || null) === JSON.stringify(b.paths || null) && (a.symbolId || "") === (b.symbolId || "");
+      const joins: Array<{ a: string; b: string }> = [];
+      let why: string | null = null;
+      for (const item of ids.map((id) => objects.find((object) => object.id === id))) {
+        if (!item || item.type === "character" || item.type === "audio" || item.type === "empty" || (item.keyframes || []).length) continue;
+        const span = spanOf(item);
+        if (from < span.startFrame || from > span.endFrame) continue;
+        const next = objects.find((other) => other.id !== item.id && rowKeyOf(other) === rowKeyOf(item) && spanOf(other).startFrame === span.endFrame + 1);
+        if (!next) { why = why || "A tween needs a keyframe after this one on the layer: press F6 further on, move or size it there, then tween."; continue; }
+        if (!sameThing(item, next)) { why = why || "A classic tween needs the same picture or drawing on both keyframes (Animate): only its place, size and turn change."; continue; }
+        joins.push({ a: item.id, b: next.id });
+      }
+      if (joins.length) {
+        mutate((data) => {
+          for (const { a, b } of joins) {
+            const first = data.objects.find((object) => object.id === a), second = data.objects.find((object) => object.id === b);
+            if (!first || !second) continue;
+            const keyOf = (object: EditorObject, frame: number, tween?: CharacterKeyframe["tween"]): CharacterKeyframe => ({
+              id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, time: frame / fps, x: Number(object.x || 0), y: Number(object.y || 0),
+              scale: Number(object.scale || 1), rotation: Number(object.rotation || 0), stretchX: Number(object.stretchX ?? 1), stretchY: Number(object.stretchY ?? 1),
+              look: true, generatedBy: "manual", ...(tween !== undefined ? { tween } : {}) });
+            const secondSpan = spanOf(second);
+            first.keyframes = [keyOf(first, spanOf(first).startFrame, { easeIn: 0, easeOut: 0 }), keyOf(second, secondSpan.startFrame, false)];
+            // One object over both keyframes' frames (to the scene's end when the second one ran on).
+            if (second.actionDurationMs) first.actionDurationMs = ((secondSpan.endFrame - spanOf(first).startFrame + 1) / fps) * 1000;
+            else delete first.actionDurationMs;
+            data.objects = data.objects.filter((object) => object.id !== b);
+          }
+        });
+        if (selectedIdsRef.current.some((id) => joins.some((join) => join.b === id))) window.setTimeout(() => changeSelection(selectedIdsRef.current.map((id) => joins.find((join) => join.b === id)?.a || id)), 0);
+        return;
+      }
+      if (why && !ids.some((id) => { const item = objects.find((object) => object.id === id); return item && (item.type === "character" || (item.keyframes || []).length); })) { showNotice(why); return; }
+    }
     const problemWith = (layer: EditorObject): string | null => {
       const span = spanOf(layer);
       if (layer.type === "empty") return "This layer is empty — add a character or object from the library to fill it.";
@@ -2659,11 +2767,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (action === "blank" && (from <= span.startFrame || from > span.endFrame)) {
         return from <= span.startFrame ? "A blank keyframe here would empty the whole layer — remove the layer instead." : "These frames are already empty.";
       }
-      if (action === "clear-keyframe" && (layer.type !== "character" || !(layer.keyframes || []).some((frame) => frameOf(frame.time) >= from && frameOf(frame.time) <= to))) {
+      if (action === "clear-keyframe" && (!(layer.keyframes || []).length || !(layer.keyframes || []).some((frame) => frameOf(frame.time) >= from && frameOf(frame.time) <= to))) {
         return "There is no keyframe on the selected frame.";
       }
       if (action === "tween" || action === "remove-tween") {
-        if (layer.type !== "character") return "Tweens move characters between two keyframes.";
+        if (layer.type !== "character" && !(layer.keyframes || []).length) return "Tweens move characters between two keyframes.";
         const { left, right } = segmentAt(layer, from);
         if (!left || !right) return "Select a frame between two keyframes to tween them (add keyframes with K).";
         if (action === "remove-tween" && left.tween === false) return "There is no tween here.";
@@ -3180,7 +3288,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (key === "a" && !event.shiftKey && !event.altKey) {
         // Select All (Animate: Cmd/Ctrl+A) — every visual layer in the scene.
         event.preventDefault();
-        changeSelection((draftRef.current?.objects || []).filter((item) => item.type !== "background" && item.type !== "audio").map((item) => item.id));
+        changeSelection((draftRef.current?.objects || []).filter((item) => (item.type !== "background" || (item.placed && !item.locked)) && item.type !== "audio").map((item) => item.id));
         return;
       }
       // A Pen path being drawn: ⌘Z / ⇧⌘Z take back / put back its points (components/PenOverlay), not the last change.
@@ -4096,7 +4204,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     // Where the objects are drawn now; several turn and scale about one point: a whole ⌘G group's
     // registration point, else the selection's centre. The commit sorts out group motion.
     const states = (draft?.objects || [])
-      .filter((item) => ids.has(item.id) && item.type !== "background" && item.type !== "audio")
+      .filter((item) => ids.has(item.id) && (item.type !== "background" || item.placed) && item.type !== "audio")
       .map((item) => ({ item, current: resolveObjectTransformAtTime(item, playhead) }));
     if (!states.length) return;
     const xs = states.map((state) => state.current.x);
@@ -4147,6 +4255,27 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   const copyLayers = (): boolean => {
     if (!draft) return false;
+    // Direct Selection (A) with points or segments picked: only those are copied (Illustrator), each drawing's picked paths whole
+    // and runs of picked segments as open paths (lib/drawing copiedPieces); ⌘V / ⌘F / ⌘B paste them as new drawings.
+    const pieces = activeTool === "direct" && !nativePoseOpen ? directCopyNow() : null;
+    if (pieces) {
+      const copied = pieces.flatMap(({ drawing, paths }) => {
+        const real = draft.objects.find((item) => item.id === drawing.id);
+        if (!real || real.type !== "drawing") return [];
+        const whole = JSON.stringify(paths) === JSON.stringify(real.paths || []);
+        const next: EditorObject = { ...clone(real), paths: clone(paths) };
+        // A piece is no longer the Circle / Rectangle it came from: plain points.
+        if (!whole) for (const key of SHAPE_KEYS) delete (next as Record<string, unknown>)[key];
+        return [whole ? next : recentre(next)];
+      });
+      if (copied.length) {
+        const xs = copied.map((item) => Number(item.x || 0)), ys = copied.map((item) => Number(item.y || 0));
+        writeLayerClipboard({ objects: copied, centre: { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 } });
+        const open = pieces.reduce((sum, piece) => sum + piece.paths.filter((path) => !path.closed).length, 0);
+        showNotice(`Copied ${open ? `${open} open path${open === 1 ? "" : "s"}` : "the picked paths"}: ⌘V pastes, ⌘F in front, ⌘B behind.`);
+        return true;
+      }
+    }
     if (activeCharacterPart && !partReplacementBrowserOpen) return copyParts();
     if (activeCharacterPart || characterIsolated) { showNotice("Select the parts to copy (click, Shift+click or drag a box), or press Esc to copy the whole character."); return false; }
     const ids = new Set(selectedObjectIds);
@@ -4248,6 +4377,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
     setActiveCharacterPart(null);
     setPartReplacementBrowserOpen(false);
+    // With Direct Selection (A) the pasted drawings come in with all their points picked (Illustrator).
+    if (activeTool === "direct") pickAllPointsOf(pasted.filter((item) => item.type === "drawing").map((item) => item.id));
     changeSelection(pasted.map((item) => item.id));
     // The timeline highlights the pasted objects' layers (not the frames picked before).
     frameSelectionFromCanvasRef.current = false;
@@ -4458,22 +4589,28 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const item = data.objects.find((object) => object.id === id);
       if (!item || handled.has(id)) return;
       const patch = toOwnPatch(item, drawnPatch, playhead);
-      // Character keyframes animate position only (see resolveCharacterTransformAtTime);
-      // scale and rotation always live on the object, or they would silently not apply.
+      // Character keyframes hold the position (and size, turn and stretch: below); see resolveCharacterTransformAtTime.
       const hasPositionPatch = patch.x != null || patch.y != null;
-      if (item.type === "character" && (item.keyframes || []).length > 0 && hasPositionPatch) {
+      if ((item.keyframes || []).length > 0 && hasPositionPatch) {
         const current = resolveCharacterTransformAtTime(item, playhead);
         moveKeyframedPosition(item, playhead, patch.x ?? current.x, patch.y ?? current.y);
       } else {
         if (patch.x != null) item.x = patch.x;
         if (patch.y != null) item.y = patch.y;
       }
-      if (patch.scale != null) item.scale = patch.scale;
-      if (patch.rotation != null) item.rotation = patch.rotation;
+      const stretchX = patch.stretchX != null ? Math.max(0.02, Math.min(50, patch.stretchX)) : undefined;
+      const stretchY = patch.stretchY != null ? Math.max(0.02, Math.min(50, patch.stretchY)) : undefined;
+      // A keyframed character's size, turn and stretch belong to its keyframes, so a classic tween zooms and turns it (Animate).
+      if ((item.keyframes || []).length > 0 && (patch.scale != null || patch.rotation != null || stretchX != null || stretchY != null)) {
+        setKeyframedLook(item, playhead, { ...(patch.scale != null ? { scale: patch.scale } : {}), ...(patch.rotation != null ? { rotation: patch.rotation } : {}), ...(stretchX != null ? { stretchX } : {}), ...(stretchY != null ? { stretchY } : {}) });
+      } else {
+        if (patch.scale != null) item.scale = patch.scale;
+        if (patch.rotation != null) item.rotation = patch.rotation;
+        if (stretchX != null) item.stretchX = stretchX;
+        if (stretchY != null) item.stretchY = stretchY;
+      }
       if (patch.skewX != null) item.skewX = Math.max(-80, Math.min(80, patch.skewX));
       if (patch.skewY != null) item.skewY = Math.max(-80, Math.min(80, patch.skewY));
-      if (patch.stretchX != null) item.stretchX = Math.max(0.02, Math.min(50, patch.stretchX));
-      if (patch.stretchY != null) item.stretchY = Math.max(0.02, Math.min(50, patch.stretchY));
       if (patch.flipX != null) item.flipX = patch.flipX;
       // The registration point may sit outside the object (Animate), within reason.
       if (patch.pivotX != null) item.pivotX = Math.max(-2, Math.min(3, patch.pivotX));
@@ -4494,14 +4631,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // part), rotation and skew, and turns around its own registration point.
   useEffect(() => { if (activeTool === "select" || activeTool === "direct" || activeTool === "scale" || activeTool === "rotate" || activeTool === "reflect") setLastEditTool(activeTool); }, [activeTool]);
   const layerState = (item: EditorObject) => {
-    const position = item.type === "character" ? resolveCharacterTransformAtTime(item, playhead) : { x: Number(item.x || 0), y: Number(item.y || 0) };
-    const orientation: Orientation = { rotation: Number(item.rotation || 0), skewX: Number(item.skewX || 0), skewY: Number(item.skewY || 0), flipX: Boolean(item.flipX) };
+    const position = item.type === "character" || (item.keyframes || []).length ? resolveCharacterTransformAtTime(item, playhead) : { x: Number(item.x || 0), y: Number(item.y || 0), rotation: Number(item.rotation || 0) };
+    const orientation: Orientation = { rotation: Number(position.rotation || 0), skewX: Number(item.skewX || 0), skewY: Number(item.skewY || 0), flipX: Boolean(item.flipX) };
     return { position: { x: position.x, y: position.y }, orientation, box: layerGeometryRef.current?.(item.id) || null };
   };
   const transformTarget = () => {
     if (!draft || selectedObjectIds.length !== 1) return null;
     const item = draft.objects.find((object) => object.id === selectedObjectIds[0]);
-    if (!item || item.type === "background" || item.type === "audio" || item.type === "empty") return null;
+    if (!item || (item.type === "background" && !item.placed) || item.type === "audio" || item.type === "empty") return null;
     if (item.type === "character" && activeCharacterPart) {
       const part = resolvePartTransformAtTime(item, activeCharacterPart, playhead);
       return { kind: "part" as const, item, part, partKey: activeCharacterPart };
@@ -4626,14 +4763,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (!(value > 0) || !(current > 0)) return;
       const factor = value / current;
       let fx = 1, fy = 1;
+      // A keyframed character: the size shown at the playhead (its keyframes have their own).
+      const shownLook = (item.keyframes || []).length ? resolveCharacterTransformAtTime(item, playhead) : null;
       if (transformLinked) {
-        const scale = Math.max(0.02, Number(item.scale || 1)), next = limit(scale * factor, 0.02, 20);
+        const scale = Math.max(0.02, Number(shownLook?.scale ?? item.scale ?? 1)), next = limit(scale * factor, 0.02, 20);
         fx = fy = next / scale; patch.scale = next;
       } else if (field === "w") {
-        const stretch = Number(item.stretchX ?? 1), next = limit(stretch * factor, 0.02, 50);
+        const stretch = Number(shownLook?.stretchX ?? item.stretchX ?? 1), next = limit(stretch * factor, 0.02, 50);
         fx = next / stretch; patch.stretchX = next;
       } else {
-        const stretch = Number(item.stretchY ?? 1), next = limit(stretch * factor, 0.02, 50);
+        const stretch = Number(shownLook?.stretchY ?? item.stretchY ?? 1), next = limit(stretch * factor, 0.02, 50);
         fy = next / stretch; patch.stretchY = next;
       }
       Object.assign(patch, positionFor(anchor, orientation, { x: local.x * fx, y: local.y * fy }));
@@ -4648,13 +4787,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const layer = data.objects.find((object) => object.id === item.id);
       if (!layer) return;
       if (patch.x != null && patch.y != null) {
-        if (layer.type === "character" && (layer.keyframes || []).length > 0) moveKeyframedPosition(layer, playhead, patch.x, patch.y);
+        if ((layer.keyframes || []).length > 0) moveKeyframedPosition(layer, playhead, patch.x, patch.y);
         else { layer.x = patch.x; layer.y = patch.y; }
       }
-      if (patch.scale != null) layer.scale = patch.scale;
-      if (patch.stretchX != null) layer.stretchX = patch.stretchX;
-      if (patch.stretchY != null) layer.stretchY = patch.stretchY;
-      if (patch.rotation != null) layer.rotation = patch.rotation;
+      if ((layer.keyframes || []).length > 0 && (patch.scale != null || patch.stretchX != null || patch.stretchY != null || patch.rotation != null)) {
+        setKeyframedLook(layer, playhead, { ...(patch.scale != null ? { scale: patch.scale } : {}), ...(patch.stretchX != null ? { stretchX: patch.stretchX } : {}), ...(patch.stretchY != null ? { stretchY: patch.stretchY } : {}), ...(patch.rotation != null ? { rotation: patch.rotation } : {}) });
+      } else {
+        if (patch.scale != null) layer.scale = patch.scale;
+        if (patch.stretchX != null) layer.stretchX = patch.stretchX;
+        if (patch.stretchY != null) layer.stretchY = patch.stretchY;
+        if (patch.rotation != null) layer.rotation = patch.rotation;
+      }
       if (patch.skewX != null) layer.skewX = patch.skewX;
       if (patch.strokeScale != null) layer.strokeScale = patch.strokeScale;
     });
@@ -4697,7 +4840,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (activeCharacterPart) { showNotice("Align works on whole layers. Press Esc to leave the part first."); return; }
     const ids = new Set(selectedObjectIds);
     const entries = draft.objects
-      .filter((item) => ids.has(item.id) && item.type !== "background" && item.type !== "audio" && item.type !== "empty" && !item.locked)
+      .filter((item) => ids.has(item.id) && (item.type !== "background" || item.placed) && item.type !== "audio" && item.type !== "empty" && !item.locked)
       .map((item) => { const state = layerState(item); return state.box ? { id: item.id, position: state.position, bounds: stageBounds(state.position, state.orientation, state.box) } : null; })
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
     if (!entries.length) { showNotice("Select the layers to align first."); return; }
@@ -4802,6 +4945,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Keep the current visible position when returning to normal whole-character mode.
       const current = resolveCharacterTransformAtTime(item, playhead);
       item.x = current.x; item.y = current.y; item.scale = current.scale; item.rotation = current.rotation;
+      if (current.stretchX != null) item.stretchX = current.stretchX;
+      if (current.stretchY != null) item.stretchY = current.stretchY;
       item.keyframes = [];
       item.manualMotionRange = null;
     });
@@ -5989,7 +6134,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       return;
     }
     const layers: LayerNow[] = draft.objects
-      .filter((item) => selectedObjectIds.includes(item.id) && !item.locked && item.type !== "background" && item.type !== "audio" && item.type !== "empty")
+      .filter((item) => selectedObjectIds.includes(item.id) && !item.locked && (item.type !== "background" || item.placed) && item.type !== "audio" && item.type !== "empty")
       .map((item) => {
         const now = resolveObjectTransformAtTime(item, playhead);
         return { item, x: now.x, y: now.y, scale: Math.max(0.02, Number(now.scale || 1)), rotation: Number(now.rotation || 0) };
@@ -6021,7 +6166,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (!draft || !project) return null;
     const transform = { read: readTransform, change: changeTransform, linked: transformLinked, onLinked: setTransformLinked, onPanel: () => setTransformOpen(true) };
     const target = selectedObjectIds.join(",");
-    if (nativePoseOpen) return { label: "", target, pose: { linked: transformLinked, onLinked: setTransformLinked } };
+    if (nativePoseOpen) return { label: "", target, pose: { linked: transformLinked, onLinked: setTransformLinked, onStrokePanel: () => setStrokeOpen((open) => !open), onNote: (text: string) => showNotice(text) } };
     const align = { run: runAlign, toStage: alignToStage, onToStage: setAlignToStage };
     if (symbolView) return { label: symbolObjectNow?.name || "Character", target: selectedProps.join(","), ...(selectedProps.length ? { align, transform: { ...transform, rotation: true } } : {}) };
     const colourOf = (colour?: string | null) => (colour && colour !== "none" ? normalizeHex(colour) || colour : null);
@@ -6047,8 +6192,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const shared: Partial<ControlBarProps> = {
       opacity: { value: levels.length === 1 ? levels[0] : null, disabled: locked, onChange: (value) => mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.opacity = Math.max(0, Math.min(1, value / 100)); }) },
     };
-    if (free.some((item) => item.type !== "background")) shared.align = align;
-    if (one && one.type !== "background" && !locked) shared.transform = transform;
+    if (free.some((item) => item.type !== "background" || item.placed)) shared.align = align;
+    if (one && (one.type !== "background" || one.placed) && !locked) shared.transform = transform;
     const drawings = visible.every((item) => item.type === "drawing");
     if (drawings && !locked) {
       const first = visible[0];
@@ -7329,7 +7474,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const dimensions = await readImageDimensions(file);
       const asset = await storePicture(file);
       const layer: EditorObject = {
-        id: `background-${Date.now()}`, type: "background", name: file.name,
+        id: `background-${Date.now()}`, type: "background", name: file.name, placed: true,
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl: asset.url,
         sourceWidth: dimensions.width, sourceHeight: dimensions.height,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: String(asset.metadata?.mimeType || file.type),
@@ -7346,7 +7491,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (item.type === "backgrounds") {
       const dimensions = await readUrlImageDimensions(item.url);
       const layer: EditorObject = {
-        id: `background-${stamp}`, type: "background", name: item.name,
+        id: `background-${stamp}`, type: "background", name: item.name, placed: true,
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl: item.url,
         sourceWidth: dimensions.width || undefined, sourceHeight: dimensions.height || undefined,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: item.mimeType,
@@ -7595,7 +7740,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         } catch { /* provider data URL remains usable */ }
       }
       const layer: EditorObject = {
-        id: `ai-background-${Date.now()}`, type: "background", name: `AI Background`,
+        id: `ai-background-${Date.now()}`, type: "background", name: `AI Background`, placed: true,
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, prompt, mimeType,
       };
@@ -7723,6 +7868,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       } });
       const done: RenderJob = { ...job, status: "complete", progress: 100, output_url: URL.createObjectURL(blob) };
       setRender(done);
+      if (format === "mp4" && lastExportSummary()) showNotice(`Video made: ${lastExportSummary()}`);
       await settleRenderRef.current(done);
       window.setTimeout(() => URL.revokeObjectURL(done.output_url), 60_000);
     } catch (error) {
@@ -7812,7 +7958,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   const resetScene = () => {
     if (!scene) return;
-    setDraft(clone(normalizeEditorData(scene.editor_data)));
+    setDraft(placeBackgrounds(clone(normalizeEditorData(scene.editor_data))));
     setDuration(scene.duration_seconds);
     setPlayhead(0);
     setPlaying(false);
@@ -8242,7 +8388,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             <AlignPanel run={runAlign} alignToStage={alignToStage} setAlignToStage={setAlignToStage} />
           </ToolGroup>
         </aside>
-        {activeTool === "pen" && quietPanel !== "pen" && (
+        {activeTool === "pen" && quietPanel !== "pen" && !floatingOpen && (
           <div className="cb-light-dark cb-pen-panel" style={{ left: penPanelPosition.left, top: penPanelPosition.top }} role="dialog" aria-label="Pen">
             <header><PanelClose onClose={() => setActiveTool("select")} label="Close Pen" />Pen</header>
             <div className="cb-pen-panel-grid">
@@ -8279,14 +8425,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <PencilOptionsDialog initial={{ ...pencilPrefs, fidelity: Math.round(pencilSmooth / 25) }} onCancel={() => setPencilOptionsOpen(false)}
             onDone={(prefs) => { setPencilOptionsOpen(false); setPencilPrefs(prefs); setPencilSmooth(prefs.fidelity * 25); }} />
         )}
-        {activeTool === "brush" && quietPanel !== "brush" && (
+        {activeTool === "brush" && quietPanel !== "brush" && !floatingOpen && (
           <BrushStrokePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             brushes={brushPrefs.list} selected={brushPrefs.selected} onSelect={(id) => applyBrush({ select: id })}
             tip={brushPrefs.tip} onTip={(tip) => applyBrush({ tip })}
             liked={brushPrefs.liked} onLike={brushActions.like} onAddFromLibrary={brushActions.addFromLibrary}
             onCreate={brushActions.create} onDelete={brushActions.remove} onRename={brushActions.rename} />
         )}
-        {!shapesOpen && activeTool === "circle" && quietPanel !== "circle" && (
+        {!shapesOpen && activeTool === "circle" && quietPanel !== "circle" && !floatingOpen && (
           <CirclePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={ovalOptions} onChange={applyOval} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.oval)} />
@@ -8301,7 +8447,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <SymbolPropertiesDialog title={convertNaming.empty ? "New Symbol" : "Convert to Symbol"} initial={convertNaming.name}
             onOk={convertToSymbol} onCancel={() => setConvertNaming(null)} />
         )}
-        {!shapesOpen && activeTool === "rect" && quietPanel !== "rect" && (
+        {!shapesOpen && activeTool === "rect" && quietPanel !== "rect" && !floatingOpen && (
           <RectanglePanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={rectOptions} onChange={applyRect} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
@@ -8317,17 +8463,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <ShapesDialog left={penPanelPosition.left} top={penPanelPosition.top} active={isShapeTool(activeTool) ? activeTool : null}
             onPick={(tool) => { setActiveTool(tool); setShapesOpen(false); setQuietPanel(null); setRailHighlight("draw"); }} onClose={() => setShapesOpen(false)} />
         )}
-        {!shapesOpen && activeTool === "polygon" && quietPanel !== "polygon" && (
+        {!shapesOpen && activeTool === "polygon" && quietPanel !== "polygon" && !floatingOpen && (
           <PolygonPanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={polygonOptions} onChange={(patch) => applyShapeOptions("polygon", patch)} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.polygon)} />
         )}
-        {!shapesOpen && activeTool === "star" && quietPanel !== "star" && (
+        {!shapesOpen && activeTool === "star" && quietPanel !== "star" && !floatingOpen && (
           <StarPanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={starOptions} onChange={(patch) => applyShapeOptions("star", patch)} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.star)} />
         )}
-        {!shapesOpen && activeTool === "grid" && quietPanel !== "grid" && (
+        {!shapesOpen && activeTool === "grid" && quietPanel !== "grid" && !floatingOpen && (
           <GridPanel left={penPanelPosition.left} top={penPanelPosition.top} onClose={() => setActiveTool("select")}
             options={gridOptions} onChange={(patch) => applyShapeOptions("grid", patch)} fillColor={drawStyle.fillColor} strokeColor={drawStyle.strokeColor}
             editing={Boolean(colourItem?.type === "drawing" && colourItem.grid)} />
@@ -8762,6 +8908,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     zoomTool={activeTool === "zoom"}
                     playToggle={nativePlayToggle}
                     rig={nativeRigOf(target.objectId)}
+                    startAt={{ seekMs: resolveSourceSeekMs(object, playhead), loop: object.loopMode === "loop" }}
                   />
                 )}
               </div>

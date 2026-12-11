@@ -22,6 +22,7 @@ const groupMotion_1 = require("lib/groupMotion");
 const partKeyframes_1 = require("lib/partKeyframes");
 const drawStroke_1 = require("lib/drawStroke");
 const drawing_1 = require("lib/drawing");
+const backgroundBox_1 = require("lib/scene/backgroundBox");
 const fonts_1 = require("lib/fonts");
 const character_1 = require("lib/native/character");
 const exportFit_1 = require("lib/native/exportFit");
@@ -121,7 +122,7 @@ const rad = (deg) => (deg * Math.PI) / 180;
 /** The element's layer transform at `seconds` (its keyframes and its group's motion, or an edit in progress). */
 function transformAt(o, seconds, live) {
     const t = (0, groupMotion_1.resolveObjectTransformAtTime)(o, seconds);
-    return { ...(0, document_1.transformOf)(o), x: t.x, y: t.y, scale: t.scale, rotation: t.rotation, ...(live?.transform || {}) };
+    return { ...(0, document_1.transformOf)(o), x: t.x, y: t.y, scale: t.scale, rotation: t.rotation, ...(t.stretchX != null ? { stretchX: t.stretchX } : {}), ...(t.stretchY != null ? { stretchY: t.stretchY } : {}), ...(live?.transform || {}) };
 }
 const matrixAt = (o, seconds, live) => (0, document_1.composeMatrix)(transformAt(o, seconds, live));
 const apply = (ctx, base, m) => ctx.setTransform(base.multiply(new DOMMatrix(m)));
@@ -130,11 +131,15 @@ function drawBitmap(ctx, prepared, element, base, seconds, stage, live) {
     if (!img)
         return;
     if (o.type === "background") {
-        // object-fit: cover over the whole stage.
-        const s = Math.max(stage.width / img.naturalWidth, stage.height / img.naturalHeight);
-        const w = img.naturalWidth * s, h = img.naturalHeight * s;
-        ctx.setTransform(base);
-        ctx.drawImage(img, (stage.width - w) / 2, (stage.height - h) / 2, w, h);
+        // The size that covers the stage (object-fit: cover); a placed background moves, scales, turns and tweens from there (lib/scene/backgroundBox).
+        const { width: w, height: h } = (0, backgroundBox_1.backgroundBox)(o, stage, { width: img.naturalWidth, height: img.naturalHeight });
+        if (!o.placed) {
+            ctx.setTransform(base);
+            ctx.drawImage(img, (stage.width - w) / 2, (stage.height - h) / 2, w, h);
+            return;
+        }
+        apply(ctx, base, matrixAt(o, seconds, live));
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
         return;
     }
     // A picture layer: its own pixel size (sourceWidth × sourceHeight), the image fitted inside (object-fit: contain).
@@ -368,8 +373,13 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch) 
     ctx.restore();
 }
 /** The box an element is picked by, in its own units about its centre: text, pictures and props (Animate picks these by their box). */
-function pickBox(ctx, prepared, element) {
+function pickBox(ctx, prepared, element, stage) {
     const o = element.source;
+    if (o.type === "background") {
+        const img = o.assetUrl ? prepared.images.get(o.assetUrl) : null;
+        const box = (0, backgroundBox_1.backgroundBox)(o, stage, img ? { width: img.naturalWidth, height: img.naturalHeight } : null);
+        return { w: box.width, h: box.height };
+    }
     if (element.k === "prop")
         return { w: 130, h: 130 };
     if (element.k === "bitmap") {
@@ -415,10 +425,11 @@ function pickAt(prepared, stage, options) {
     }
     // The probe's pixel (reach, reach) is the canvas pixel (x, y).
     const shifted = new DOMMatrix().translate(reach - x, reach - y).multiply(base);
-    const shown = shownElements(prepared, options).filter((element) => element.source.type !== "background" && (!options.can || options.can(element)));
+    // Placed backgrounds are picked like pictures (by their box), under everything else.
+    const shown = shownElements(prepared, options).filter((element) => (element.source.type !== "background" || element.source.placed) && (!options.can || options.can(element)));
     for (let i = shown.length - 1; i >= 0; i--) {
         const element = shown[i], patch = live?.get(element.id);
-        const box = options.ink ? null : pickBox(ctx, prepared, element);
+        const box = options.ink ? null : pickBox(ctx, prepared, element, stage);
         if (box) {
             const m = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch)));
             const local = m.inverse().transformPoint(new DOMPoint(x, y));
@@ -895,7 +906,7 @@ function timelineRows(allObjects, enteredGroup) {
         // A group's row shows the group's own motion (keyframes and tweens).
         const keyframes = (0, exports.isGroupRow)(key)
             ? (top.groupMotion?.keyframes || []).map((frame) => ({ id: frame.id, time: frame.time, x: frame.x, y: frame.y, rotation: frame.rotation, scale: frame.scale, tween: frame.tween }))
-            : characters.flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false : frame.tween })));
+            : members.filter((item) => item.type === "character" || (item.keyframes || []).length).flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false : frame.tween })));
         const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
         // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
         const rowKeys = (0, exports.isGroupRow)(key) ? undefined : Array.from(members.reduce((map, item) => {
@@ -1048,7 +1059,7 @@ function applyGroupPose(own, motion, pose) {
         return own;
     const pivot = pivotOf(motion);
     const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
-    return { x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
+    return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
 }
 /** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
 function removeGroupPose(drawn, motion, pose) {
@@ -1061,7 +1072,8 @@ function removeGroupPose(drawn, motion, pose) {
 /** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
  *  moved by its group's motion. */
 function resolveObjectTransformAtTime(object, timeSeconds) {
-    const own = object.type === "character"
+    // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
+    const own = object.type === "character" || (object.keyframes || []).length
         ? (0, keyframes_1.resolveCharacterTransformAtTime)(object, timeSeconds)
         : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
     return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;
@@ -1104,7 +1116,7 @@ function movePivot(motion, pivotX, pivotY) {
 defs["lib/keyframes"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.upsertCharacterKeyframe = exports.findKeyframeNearTime = exports.resolveCharacterTransformAtTime = exports.sortKeyframes = exports.easeProgress = void 0;
+exports.upsertCharacterKeyframe = exports.findKeyframeNearTime = exports.withKeyedLook = exports.resolveCharacterTransformAtTime = exports.keysLook = exports.keyLook = exports.objectLook = exports.sortKeyframes = exports.easeProgress = void 0;
 const EPSILON = 1 / 120;
 /** Eased tween progress (Animate classic-tween style). easeIn/easeOut are 0..100 strengths:
  *  a cubic curve whose start/end handles flatten as the ease grows; 0/0 is linear. */
@@ -1119,46 +1131,57 @@ const easeProgress = (t, easeIn = 0, easeOut = 0) => {
 exports.easeProgress = easeProgress;
 const sortKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
 exports.sortKeyframes = sortKeyframes;
+const objectLook = (object) => ({
+    scale: Number(object.scale || 1), rotation: Number(object.rotation || 0),
+    stretchX: Math.max(0.02, Number(object.stretchX ?? 1) || 1), stretchY: Math.max(0.02, Number(object.stretchY ?? 1) || 1),
+});
+exports.objectLook = objectLook;
+const keyLook = (key, base) => (key.look
+    ? { scale: Number(key.scale ?? base.scale), rotation: Number(key.rotation ?? base.rotation), stretchX: Number(key.stretchX ?? base.stretchX), stretchY: Number(key.stretchY ?? base.stretchY) }
+    : base);
+exports.keyLook = keyLook;
+/** Whether any keyframe has its own look (size / turn / stretch keyed). */
+const keysLook = (object) => (object.keyframes || []).some((key) => key.look);
+exports.keysLook = keysLook;
+/** Where a keyframed object is drawn at a time: position from its keyframes, and size, turn and stretch too where they have
+ *  their own (look); a classic tween blends all of them with its ease (Animate). */
 const resolveCharacterTransformAtTime = (object, timeSeconds) => {
-    const base = {
-        x: Number(object.x || 0),
-        y: Number(object.y || 0),
-        scale: Number(object.scale || 1),
-        rotation: Number(object.rotation || 0),
-    };
+    const base = (0, exports.objectLook)(object);
+    const at = (x, y, look) => ({ x, y, ...look });
     const frames = (0, exports.sortKeyframes)(object.keyframes || []);
     if (frames.length === 0)
-        return base;
+        return at(Number(object.x || 0), Number(object.y || 0), base);
     const time = Math.max(0, Number(timeSeconds || 0));
-    if (time <= frames[0].time + EPSILON) {
-        const first = frames[0];
-        return { x: first.x, y: first.y, scale: base.scale, rotation: base.rotation };
-    }
+    if (time <= frames[0].time + EPSILON)
+        return at(frames[0].x, frames[0].y, (0, exports.keyLook)(frames[0], base));
     const last = frames[frames.length - 1];
-    if (time >= last.time - EPSILON) {
-        return { x: last.x, y: last.y, scale: base.scale, rotation: base.rotation };
-    }
+    if (time >= last.time - EPSILON)
+        return at(last.x, last.y, (0, exports.keyLook)(last, base));
     for (let index = 0; index < frames.length - 1; index += 1) {
         const left = frames[index];
         const right = frames[index + 1];
         if (time < left.time - EPSILON || time > right.time + EPSILON)
             continue;
-        // No tween: the position holds until the next keyframe (Animate).
+        const from = (0, exports.keyLook)(left, base);
+        // No tween: everything holds until the next keyframe (Animate).
         if (left.tween === false)
-            return { x: left.x, y: left.y, scale: base.scale, rotation: base.rotation };
+            return at(left.x, left.y, from);
         const span = Math.max(EPSILON, right.time - left.time);
         const linear = Math.max(0, Math.min(1, (time - left.time) / span));
         const t = left.tween ? (0, exports.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
-        return {
-            x: left.x + (right.x - left.x) * t,
-            y: left.y + (right.y - left.y) * t,
-            scale: base.scale,
-            rotation: base.rotation,
-        };
+        const to = (0, exports.keyLook)(right, base);
+        const mix = (a, b) => a + (b - a) * t;
+        return at(mix(left.x, right.x), mix(left.y, right.y), { scale: mix(from.scale, to.scale), rotation: mix(from.rotation, to.rotation), stretchX: mix(from.stretchX, to.stretchX), stretchY: mix(from.stretchY, to.stretchY) });
     }
-    return base;
+    return at(Number(object.x || 0), Number(object.y || 0), base);
 };
 exports.resolveCharacterTransformAtTime = resolveCharacterTransformAtTime;
+/** Every keyframe of the object gets its own look (the one it shows now), so a size or turn set on one keyframe stays there. */
+const withKeyedLook = (object) => {
+    const base = (0, exports.objectLook)(object);
+    return (0, exports.sortKeyframes)(object.keyframes || []).map((key) => (key.look ? key : { ...key, ...(0, exports.keyLook)(key, base), look: true }));
+};
+exports.withKeyedLook = withKeyedLook;
 const findKeyframeNearTime = (frames = [], timeSeconds) => frames.find((frame) => Math.abs(frame.time - timeSeconds) <= EPSILON) || null;
 exports.findKeyframeNearTime = findKeyframeNearTime;
 const upsertCharacterKeyframe = (object, timeSeconds, transform, generatedBy = "manual", 
@@ -1167,6 +1190,10 @@ newTween) => {
     const time = Math.max(0, Number(timeSeconds || 0));
     const frames = (0, exports.sortKeyframes)(object.keyframes || []);
     const existing = frames.find((frame) => Math.abs(frame.time - time) <= EPSILON);
+    // Keys with their own look: a new or rewritten key takes the size, turn and stretch shown there too.
+    const look = frames.some((frame) => frame.look)
+        ? { look: true, ...(transform.stretchX != null ? { stretchX: transform.stretchX } : {}), ...(transform.stretchY != null ? { stretchY: transform.stretchY } : {}) }
+        : {};
     if (existing) {
         return (0, exports.sortKeyframes)(frames.map((frame) => frame.id === existing.id ? {
             ...frame,
@@ -1175,6 +1202,7 @@ newTween) => {
             y: transform.y,
             scale: transform.scale,
             rotation: transform.rotation,
+            ...look,
             generatedBy: existing.generatedBy || generatedBy,
         } : frame));
     }
@@ -1185,6 +1213,7 @@ newTween) => {
             y: transform.y,
             scale: transform.scale,
             rotation: transform.rotation,
+            ...look,
             generatedBy,
             ...(newTween !== undefined ? { tween: newTween } : {}),
         }]);
@@ -1877,6 +1906,7 @@ defs["lib/drawing"] = function (exports, require) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
 exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
 const hasHandles = (a) => a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y;
@@ -3306,6 +3336,83 @@ const joinOpenPaths = (paths, touch = 0.5) => {
     return current;
 };
 exports.joinOpenPaths = joinOpenPaths;
+/**
+ * What Copy takes of a drawing picked with Direct Selection (Illustrator): a drawing picked with none of its points or segments, whole;
+ * otherwise the segments picked themselves and, for each solid (picked) point, the two segments it joins, as open paths (a closed path
+ * all of whose segments are taken stays closed). Their end points keep only the handles inside. Open points between take nothing.
+ */
+function copiedPieces(paths, picked, segment) {
+    const anyPicked = paths.some((path, p) => path.anchors.some((_, i) => picked(p, i) || segment(p, i)));
+    if (!anyPicked)
+        return paths.map((path) => ({ closed: path.closed, anchors: path.anchors.map((a) => ({ ...a })) }));
+    const out = [];
+    paths.forEach((path, p) => {
+        const n = path.anchors.length;
+        if (n < 2)
+            return;
+        if (path.anchors.every((_, i) => picked(p, i))) {
+            out.push({ closed: path.closed, anchors: path.anchors.map((a) => ({ ...a })) });
+            return;
+        }
+        const count = path.closed ? n : n - 1;
+        // Illustrator: a solid (picked) point takes both segments it joins; a segment picked itself is taken alone. Open points take nothing.
+        const span = new Set();
+        path.anchors.forEach((_, i) => {
+            if (!picked(p, i))
+                return;
+            if (i < count)
+                span.add(i); // the segment from this point on
+            if (i > 0)
+                span.add(i - 1);
+            else if (path.closed)
+                span.add(n - 1); // the segment into it
+        });
+        const on = (i) => segment(p, i) || span.has(i);
+        if (path.closed && Array.from({ length: count }, (_, i) => i).every(on)) {
+            out.push({ closed: true, anchors: path.anchors.map((a) => ({ ...a })) });
+            return;
+        }
+        // A closed path is walked from a segment that is not picked, so a run over its start stays one piece.
+        const start = path.closed ? Math.max(0, Array.from({ length: count }, (_, i) => i).find((i) => !on(i)) ?? 0) + 1 : 0;
+        let run = [];
+        const flush = () => {
+            if (!run.length)
+                return;
+            const anchors = [...run.map((i) => ({ ...path.anchors[i % n] })), { ...path.anchors[(run[run.length - 1] + 1) % n] }];
+            const first = anchors[0], last = anchors[anchors.length - 1];
+            first.inX = first.x;
+            first.inY = first.y;
+            last.outX = last.x;
+            last.outY = last.y;
+            out.push({ closed: false, anchors });
+            run = [];
+        };
+        for (let k = 0; k < count; k += 1) {
+            const i = (start + k) % n;
+            if (i >= count) {
+                flush();
+                continue;
+            }
+            if (on(i))
+                run.push(i);
+            else
+                flush();
+        }
+        flush();
+    });
+    return out;
+}
+
+};
+defs["lib/scene/backgroundBox"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.backgroundBox = backgroundBox;
+function backgroundBox(object, stage, natural) {
+    const iw = Math.max(1, Number(object.sourceWidth || natural?.width || stage.width)), ih = Math.max(1, Number(object.sourceHeight || natural?.height || stage.height));
+    const s = Math.max(stage.width / iw, stage.height / ih);
+    return { width: iw * s, height: ih * s };
+}
 
 };
 defs["lib/fonts"] = function (exports, require) {
@@ -3433,6 +3540,8 @@ const fixes_1 = require("lib/native/fixes");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
+// Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
+require("lib/native/drawShape");
 const colour_1 = require("lib/native/colour");
 const resolve_1 = require("lib/native/resolve");
 const pieces_1 = require("lib/native/pieces");
@@ -4250,6 +4359,10 @@ function insertBlankKeyframe(layer, frame) {
 }
 /** F5: `count` frames inserted at `frame`; everything from there on slides later. */
 function insertFrames(layer, frame, count = 1) {
+    // Past the layer's end (F5 on empty frames after it): the layer is drawn on up to the last of those frames, as in Animate.
+    const lastKey = layer.frames.length ? sorted(layer.frames)[layer.frames.length - 1] : null;
+    if (lastKey && frame >= end(lastKey))
+        return withFrames(layer, layer.frames.map((k) => (k === lastKey ? { ...k, d: frame + count - k.i } : k)));
     const state = (0, evaluate_1.layerStateAt)(layer, frame);
     const frames = layer.frames.map((k) => {
         if (k.i > frame)
@@ -4337,6 +4450,9 @@ function moveKeyframe(layer, from, to) {
     if (!d)
         d = after ? after.i - to : moving.d; // in empty frames: up to the next keyframe; past the end: its own length
     out.push({ ...moving, i: to, d, morph: undefined });
+    // The layer's first keyframe dragged later: the frames before it become a blank keyframe (Animate keeps frame 1 a keyframe).
+    if (from === 0 && to > 0 && !out.some((k) => k.i === 0))
+        out.push({ i: 0, d: Math.min(...out.map((k) => k.i)), elements: [] });
     // A tween that no longer meets a following key stops tweening.
     const frames = sorted(out);
     return withFrames(layer, frames.map((k, i) => (k.tween && !(frames[i + 1] && frames[i + 1].i === end(k)) ? { ...k, tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
@@ -4471,13 +4587,16 @@ function blankKeyframes(layer, from, to) {
     return withFrames(layer, layer.frames.map((k) => (k.i >= from && k.i <= to ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
 }
 /**
- * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first keyframe of the layer stays). Keyframes outside
+ * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first one only later, leaving a blank keyframe). Keyframes outside
  * the selection where they land are cleared first; one landing on a keyframe replaces it.
  */
 function moveFrames(layer, from, to, by) {
     if (!by)
         return layer;
-    const picked = layer.frames.filter((k) => k.i > 0 && k.i >= from && k.i <= to).map((k) => k.i);
+    // The first keyframe moves too (later only: frame 1 then becomes a blank keyframe, as in Animate); a blank first keyframe is left behind.
+    const first = sorted(layer.frames)[0];
+    const blankFirst = (k) => k === first && k.i === 0 && !k.elements.length;
+    const picked = layer.frames.filter((k) => k.i >= from && k.i <= to && !blankFirst(k) && (k.i > 0 || by > 0)).map((k) => k.i);
     if (!picked.length)
         return layer;
     let out = layer;
@@ -4485,7 +4604,7 @@ function moveFrames(layer, from, to, by) {
         if ((f < from || f > to) && out.frames.some((k) => k.i === f))
             out = clearKeyframe(out, f);
     for (const i of by > 0 ? [...picked].sort((a, b) => b - a) : [...picked].sort((a, b) => a - b))
-        out = moveKeyframe(out, i, Math.max(1, i + by));
+        out = moveKeyframe(out, i, Math.max(i === 0 ? 0 : 1, i + by));
     return out;
 }
 // ---------- layers
@@ -4731,6 +4850,21 @@ defs["lib/native/shapeTween"] = function (exports, require) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.matchShapes = matchShapes;
 exports.morphToShapes = morphToShapes;
+/**
+ * Shape tweens, made editable. Animate stores a shape tween as matched curves (<MorphShape>), which
+ * the importer reads; when the user changes either end keyframe those curves are stale, so they are
+ * worked out again here from the two keyframes' artwork:
+ *
+ *  1. every closed fill outline (and open stroke line) of both keys, in timeline space;
+ *  2. outlines are paired within the same fill / stroke style, nearest and most alike first;
+ *  3. a pair gets the same number of curves (the longer side's, splitting the longest curves of
+ *     the shorter) and the start point of the second that lines up best, in the same direction;
+ *  4. an outline with no partner shrinks to, or grows from, its own centre.
+ *
+ * This is not Animate's own matching (that has shape hints and more rules), so a tween re-matched
+ * here can differ a little from what Animate would draw; unedited tweens keep Animate's curves.
+ */
+const xfl_1 = require("lib/fla/xfl");
 const evaluate_1 = require("lib/native/evaluate");
 const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
@@ -4784,7 +4918,7 @@ function contoursOf(elements) {
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const add = (paths, m, kind, style) => {
         // Each sub-outline (a path can hold several, started by a move) is matched on its own.
-        const subs = paths.flatMap((path) => { const out = []; for (const c of path) {
+        const subs = paths.map((path) => (0, xfl_1.asQuads)(path)).flatMap((path) => { const out = []; for (const c of path) {
             if (c[0] === "M")
                 out.push([c]);
             else
@@ -4977,268 +5111,13 @@ function morphToShapes(key, next, t) {
 }
 
 };
-defs["lib/native/names"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.layerKey = void 0;
-exports.autoNames = autoNames;
-exports.autoNameAt = autoNameAt;
-const nameOf = (count) => (count === 0 ? "instance" : `instance_${count}`);
-/** Layers are found by name and, for repeated names, by which one of them it is. */
-/** A layer's name as the file has it: a renamed layer keeps its file name here; a layer the file does not have has "" (it matches nothing). */
-const fileNameOf = (layer) => layer.fileName ?? layer.name;
-const layerKey = (layers, index) => {
-    const name = fileNameOf(layers[index]);
-    let nth = 0;
-    for (let i = 0; i < index; i += 1)
-        if (fileNameOf(layers[i]) === name)
-            nth += 1;
-    return `${name}\u0000${nth}`;
-};
-exports.layerKey = layerKey;
-function autoNames(timeline) {
-    const out = new Map();
-    let count = 0;
-    timeline.layers.forEach((layer, index) => {
-        // (A layer a character fix made is not in the file: it names nothing.)
-        if (layer.type === "folder" || layer.moved)
-            return;
-        const rows = [];
-        let prev, prevKey;
-        for (const k of layer.frames) {
-            // The same symbol carrying on from the keyframe before (no gap) is the same instance.
-            const continues = !!prevKey && prevKey.i + prevKey.d === k.i;
-            const names = k.elements.map((el, e) => {
-                if (el.k !== "instance")
-                    return "";
-                const before = continues ? prevKey.elements[e] : undefined;
-                return before?.k === "instance" && before.item === el.item && prev?.names[e] ? prev.names[e] : nameOf(count++);
-            });
-            const row = { i: k.i, names };
-            rows.push(row);
-            prev = row;
-            prevKey = k;
-        }
-        out.set((0, exports.layerKey)(timeline.layers, index), rows);
-    });
-    return out;
-}
-/** The player's name for element `e` of the keyframe showing at `i` on a layer: the last original keyframe at or before it (an F6 copy is the same instance). */
-function autoNameAt(names, key, i, e) {
-    const rows = names?.get(key);
-    if (!rows)
-        return "";
-    let row;
-    for (const r of rows)
-        if (r.i <= i)
-            row = r;
-        else
-            break;
-    return row?.names[e] ?? "";
-}
-
-};
-defs["lib/native/loadDoc"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.nativeDocUrls = void 0;
-exports.loadNativeFromBlob = loadNativeFromBlob;
-exports.forgetKeptDoc = forgetKeptDoc;
-exports.primeNativeDoc = primeNativeDoc;
-exports.readNativeDoc = readNativeDoc;
-exports.loadNativeDoc = loadNativeDoc;
-exports.findFlaUrl = findFlaUrl;
-/**
- * Loads a character's .fla into the native model: reads the document, decodes its pictures and
- * art brushes, and returns a renderer. One load per URL (a .fla is several MB).
- */
-const xfl_1 = require("lib/fla/xfl");
-const bitmaps_1 = require("lib/fla/bitmaps");
-const render_1 = require("lib/native/render");
-const fixes_1 = require("lib/native/fixes");
-const cache = new Map();
-async function loadNativeFromBlob(blob, name, onProgress) {
-    return loadedFrom(await (0, xfl_1.readFla)(blob, name, onProgress));
-}
-/** A read document's renderer: its pictures decoded, its art brushes loaded. */
-async function loadedFrom(doc) {
-    const images = new Map();
-    for (const [bitmapName, item] of doc.bitmaps) {
-        const decoded = await (0, bitmaps_1.decodeBitmap)(item.data);
-        if (decoded)
-            images.set(bitmapName, await createImageBitmap(new Blob([decoded.bytes])));
-    }
-    const renderer = new render_1.NativeRenderer(doc, { images: images });
-    await renderer.loadBrushes();
-    return { doc, renderer };
-}
-// ---- Read documents kept in the browser (IndexedDB), so a page opened again does not read the .fla again (reading Sardar.fla, 5.5 MB,
-// takes about half a second). A kept document is used only for the same file (its size and date) read by the same code
-// (FLA_READER_STAMP); otherwise the file is read and kept again. Nothing is sent anywhere: this is the browser's own storage.
-const STORE = "docs";
-let dbPromise = null;
-function keptDocs() {
-    if (!dbPromise)
-        dbPromise = new Promise((resolve) => {
-            try {
-                const open = indexedDB.open("cb-native-fla", 1);
-                open.onupgradeneeded = () => { open.result.createObjectStore(STORE); };
-                open.onsuccess = () => resolve(open.result);
-                open.onerror = () => resolve(null);
-                open.onblocked = () => resolve(null);
-            }
-            catch {
-                resolve(null);
-            }
-        });
-    return dbPromise;
-}
-async function keptDoc(url, key) {
-    const db = await keptDocs();
-    if (!db)
-        return null;
-    return new Promise((resolve) => {
-        try {
-            const request = db.transaction(STORE, "readonly").objectStore(STORE).get(url);
-            request.onsuccess = () => { const kept = request.result; resolve(kept && kept.key === key ? kept.doc : null); };
-            request.onerror = () => resolve(null);
-        }
-        catch {
-            resolve(null);
-        }
-    });
-}
-function keepDoc(url, key, doc) {
-    // After the character is on screen, when the page is idle: the symbols not read yet are read a few at a time (readFla reads a
-    // symbol when it is first used), then the whole document is stored (as a plain Map: the browser stores a Map's entries as they are).
-    const idle = (then) => {
-        if (typeof requestIdleCallback === "function")
-            requestIdleCallback((deadline) => then(() => deadline.timeRemaining()), { timeout: 4000 });
-        else
-            setTimeout(() => { const until = performance.now() + 8; then(() => until - performance.now()); }, 200);
-    };
-    const store = () => void keptDocs().then((db) => {
-        try {
-            db?.transaction(STORE, "readwrite").objectStore(STORE).put({ key, doc: { ...doc, symbols: new Map(doc.symbols) } }, url);
-        }
-        catch { /* full or closed: read again next time */ }
-    });
-    const symbols = doc.symbols;
-    const step = () => idle((left) => {
-        let first = true; // at least one each time, so a page that is never idle still gets there
-        if (!symbols.readMore || symbols.readMore(() => { const go = first || left() > 3; first = false; return go; }))
-            store();
-        else
-            step();
-    });
-    step();
-}
-/** For checks (tools/stage-c): how each .fla was loaded this page, and how long it took. */
-const noteLoad = (url, kept, ms, doc) => {
-    const w = globalThis;
-    (w.__CBS_FLA_LOADS__ || (w.__CBS_FLA_LOADS__ = [])).push({ url, kept, ms: Math.round(ms) });
-    // How many library symbols are still not read (readFla reads them when first used; keepDoc reads the rest when idle).
-    (w.__CBS_FLA_UNREAD__ || (w.__CBS_FLA_UNREAD__ = {}))[url] = () => Number(doc.symbols.unreadCount ?? 0);
-};
-/** The fixes file next to a .fla ("" when there is none). */
-async function fixesTextOf(flaUrl) {
-    try {
-        const response = await fetch(`${flaUrl.slice(0, flaUrl.lastIndexOf("/") + 1)}${fixes_1.FIXES_FILE}`, { cache: "no-store" });
-        return response.ok ? await response.text() : "";
-    }
-    catch {
-        return "";
-    }
-}
-const hashOf = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1)
-    h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
-/** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
-async function forgetKeptDoc(url) {
-    const db = await keptDocs();
-    try {
-        db?.transaction(STORE, "readwrite").objectStore(STORE).delete(url);
-    }
-    catch { /* read again next time anyway (the key has the fixes) */ }
-}
-/** A frame worker (lib/scene/frameWorker.ts): the document the page read, used as this page's own for `url` (a worker cannot read the .fla). */
-function primeNativeDoc(url, loaded) {
-    cache.set(url, Promise.resolve(loaded));
-}
-/** The addresses of the documents this page has read or is reading (for frame workers). */
-const nativeDocUrls = () => [...cache.keys()];
-exports.nativeDocUrls = nativeDocUrls;
-/** The page's read document of `url` when it has one (for frame workers: lib/scene/framePool.ts), else null. Its symbols are all read first. */
-async function readNativeDoc(url) {
-    const found = cache.get(url);
-    if (!found)
-        return null;
-    const loaded = await found.catch(() => null);
-    if (!loaded)
-        return null;
-    loaded.doc.symbols.readMore?.(); // every symbol not read yet
-    return loaded;
-}
-function loadNativeDoc(url, onProgress) {
-    let found = cache.get(url);
-    if (!found) {
-        found = (async () => {
-            const started = performance.now();
-            const response = await fetch(url);
-            if (!response.ok)
-                throw new Error(`The character's Animate file could not be loaded (${response.status}).`);
-            const file = url.split("/").pop() || "character.fla";
-            let name = file;
-            try {
-                name = decodeURIComponent(file);
-            }
-            catch { /* keep the raw name */ }
-            // The character's fixes (Auto rig "Move up", lib/native/fixes), kept next to its .fla.
-            const fixesText = await fixesTextOf(url);
-            const fixes = (0, fixes_1.parseFixes)(fixesText || "{}");
-            // The same file (size and date) read by the same code, with the same fixes: the kept document.
-            const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
-            const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
-            const kept = key ? await keptDoc(url, key) : null;
-            if (kept) {
-                response.body?.cancel().catch(() => undefined);
-                (0, fixes_1.fixDocument)(kept, fixes);
-                const loaded = await loadedFrom(kept);
-                noteLoad(url, true, performance.now() - started, kept);
-                return loaded;
-            }
-            const doc = await (0, xfl_1.readFla)(await response.blob(), name, onProgress);
-            (0, fixes_1.fixDocument)(doc, fixes);
-            if (key)
-                keepDoc(url, key, doc);
-            const loaded = await loadedFrom(doc);
-            noteLoad(url, false, performance.now() - started, doc);
-            return loaded;
-        })();
-        found.catch(() => cache.delete(url)); // a failed load can be tried again
-        cache.set(url, found);
-    }
-    return found;
-}
-/** Where a character package keeps its .fla: next to its export, in the folder the upload came in. */
-async function findFlaUrl(timelineBase, documentName, sourceFolder) {
-    const root = timelineBase.replace(/cb-fla-timeline\/.*$/, "");
-    const file = `${documentName}.fla`;
-    const candidates = [...(sourceFolder ? [`${root}${encodeURIComponent(sourceFolder)}/${encodeURIComponent(file)}`] : []), `${root}${encodeURIComponent(documentName)}/${encodeURIComponent(file)}`, `${root}${encodeURIComponent(file)}`];
-    for (const url of candidates) {
-        try {
-            if ((await fetch(url, { method: "HEAD" })).ok)
-                return url;
-        }
-        catch { /* try the next place */ }
-    }
-    return null;
-}
-
-};
 defs["lib/fla/xfl"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FLA_READER_STAMP = exports.LibrarySymbols = exports.displayName = void 0;
+exports.cubicToQuads = cubicToQuads;
+exports.asQuads = asQuads;
+exports.quadShape = quadShape;
 exports.xflNumber = xflNumber;
 exports.readFla = readFla;
 /**
@@ -5252,6 +5131,43 @@ exports.readFla = readFla;
  * Checked against Animate's own HTML5 publish (tools/fla-spike).
  */
 const zip_1 = require("lib/fla/zip");
+/** One cubic as quadratic pieces (Animate's curves), split until each is within `tolerance` of the cubic. */
+function cubicToQuads(p0, p1, p2, p3, tolerance, out, depth = 0) {
+    // How far the best single quadratic can stray from this cubic: √3/36 · |p3 − 3p2 + 3p1 − p0|.
+    const ex = p3[0] - 3 * p2[0] + 3 * p1[0] - p0[0], ey = p3[1] - 3 * p2[1] + 3 * p1[1] - p0[1];
+    if (depth >= 8 || (Math.sqrt(3) / 36) * Math.hypot(ex, ey) <= tolerance) {
+        out.push(["Q", (3 * (p1[0] + p2[0]) - p0[0] - p3[0]) / 4, (3 * (p1[1] + p2[1]) - p0[1] - p3[1]) / 4, p3[0], p3[1]]);
+        return;
+    }
+    const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3), ab = mid(a, b), bc = mid(b, c), m = mid(ab, bc);
+    cubicToQuads(p0, a, ab, m, tolerance, out, depth + 1);
+    cubicToQuads(m, bc, c, p3, tolerance, out, depth + 1);
+}
+/** A path with only Animate's commands (M, L, Q): its cubics as quadratic pieces. The same path when it has none. */
+function asQuads(path, tolerance = 0.05) {
+    if (!path.some((c) => c[0] === "C"))
+        return path;
+    const out = [];
+    let at = [0, 0];
+    for (const c of path) {
+        if (c[0] === "C") {
+            cubicToQuads(at, [c[1], c[2]], [c[3], c[4]], [c[5], c[6]], tolerance, out);
+            at = [c[5], c[6]];
+            continue;
+        }
+        out.push(c);
+        at = c[0] === "Q" ? [c[3], c[4]] : [c[1], c[2]];
+    }
+    return out;
+}
+/** A shape with only Animate's commands in its paths (asQuads); the same shape when it has no cubics. */
+function quadShape(el) {
+    const has = (list) => list.some((entry) => entry.paths.some((path) => path.some((c) => c[0] === "C")));
+    if (!has(el.fills) && !has(el.strokes))
+        return el;
+    return { ...el, fills: el.fills.map((f) => ({ ...f, paths: f.paths.map((p) => asQuads(p)) })), strokes: el.strokes.map((st) => ({ ...st, paths: st.paths.map((p) => asQuads(p)) })) };
+}
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const kids = (el, name) => el ? Array.from(el.children).filter((child) => !name || child.localName === name) : [];
 const child = (el, name) => kids(el, name)[0] || null;
@@ -5280,6 +5196,33 @@ function matrixOf(el) {
     if (!m)
         return [...IDENTITY];
     return [num(m.getAttribute("a"), 1), num(m.getAttribute("b")), num(m.getAttribute("c")), num(m.getAttribute("d"), 1), num(m.getAttribute("tx")), num(m.getAttribute("ty"))];
+}
+/** An Edge's "cubics" text → its curves of two or more pieces (one piece shows one segment already): "!x y (;c1 c2 end q… Q… q…);". */
+function parseCubics(text, out) {
+    for (const group of text.matchAll(/!\s*(\S+)\s+(\S+)\s*\(([^)]*)\)/g)) {
+        const start = [xflNumber(group[1]), xflNumber(group[2])];
+        for (const part of group[3].split(";")) {
+            const head = part.match(/^\s*(\S+),(\S+)\s+(\S+),(\S+)\s+([^\s,]+),([^\sqQ]+)/);
+            if (!head)
+                continue;
+            const [c1, c2, end] = [[head[1], head[2]], [head[3], head[4]], [head[5], head[6]]].map(([x, y]) => [xflNumber(x), xflNumber(y)]);
+            // The pieces it stands for: their points follow "q" (Q marks their control points).
+            let mode = "", anchors = 0;
+            const rest = part.slice(head[0].length).match(/[qQ]|#[0-9A-Fa-f]+(?:\.[0-9A-Fa-f]+)?|-?\d+(?:\.\d+)?/g) || [];
+            for (let i = 0; i < rest.length;) {
+                if (rest[i] === "q" || rest[i] === "Q") {
+                    mode = rest[i];
+                    i += 1;
+                    continue;
+                }
+                if (mode === "q")
+                    anchors += 1;
+                i += 2;
+            }
+            if (anchors - 1 >= 2)
+                out.push([px(start[0]), px(start[1]), px(c1[0]), px(c1[1]), px(c2[0]), px(c2[1]), px(end[0]), px(end[1]), anchors - 1]);
+        }
+    }
 }
 const TOKEN = /[!|/[\]]|S\d+|#[0-9A-Fa-f]+(?:\.[0-9A-Fa-f]+)?|-?\d+(?:\.\d+)?/g;
 /** An edge string → one piece per segment, in twips. */
@@ -5392,6 +5335,13 @@ function strokeOf(el) {
     };
     if (s.localName === "PaintBrushStroke" && s.getAttribute("paintBrushDefinition"))
         out.brush = s.getAttribute("paintBrushDefinition");
+    // Animate's dashed line (dash1 long, dash2 apart) and dotted line (round dots the line's weight across, dotSpace apart).
+    if (s.localName === "DashedStroke")
+        out.line = { dash: num(s.getAttribute("dash1"), 6), gap: num(s.getAttribute("dash2"), 6) };
+    if (s.localName === "DottedStroke") {
+        out.caps = "round";
+        out.line = { dash: 0, gap: num(s.getAttribute("dotSpace"), 3) + out.w };
+    }
     return out;
 }
 function shapeOf(el) {
@@ -5406,7 +5356,11 @@ function shapeOf(el) {
     }
     const byFill = new Map();
     const byStroke = new Map();
+    const cubics = [];
     for (const edge of kids(child(el, "edges"), "Edge")) {
+        const curves = edge.getAttribute("cubics");
+        if (curves)
+            parseCubics(curves, cubics);
         const text = edge.getAttribute("edges");
         if (!text)
             continue;
@@ -5426,6 +5380,7 @@ function shapeOf(el) {
         fills: sorted(byFill).map(([index, pieces]) => ({ style: fillStyles[index] || { t: "solid", color: "#000000", alpha: 0 }, paths: contours(pieces) })),
         strokes: sorted(byStroke).filter(([index]) => strokeStyles[index]).map(([index, pieces]) => ({ style: strokeStyles[index], paths: strokePaths(pieces) })),
         fillStyles, strokeStyles,
+        ...(cubics.length ? { cubics } : {}),
     };
 }
 function instanceOf(el, warnings) {
@@ -5689,7 +5644,7 @@ async function readFla(file, name, onProgress) {
  * the browser; one read by other code (an older version of these functions) is never used, it is read again.
  */
 exports.FLA_READER_STAMP = (() => {
-    const source = [kids, child, path_, num, exports.displayName, xflNumber, matrixOf, parseEdges, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
+    const source = [kids, child, path_, num, exports.displayName, xflNumber, matrixOf, parseEdges, parseCubics, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
         fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
     let hash = 0x811c9dc5;
     for (let index = 0; index < source.length; index += 1)
@@ -5840,6 +5795,264 @@ async function writeZip(files) {
 }
 
 };
+defs["lib/native/names"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.layerKey = void 0;
+exports.autoNames = autoNames;
+exports.autoNameAt = autoNameAt;
+const nameOf = (count) => (count === 0 ? "instance" : `instance_${count}`);
+/** Layers are found by name and, for repeated names, by which one of them it is. */
+/** A layer's name as the file has it: a renamed layer keeps its file name here; a layer the file does not have has "" (it matches nothing). */
+const fileNameOf = (layer) => layer.fileName ?? layer.name;
+const layerKey = (layers, index) => {
+    const name = fileNameOf(layers[index]);
+    let nth = 0;
+    for (let i = 0; i < index; i += 1)
+        if (fileNameOf(layers[i]) === name)
+            nth += 1;
+    return `${name}\u0000${nth}`;
+};
+exports.layerKey = layerKey;
+function autoNames(timeline) {
+    const out = new Map();
+    let count = 0;
+    timeline.layers.forEach((layer, index) => {
+        // (A layer a character fix made is not in the file: it names nothing.)
+        if (layer.type === "folder" || layer.moved)
+            return;
+        const rows = [];
+        let prev, prevKey;
+        for (const k of layer.frames) {
+            // The same symbol carrying on from the keyframe before (no gap) is the same instance.
+            const continues = !!prevKey && prevKey.i + prevKey.d === k.i;
+            const names = k.elements.map((el, e) => {
+                if (el.k !== "instance")
+                    return "";
+                const before = continues ? prevKey.elements[e] : undefined;
+                return before?.k === "instance" && before.item === el.item && prev?.names[e] ? prev.names[e] : nameOf(count++);
+            });
+            const row = { i: k.i, names };
+            rows.push(row);
+            prev = row;
+            prevKey = k;
+        }
+        out.set((0, exports.layerKey)(timeline.layers, index), rows);
+    });
+    return out;
+}
+/** The player's name for element `e` of the keyframe showing at `i` on a layer: the last original keyframe at or before it (an F6 copy is the same instance). */
+function autoNameAt(names, key, i, e) {
+    const rows = names?.get(key);
+    if (!rows)
+        return "";
+    let row;
+    for (const r of rows)
+        if (r.i <= i)
+            row = r;
+        else
+            break;
+    return row?.names[e] ?? "";
+}
+
+};
+defs["lib/native/loadDoc"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.nativeDocUrls = void 0;
+exports.loadNativeFromBlob = loadNativeFromBlob;
+exports.forgetKeptDoc = forgetKeptDoc;
+exports.primeNativeDoc = primeNativeDoc;
+exports.readNativeDoc = readNativeDoc;
+exports.loadNativeDoc = loadNativeDoc;
+exports.findFlaUrl = findFlaUrl;
+/**
+ * Loads a character's .fla into the native model: reads the document, decodes its pictures and
+ * art brushes, and returns a renderer. One load per URL (a .fla is several MB).
+ */
+const xfl_1 = require("lib/fla/xfl");
+const bitmaps_1 = require("lib/fla/bitmaps");
+const render_1 = require("lib/native/render");
+const fixes_1 = require("lib/native/fixes");
+const cache = new Map();
+async function loadNativeFromBlob(blob, name, onProgress) {
+    return loadedFrom(await (0, xfl_1.readFla)(blob, name, onProgress));
+}
+/** A read document's renderer: its pictures decoded, its art brushes loaded. */
+async function loadedFrom(doc) {
+    const images = new Map();
+    for (const [bitmapName, item] of doc.bitmaps) {
+        const decoded = await (0, bitmaps_1.decodeBitmap)(item.data);
+        if (decoded)
+            images.set(bitmapName, await createImageBitmap(new Blob([decoded.bytes])));
+    }
+    const renderer = new render_1.NativeRenderer(doc, { images: images });
+    await renderer.loadBrushes();
+    return { doc, renderer };
+}
+// ---- Read documents kept in the browser (IndexedDB), so a page opened again does not read the .fla again (reading Sardar.fla, 5.5 MB,
+// takes about half a second). A kept document is used only for the same file (its size and date) read by the same code
+// (FLA_READER_STAMP); otherwise the file is read and kept again. Nothing is sent anywhere: this is the browser's own storage.
+const STORE = "docs";
+let dbPromise = null;
+function keptDocs() {
+    if (!dbPromise)
+        dbPromise = new Promise((resolve) => {
+            try {
+                const open = indexedDB.open("cb-native-fla", 1);
+                open.onupgradeneeded = () => { open.result.createObjectStore(STORE); };
+                open.onsuccess = () => resolve(open.result);
+                open.onerror = () => resolve(null);
+                open.onblocked = () => resolve(null);
+            }
+            catch {
+                resolve(null);
+            }
+        });
+    return dbPromise;
+}
+async function keptDoc(url, key) {
+    const db = await keptDocs();
+    if (!db)
+        return null;
+    return new Promise((resolve) => {
+        try {
+            const request = db.transaction(STORE, "readonly").objectStore(STORE).get(url);
+            request.onsuccess = () => { const kept = request.result; resolve(kept && kept.key === key ? kept.doc : null); };
+            request.onerror = () => resolve(null);
+        }
+        catch {
+            resolve(null);
+        }
+    });
+}
+function keepDoc(url, key, doc) {
+    // After the character is on screen, when the page is idle: the symbols not read yet are read a few at a time (readFla reads a
+    // symbol when it is first used), then the whole document is stored (as a plain Map: the browser stores a Map's entries as they are).
+    const idle = (then) => {
+        if (typeof requestIdleCallback === "function")
+            requestIdleCallback((deadline) => then(() => deadline.timeRemaining()), { timeout: 4000 });
+        else
+            setTimeout(() => { const until = performance.now() + 8; then(() => until - performance.now()); }, 200);
+    };
+    const store = () => void keptDocs().then((db) => {
+        try {
+            db?.transaction(STORE, "readwrite").objectStore(STORE).put({ key, doc: { ...doc, symbols: new Map(doc.symbols) } }, url);
+        }
+        catch { /* full or closed: read again next time */ }
+    });
+    const symbols = doc.symbols;
+    const step = () => idle((left) => {
+        let first = true; // at least one each time, so a page that is never idle still gets there
+        if (!symbols.readMore || symbols.readMore(() => { const go = first || left() > 3; first = false; return go; }))
+            store();
+        else
+            step();
+    });
+    step();
+}
+/** For checks (tools/stage-c): how each .fla was loaded this page, and how long it took. */
+const noteLoad = (url, kept, ms, doc) => {
+    const w = globalThis;
+    (w.__CBS_FLA_LOADS__ || (w.__CBS_FLA_LOADS__ = [])).push({ url, kept, ms: Math.round(ms) });
+    // How many library symbols are still not read (readFla reads them when first used; keepDoc reads the rest when idle).
+    (w.__CBS_FLA_UNREAD__ || (w.__CBS_FLA_UNREAD__ = {}))[url] = () => Number(doc.symbols.unreadCount ?? 0);
+};
+/** The fixes file next to a .fla ("" when there is none). */
+async function fixesTextOf(flaUrl) {
+    try {
+        const response = await fetch(`${flaUrl.slice(0, flaUrl.lastIndexOf("/") + 1)}${fixes_1.FIXES_FILE}`, { cache: "no-store" });
+        return response.ok ? await response.text() : "";
+    }
+    catch {
+        return "";
+    }
+}
+const hashOf = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1)
+    h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+/** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
+async function forgetKeptDoc(url) {
+    const db = await keptDocs();
+    try {
+        db?.transaction(STORE, "readwrite").objectStore(STORE).delete(url);
+    }
+    catch { /* read again next time anyway (the key has the fixes) */ }
+}
+/** A frame worker (lib/scene/frameWorker.ts): the document the page read, used as this page's own for `url` (a worker cannot read the .fla). */
+function primeNativeDoc(url, loaded) {
+    cache.set(url, Promise.resolve(loaded));
+}
+/** The addresses of the documents this page has read or is reading (for frame workers). */
+const nativeDocUrls = () => [...cache.keys()];
+exports.nativeDocUrls = nativeDocUrls;
+/** The page's read document of `url` when it has one (for frame workers: lib/scene/framePool.ts), else null. Its symbols are all read first. */
+async function readNativeDoc(url) {
+    const found = cache.get(url);
+    if (!found)
+        return null;
+    const loaded = await found.catch(() => null);
+    if (!loaded)
+        return null;
+    loaded.doc.symbols.readMore?.(); // every symbol not read yet
+    return loaded;
+}
+function loadNativeDoc(url, onProgress) {
+    let found = cache.get(url);
+    if (!found) {
+        found = (async () => {
+            const started = performance.now();
+            const response = await fetch(url);
+            if (!response.ok)
+                throw new Error(`The character's Animate file could not be loaded (${response.status}).`);
+            const file = url.split("/").pop() || "character.fla";
+            let name = file;
+            try {
+                name = decodeURIComponent(file);
+            }
+            catch { /* keep the raw name */ }
+            // The character's fixes (Auto rig "Move up", lib/native/fixes), kept next to its .fla.
+            const fixesText = await fixesTextOf(url);
+            const fixes = (0, fixes_1.parseFixes)(fixesText || "{}");
+            // The same file (size and date) read by the same code, with the same fixes: the kept document.
+            const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
+            const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
+            const kept = key ? await keptDoc(url, key) : null;
+            if (kept) {
+                response.body?.cancel().catch(() => undefined);
+                (0, fixes_1.fixDocument)(kept, fixes);
+                const loaded = await loadedFrom(kept);
+                noteLoad(url, true, performance.now() - started, kept);
+                return loaded;
+            }
+            const doc = await (0, xfl_1.readFla)(await response.blob(), name, onProgress);
+            (0, fixes_1.fixDocument)(doc, fixes);
+            if (key)
+                keepDoc(url, key, doc);
+            const loaded = await loadedFrom(doc);
+            noteLoad(url, false, performance.now() - started, doc);
+            return loaded;
+        })();
+        found.catch(() => cache.delete(url)); // a failed load can be tried again
+        cache.set(url, found);
+    }
+    return found;
+}
+/** Where a character package keeps its .fla: next to its export, in the folder the upload came in. */
+async function findFlaUrl(timelineBase, documentName, sourceFolder) {
+    const root = timelineBase.replace(/cb-fla-timeline\/.*$/, "");
+    const file = `${documentName}.fla`;
+    const candidates = [...(sourceFolder ? [`${root}${encodeURIComponent(sourceFolder)}/${encodeURIComponent(file)}`] : []), `${root}${encodeURIComponent(documentName)}/${encodeURIComponent(file)}`, `${root}${encodeURIComponent(file)}`];
+    for (const url of candidates) {
+        try {
+            if ((await fetch(url, { method: "HEAD" })).ok)
+                return url;
+        }
+        catch { /* try the next place */ }
+    }
+    return null;
+}
+
+};
 defs["lib/fla/bitmaps"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -5936,6 +6149,7 @@ defs["lib/native/render"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NativeRenderer = exports.styleColour = exports.isIdentity = void 0;
+exports.setLineShapes = setLineShapes;
 const colour_1 = require("lib/native/colour");
 const names_1 = require("lib/native/names");
 const colour_2 = require("lib/native/colour");
@@ -5978,6 +6192,8 @@ function pathOf(cmds) {
             p.moveTo(c[1], c[2]);
         else if (c[0] === "L")
             p.lineTo(c[1], c[2]);
+        else if (c[0] === "C")
+            p.bezierCurveTo(c[1], c[2], c[3], c[4], c[5], c[6]);
         else
             p.quadraticCurveTo(c[1], c[2], c[3], c[4]);
     }
@@ -5985,7 +6201,7 @@ function pathOf(cmds) {
 }
 const svgNum = (v) => String(Math.round(v * 100) / 100);
 const svgMatrix = (m) => `matrix(${[m.a, m.b, m.c, m.d, m.e, m.f].map((v) => Math.round(v * 10000) / 10000).join(" ")})`;
-const svgD = (cmds) => cmds.map((c) => (c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNum(c[2])} ${svgNum(c[3])} ${svgNum(c[4])}` : `${c[0]}${svgNum(c[1])} ${svgNum(c[2])}`)).join("");
+const svgD = (cmds) => cmds.map((c) => (c[0] === "C" ? `C${c.slice(1).map((v) => svgNum(v)).join(" ")}` : c[0] === "Q" ? `Q${svgNum(c[1])} ${svgNum(c[2])} ${svgNum(c[3])} ${svgNum(c[4])}` : `${c[0]}${svgNum(c[1])} ${svgNum(c[2])}`)).join("");
 const svgAlpha = (name, a) => (a < 0.999 ? ` ${name}="${svgNum(Math.max(0, a))}"` : "");
 function paint(ctx, style, path, rule, stroke = false) {
     if (style.t === "solid") {
@@ -6023,6 +6239,20 @@ function strokeSetup(ctx, s, width = s.w) {
     ctx.lineCap = CAPS[s.caps] || "round";
     ctx.lineJoin = s.joints === "miter" ? "miter" : s.joints === "bevel" ? "bevel" : "round";
     ctx.miterLimit = s.miter || 3;
+}
+let lineShapes = null;
+function setLineShapes(make) { lineShapes = make; }
+const linePieces = new WeakMap();
+function piecesOfLine(entry) {
+    if (!lineShapes)
+        return null;
+    const had = linePieces.get(entry);
+    if (had)
+        return had;
+    const make = lineShapes;
+    const pieces = entry.paths.flatMap((cmds) => make(entry.style, cmds).map((shape) => ({ path: new Path2D(shape.d), width: shape.width, dash: shape.dash })));
+    linePieces.set(entry, pieces);
+    return pieces;
 }
 const lastPoint = (cmds) => { const c = cmds[cmds.length - 1]; return [c[c.length - 2], c[c.length - 1]]; };
 class NativeRenderer {
@@ -6078,6 +6308,13 @@ class NativeRenderer {
         this.insideKept = 0;
         /** While a mask layer is drawn: masks always draw (they only cut what is under them), so a kept piece under one is not cut away. */
         this.inMask = 0;
+        /**
+         * The canvases a masked group is drawn on (its content, and the mask), one pair for each depth of masks inside masks, kept from
+         * draw to draw: made new for every mask, a frame of 20 characters at 4K made and threw away hundreds of 33 MB canvases, and the
+         * desktop app's Chrome spent most of an export's time making and collecting them (some 1 s a frame instead of 17 ms).
+         */
+        this.maskCanvases = [];
+        this.maskDepth = 0;
         this.measuring = 0;
         /** The part edits by the drawing path they apply to (a key naming several shapes puts its edit on each), for the pose `root`. */
         this.editPaths = null;
@@ -6358,6 +6595,27 @@ class NativeRenderer {
         }
         this.only = keep.size ? { keep, path } : null;
         return this.only;
+    }
+    maskPair(width, height) {
+        let pair = this.maskCanvases[this.maskDepth];
+        if (!pair)
+            pair = this.maskCanvases[this.maskDepth] = [new OffscreenCanvas(width, height), new OffscreenCanvas(width, height)];
+        for (const canvas of pair) {
+            if (canvas.width !== width || canvas.height !== height) {
+                canvas.width = width;
+                canvas.height = height;
+                continue;
+            } // cleared and reset
+            const c = canvas.getContext("2d");
+            c.reset?.();
+            if (!c.reset) {
+                c.setTransform(1, 0, 0, 1, 0, 0);
+                c.globalAlpha = 1;
+                c.globalCompositeOperation = "source-over";
+                c.clearRect(0, 0, width, height);
+            }
+        }
+        return pair;
     }
     /** Part layers: "draw" (a kept part, or nothing is filtered), "path" (a piece on the way to one: draw it, its other pieces are left out) or "skip". */
     onlyState(el, autoName) {
@@ -6998,6 +7256,23 @@ class NativeRenderer {
             const s0 = el.strokes[i], style = (0, colour_2.recolourStroke)(s0.style, rules);
             if (style.brush && s0.paths.every((c) => this.drawBrush(ctx, style, c[0][1], c[0][2], ...lastPoint(c))))
                 continue;
+            const pieces = style.line && !style.brush ? piecesOfLine(s0) : null;
+            if (pieces) {
+                // Dashes, a width shape, arrowheads: drawn as the scene draws its lines.
+                for (const piece of pieces) {
+                    if (piece.width == null) {
+                        paint(ctx, style.fill, piece.path, "nonzero");
+                        continue;
+                    }
+                    strokeSetup(ctx, style, piece.width);
+                    if (piece.dash?.length)
+                        ctx.setLineDash(piece.dash);
+                    paint(ctx, style.fill, piece.path, null, true);
+                    if (piece.dash?.length)
+                        ctx.setLineDash([]);
+                }
+                continue;
+            }
             strokeSetup(ctx, style);
             paint(ctx, style.fill, cached.strokes[i], null, true);
         }
@@ -7264,43 +7539,49 @@ class NativeRenderer {
                 continue;
             }
             const { width, height } = ctx.canvas;
-            const content = new OffscreenCanvas(width, height), mask = new OffscreenCanvas(width, height);
+            const [content, mask] = this.maskPair(width, height);
             const cc = content.getContext("2d"), mc = mask.getContext("2d");
-            cc.setTransform(ctx.getTransform());
-            mc.setTransform(ctx.getTransform());
-            cc.globalAlpha = ctx.globalAlpha;
-            // Picking a colour: the top-most shape among the masked layers counts only where the mask covers the point.
-            const outer = this.probe;
-            const inner = outer ? { ...outer, hit: null } : null;
-            this.probe = inner;
-            kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
-            const coverage = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
-            this.probe = coverage;
-            this.inMask += 1;
+            this.maskDepth += 1;
             try {
-                this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                cc.setTransform(ctx.getTransform());
+                mc.setTransform(ctx.getTransform());
+                cc.globalAlpha = ctx.globalAlpha;
+                // Picking a colour: the top-most shape among the masked layers counts only where the mask covers the point.
+                const outer = this.probe;
+                const inner = outer ? { ...outer, hit: null } : null;
+                this.probe = inner;
+                kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                const coverage = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
+                this.probe = coverage;
+                this.inMask += 1;
+                try {
+                    this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                }
+                finally {
+                    this.inMask -= 1;
+                }
+                this.probe = outer;
+                if (outer) {
+                    if (inner?.hit && coverage?.hit) {
+                        outer.hit = inner.hit;
+                        outer.subPiece = inner.subPiece;
+                        outer.subShape = inner.subShape;
+                    }
+                    continue;
+                }
+                cc.setTransform(1, 0, 0, 1, 0, 0);
+                cc.globalAlpha = 1;
+                cc.globalCompositeOperation = "destination-in";
+                cc.drawImage(mask, 0, 0);
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.globalAlpha = 1;
+                ctx.drawImage(content, 0, 0);
+                ctx.restore();
             }
             finally {
-                this.inMask -= 1;
+                this.maskDepth -= 1;
             }
-            this.probe = outer;
-            if (outer) {
-                if (inner?.hit && coverage?.hit) {
-                    outer.hit = inner.hit;
-                    outer.subPiece = inner.subPiece;
-                    outer.subShape = inner.subShape;
-                }
-                continue;
-            }
-            cc.setTransform(1, 0, 0, 1, 0, 0);
-            cc.globalAlpha = 1;
-            cc.globalCompositeOperation = "destination-in";
-            cc.drawImage(mask, 0, 0);
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.globalAlpha = 1;
-            ctx.drawImage(content, 0, 0);
-            ctx.restore();
         }
     }
 }
@@ -8351,6 +8632,524 @@ async function addPicture(target, picture) {
     image.close?.();
     return { item, width: saved.width, height: saved.height };
 }
+
+};
+defs["lib/native/drawShape"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.lineStyleOf = exports.invertMatrix = void 0;
+exports.parsePathData = parsePathData;
+exports.solidOf = solidOf;
+exports.shapeFromDrawing = shapeFromDrawing;
+exports.drawPathOf = drawPathOf;
+exports.cmdsOfDrawPath = cmdsOfDrawPath;
+const drawStroke_1 = require("lib/drawStroke");
+const render_1 = require("lib/native/render");
+const applyM = (m, p) => [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
+const invertMatrix = (m) => {
+    const det = m[0] * m[3] - m[1] * m[2] || 1e-9;
+    return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+};
+exports.invertMatrix = invertMatrix;
+/** An SVG circular / elliptical arc (endpoint form, no rotation) as cubic pieces of at most 90°. */
+function arcToCubics(from, rx, ry, large, sweep, to) {
+    if (rx <= 0 || ry <= 0)
+        return [["L", to[0], to[1]]];
+    const dx = (from[0] - to[0]) / 2, dy = (from[1] - to[1]) / 2;
+    const lambda = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+    if (lambda > 1) {
+        rx *= Math.sqrt(lambda);
+        ry *= Math.sqrt(lambda);
+    }
+    const sign = large === sweep ? -1 : 1;
+    const num = rx * rx * ry * ry - rx * rx * dy * dy - ry * ry * dx * dx, den = rx * rx * dy * dy + ry * ry * dx * dx;
+    const k = sign * Math.sqrt(Math.max(0, num / (den || 1e-12)));
+    const cxp = (k * rx * dy) / ry, cyp = (-k * ry * dx) / rx;
+    const cx = cxp + (from[0] + to[0]) / 2, cy = cyp + (from[1] + to[1]) / 2;
+    const angle = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    const t1 = angle(1, 0, (dx - cxp) / rx, (dy - cyp) / ry);
+    let dt = angle((dx - cxp) / rx, (dy - cyp) / ry, (-dx - cxp) / rx, (-dy - cyp) / ry);
+    if (!sweep && dt > 0)
+        dt -= 2 * Math.PI;
+    if (sweep && dt < 0)
+        dt += 2 * Math.PI;
+    const n = Math.max(1, Math.ceil(Math.abs(dt) / (Math.PI / 2) - 1e-9));
+    const step = dt / n, h = (4 / 3) * Math.tan(step / 4);
+    const out = [];
+    for (let i = 0; i < n; i += 1) {
+        const a = t1 + i * step, b = a + step;
+        const p0 = [cx + rx * Math.cos(a), cy + ry * Math.sin(a)], p3 = [cx + rx * Math.cos(b), cy + ry * Math.sin(b)];
+        out.push(["C", p0[0] - h * rx * Math.sin(a), p0[1] + h * ry * Math.cos(a), p3[0] + h * rx * Math.sin(b), p3[1] - h * ry * Math.cos(b), i === n - 1 ? to[0] : p3[0], i === n - 1 ? to[1] : p3[1]]);
+    }
+    return out;
+}
+/** The absolute M / L / C / Q / A / Z path data CB draws (lib/drawStroke, lib/drawing) as sub-paths of lines and cubics. */
+function parsePathData(d) {
+    const tokens = d.match(/[MLCQAZmlcqaz]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) || [];
+    const subs = [];
+    let cur = null, at = [0, 0], i = 0, cmd = "";
+    const n = () => Number(tokens[i++]);
+    while (i < tokens.length) {
+        if (/[A-Za-z]/.test(tokens[i]))
+            cmd = tokens[i++].toUpperCase();
+        if (cmd === "Z") {
+            if (cur) {
+                cur.closed = true;
+                at = cur.start;
+            }
+            cur = null;
+            continue;
+        }
+        if (cmd === "M") {
+            at = [n(), n()];
+            cur = { start: at, segs: [], closed: false };
+            subs.push(cur);
+            cmd = "L";
+            continue;
+        }
+        if (!cur) {
+            cur = { start: at, segs: [], closed: false };
+            subs.push(cur);
+        }
+        if (cmd === "L") {
+            at = [n(), n()];
+            cur.segs.push(["L", at[0], at[1]]);
+        }
+        else if (cmd === "C") {
+            const s = ["C", n(), n(), n(), n(), n(), n()];
+            cur.segs.push(s);
+            at = [s[5], s[6]];
+        }
+        else if (cmd === "Q") {
+            const qx = n(), qy = n(), x = n(), y = n();
+            cur.segs.push(["C", at[0] + (2 / 3) * (qx - at[0]), at[1] + (2 / 3) * (qy - at[1]), x + (2 / 3) * (qx - x), y + (2 / 3) * (qy - y), x, y]);
+            at = [x, y];
+        }
+        else if (cmd === "A") {
+            const rx = n(), ry = n();
+            n();
+            const large = n() !== 0, sweep = n() !== 0, x = n(), y = n();
+            cur.segs.push(...arcToCubics(at, rx, ry, large, sweep, [x, y]));
+            at = [x, y];
+        }
+        else
+            i += 1; // anything else: skipped
+    }
+    return subs.filter((sub) => sub.segs.length);
+}
+/** A sub-path as Animate path commands (through `m`); a fill outline is always closed. */
+function subToCmds(sub, m, close, tolerance) {
+    const start = applyM(m, sub.start);
+    const out = [["M", start[0], start[1]]];
+    let at = start;
+    for (const seg of sub.segs) {
+        if (seg[0] === "L") {
+            const p = applyM(m, [seg[1], seg[2]]);
+            out.push(["L", p[0], p[1]]);
+            at = p;
+            continue;
+        }
+        const c1 = applyM(m, [seg[1], seg[2]]), c2 = applyM(m, [seg[3], seg[4]]), p = applyM(m, [seg[5], seg[6]]);
+        const straight = Math.hypot(c1[0] - at[0], c1[1] - at[1]) < 1e-6 && Math.hypot(c2[0] - p[0], c2[1] - p[1]) < 1e-6;
+        // A curve stays one cubic ("C"), so it comes back as one segment between its two points (not as quadratic pieces, each a point).
+        if (straight)
+            out.push(["L", p[0], p[1]]);
+        else
+            out.push(["C", c1[0], c1[1], c2[0], c2[1], p[0], p[1]]);
+        at = p;
+    }
+    if ((close || sub.closed) && Math.hypot(at[0] - start[0], at[1] - start[1]) > 1e-6)
+        out.push(["L", start[0], start[1]]);
+    return out;
+}
+/** A CSS colour as Animate's solid fill (#rrggbb and its alpha). */
+function solidOf(colour, alpha = 1) {
+    const c = colour.trim();
+    let hex = "#000000", a = alpha;
+    if (/^#[0-9a-f]{3}$/i.test(c))
+        hex = `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`;
+    else if (/^#[0-9a-f]{6}$/i.test(c))
+        hex = c;
+    else if (/^#[0-9a-f]{8}$/i.test(c)) {
+        hex = c.slice(0, 7);
+        a *= parseInt(c.slice(7), 16) / 255;
+    }
+    else {
+        const rgb = c.match(/rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+%?))?\s*\)/i);
+        if (rgb) {
+            hex = `#${[rgb[1], rgb[2], rgb[3]].map((v) => Math.round(Number(v)).toString(16).padStart(2, "0")).join("")}`;
+            if (rgb[4])
+                a *= rgb[4].endsWith("%") ? parseFloat(rgb[4]) / 100 : Number(rgb[4]);
+        }
+    }
+    return { t: "solid", color: hex.toLowerCase(), alpha: Math.max(0, Math.min(1, a)) };
+}
+/**
+ * A drawing made by CB's tools (its paths around its x, y; no scale or turn) as an Animate drawn shape at that place in the open
+ * level: fills from its filled outlines (tapered lines, brushes and arrowheads are filled outlines too), strokes from its plain lines.
+ * Dashes are not kept (Animate's strokes here are solid).
+ */
+function shapeFromDrawing(object, tolerance = 0.05) {
+    // A line with a dash pattern, a width shape or arrowheads stays a line (Stroke.line), so it can still be changed inside the pose.
+    const extras = {
+        ...(object.strokeDash != null ? { dash: object.strokeDash, gap: object.strokeGap, dash2: object.strokeDash2, gap2: object.strokeGap2 } : {}),
+        ...(object.strokeProfile && object.strokeProfile !== "uniform" ? { profile: object.strokeProfile } : {}),
+        ...(object.arrowStart && object.arrowStart !== "none" ? { arrowStart: object.arrowStart } : {}),
+        ...(object.arrowEnd && object.arrowEnd !== "none" ? { arrowEnd: object.arrowEnd } : {}),
+    };
+    if (Object.keys(extras).length && object.strokeColor && object.strokeColor !== "none" && (object.strokeWidth ?? 1) > 0 && !object.brushKind) {
+        const filled = object.fillColor ? shapeFromDrawing({ ...object, strokeColor: undefined, strokeDash: undefined, strokeProfile: undefined, arrowStart: undefined, arrowEnd: undefined }, tolerance) : null;
+        const cap = object.strokeCap ?? "round", join = object.strokeJoin ?? "round";
+        const style = { w: object.strokeWidth ?? 1, caps: cap === "butt" ? "none" : cap, joints: join, miter: join === "miter" ? drawStroke_1.MITER_LIMIT : 3, scale: "normal", fill: solidOf(object.strokeColor, 1), line: extras };
+        const identity = [1, 0, 0, 1, 0, 0];
+        const lines = (object.paths || []).filter((path) => path.anchors.length >= 2).map((path) => cmdsOfDrawPath(path, identity, false, tolerance));
+        if (!lines.length)
+            return filled;
+        return { k: "shape", m: [1, 0, 0, 1, Number(object.x || 0), Number(object.y || 0)], fills: filled?.fills || [], strokes: [{ style, paths: lines }], fillStyles: filled?.fillStyles || {}, strokeStyles: { 1: style } };
+    }
+    const { shapes } = (0, drawStroke_1.drawingShapes)(object, object.paths || []);
+    const fills = [];
+    const strokes = [];
+    const identity = [1, 0, 0, 1, 0, 0];
+    for (const shape of shapes) {
+        const subs = parsePathData(shape.d);
+        if (!subs.length)
+            continue;
+        const alpha = shape.opacity ?? 1;
+        if (shape.fill && shape.fill !== "none")
+            fills.push({ style: solidOf(shape.fill, alpha), paths: subs.map((sub) => subToCmds(sub, identity, true, tolerance)) });
+        if (shape.stroke && shape.stroke !== "none" && (shape.strokeWidth || 0) > 0) {
+            const style = { w: shape.strokeWidth || 1, caps: shape.cap === "butt" ? "none" : shape.cap || "round", joints: shape.join || "round", miter: shape.join === "miter" ? drawStroke_1.MITER_LIMIT : 3, scale: "normal", fill: solidOf(shape.stroke, alpha) };
+            strokes.push({ style, paths: subs.map((sub) => subToCmds(sub, identity, false, tolerance)) });
+        }
+    }
+    if (!fills.length && !strokes.length)
+        return null;
+    const fillStyles = {}, strokeStyles = {};
+    fills.forEach((f, i) => { fillStyles[i + 1] = f.style; });
+    strokes.forEach((s, i) => { strokeStyles[i + 1] = s.style; });
+    return { k: "shape", m: [1, 0, 0, 1, Number(object.x || 0), Number(object.y || 0)], fills, strokes, fillStyles, strokeStyles };
+}
+const corner = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
+const NEAR = 1e-4;
+/** Animate's curves of a shape (ShapeElement.cubics) by their two end points, for drawPathOf. */
+const runIndex = new WeakMap();
+const spot = (x, y) => `${Math.round(x * 100)},${Math.round(y * 100)}`;
+function runsAt(runs) {
+    let index = runIndex.get(runs);
+    if (index)
+        return index;
+    index = new Map();
+    for (const run of runs)
+        for (const key of [spot(run[0], run[1]), spot(run[6], run[7])])
+            (index.get(key) || index.set(key, []).get(key)).push(run);
+    runIndex.set(runs, index);
+    return index;
+}
+/** One sub-path's pieces (null when the path holds several sub-paths: those are left as they are). */
+function piecesOf(cmds) {
+    const pieces = [];
+    let at = [0, 0], start = [0, 0];
+    for (const cmd of cmds) {
+        if (cmd[0] === "M") {
+            if (pieces.length)
+                return null;
+            at = start = [cmd[1], cmd[2]];
+            continue;
+        }
+        const to = cmd[0] === "C" ? [cmd[5], cmd[6]] : cmd[0] === "Q" ? [cmd[3], cmd[4]] : [cmd[1], cmd[2]];
+        pieces.push({ from: at, to, cmd });
+        at = to;
+    }
+    return { pieces, closed: pieces.length > 1 && spot(at[0], at[1]) === spot(start[0], start[1]) };
+}
+/**
+ * Where a point of the shape's outlines must stay a point: where three or more edges meet (the outlines through it do not all go on to
+ * the same two neighbours). An edge two fills share then gets the same points in both outlines, so editing one keeps them together.
+ */
+const junctionsOf = new WeakMap();
+function junctions(shape) {
+    let out = junctionsOf.get(shape);
+    if (out)
+        return out;
+    const around = new Map();
+    for (const cmds of [...shape.fills.flatMap((f) => f.paths), ...shape.strokes.flatMap((st) => st.paths)]) {
+        const made = piecesOf(cmds);
+        if (!made)
+            continue;
+        const { pieces, closed } = made, n = pieces.length;
+        for (let k = 0; k < n; k += 1) {
+            if (!closed && k === 0)
+                continue;
+            const before = pieces[(k - 1 + n) % n].from, here = pieces[k].from, after = pieces[k].to;
+            const pair = [spot(before[0], before[1]), spot(after[0], after[1])].sort().join("|");
+            const key = spot(here[0], here[1]);
+            (around.get(key) || around.set(key, new Set()).get(key)).add(pair);
+        }
+    }
+    out = new Set([...around].filter(([, pairs]) => pairs.size > 1).map(([key]) => key));
+    junctionsOf.set(shape, out);
+    return out;
+}
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const len = (a) => Math.hypot(a[0], a[1]);
+const unit = (a) => { const l = len(a); return l > 1e-9 ? [a[0] / l, a[1] / l] : [0, 0]; };
+const bez = (p0, p1, p2, p3, u) => {
+    const v = 1 - u, a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u, d = u * u * u;
+    return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+};
+const quadAt = (p, t) => {
+    const c = p.cmd, v = 1 - t;
+    return [v * v * p.from[0] + 2 * v * t * c[1] + t * t * p.to[0], v * v * p.from[1] + 2 * v * t * c[2] + t * t * p.to[1]];
+};
+const ctrlOf = (p) => [p.cmd[1], p.cmd[2]];
+/**
+ * A run of quadratic pieces between two points that must stay (corners, junctions, lines) as Animate shows it: as few cubics as follow
+ * the pieces to within a fraction of a pixel, each with the run's own end directions; where one cubic does not fit, the run is cut at
+ * the piece end it misses most and each side tried again (the same cut from either end, so a shared edge comes out the same both ways).
+ */
+function fitRun(run, out) {
+    if (run.length === 1) {
+        out.push(run[0].cmd);
+        return;
+    }
+    const p0 = run[0].from, p3 = run[run.length - 1].to;
+    const t0 = unit(sub(ctrlOf(run[0]), p0)), t3 = unit(sub(ctrlOf(run[run.length - 1]), p3));
+    // Samples along the pieces (their ends inside the run, and three spots on each), placed by length along them.
+    const samples = [p0], ends = [];
+    run.forEach((piece, k) => { for (const t of [0.25, 0.5, 0.75])
+        samples.push(quadAt(piece, t)); if (k < run.length - 1) {
+        ends.push(samples.length);
+        samples.push(piece.to);
+    } });
+    samples.push(p3);
+    const along = [0];
+    for (let i = 1; i < samples.length; i += 1)
+        along.push(along[i - 1] + len(sub(samples[i], samples[i - 1])));
+    const total = along[along.length - 1] || 1;
+    let us = along.map((d) => d / total);
+    const chord = len(sub(p3, p0));
+    let a = chord / 3, b = chord / 3;
+    for (let pass = 0; pass < 3; pass += 1) {
+        // Least squares for the two handle lengths (Schneider), then each sample's spot on the curve found again.
+        let c11 = 0, c12 = 0, c22 = 0, x1 = 0, x2 = 0;
+        samples.forEach((d, i) => {
+            const u = us[i], v = 1 - u, b0 = v * v * v, b1 = 3 * v * v * u, b2 = 3 * v * u * u, b3 = u * u * u;
+            const A1 = [t0[0] * b1, t0[1] * b1], A2 = [t3[0] * b2, t3[1] * b2];
+            const r = [d[0] - (b0 + b1) * p0[0] - (b2 + b3) * p3[0], d[1] - (b0 + b1) * p0[1] - (b2 + b3) * p3[1]];
+            c11 += A1[0] * A1[0] + A1[1] * A1[1];
+            c12 += A1[0] * A2[0] + A1[1] * A2[1];
+            c22 += A2[0] * A2[0] + A2[1] * A2[1];
+            x1 += A1[0] * r[0] + A1[1] * r[1];
+            x2 += A2[0] * r[0] + A2[1] * r[1];
+        });
+        const det = c11 * c22 - c12 * c12;
+        const na = Math.abs(det) > 1e-12 ? (x1 * c22 - x2 * c12) / det : chord / 3, nb = Math.abs(det) > 1e-12 ? (c11 * x2 - c12 * x1) / det : chord / 3;
+        a = na > 1e-6 && na < chord * 3 + 1 ? na : chord / 3;
+        b = nb > 1e-6 && nb < chord * 3 + 1 ? nb : chord / 3;
+        const p1 = [p0[0] + t0[0] * a, p0[1] + t0[1] * a], p2 = [p3[0] + t3[0] * b, p3[1] + t3[1] * b];
+        us = us.map((u, i) => {
+            if (i === 0 || i === us.length - 1)
+                return u;
+            // One Newton step towards the curve's nearest spot.
+            const q = bez(p0, p1, p2, p3, u), h = 1e-4, q1 = bez(p0, p1, p2, p3, Math.min(1, u + h)), q0 = bez(p0, p1, p2, p3, Math.max(0, u - h));
+            const d1 = [(q1[0] - q0[0]) / (2 * h), (q1[1] - q0[1]) / (2 * h)], d2 = [(q1[0] - 2 * q[0] + q0[0]) / (h * h), (q1[1] - 2 * q[1] + q0[1]) / (h * h)];
+            const diff = sub(q, samples[i]), num = diff[0] * d1[0] + diff[1] * d1[1], den = d1[0] * d1[0] + d1[1] * d1[1] + diff[0] * d2[0] + diff[1] * d2[1];
+            return Math.abs(den) > 1e-12 ? Math.max(0, Math.min(1, u - num / den)) : u;
+        });
+    }
+    const p1 = [p0[0] + t0[0] * a, p0[1] + t0[1] * a], p2 = [p3[0] + t3[0] * b, p3[1] + t3[1] * b];
+    const misses = samples.map((d, i) => len(sub(bez(p0, p1, p2, p3, us[i]), d)));
+    const tolerance = Math.max(0.45, total * 0.009);
+    if (Math.max(...misses) <= tolerance) {
+        out.push(["C", p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]]);
+        return;
+    }
+    // Cut at the piece end the curve misses most (inner ends only).
+    let cut = 1, worst = -1;
+    ends.forEach((sampleIndex, k) => { if (misses[sampleIndex] > worst + 1e-9) {
+        worst = misses[sampleIndex];
+        cut = k + 1;
+    } });
+    fitRun(run.slice(0, cut), out);
+    fitRun(run.slice(cut), out);
+}
+/**
+ * A path as Direct Selection shows it, Animate's way: the runs of pieces that stand for one of Animate's saved curves become that curve
+ * (ShapeElement.cubics), and the other smooth runs of quadratic pieces become as few cubics as follow them (fitRun). Corners, lines,
+ * junctions and cubics already there stay points. What is drawn is not changed by this (only what Direct Selection shows and edits).
+ */
+const shownAs = new WeakMap();
+function asAnimateShows(cmds, shape) {
+    const had = shownAs.get(cmds);
+    if (had)
+        return had;
+    const made = piecesOf(cmds);
+    if (!made || made.pieces.length < 2)
+        return cmds;
+    let { pieces } = made;
+    const { closed } = made;
+    const index = shape.cubics?.length ? runsAt(shape.cubics) : null;
+    const keepAt = junctions(shape);
+    // 1. Animate's saved curves.
+    const fits = (list, i) => {
+        if (!index)
+            return null;
+        const from = list[i].from;
+        for (const run of index.get(spot(from[0], from[1])) || []) {
+            const n = run[8];
+            if (i + n > list.length)
+                continue;
+            const forward = spot(run[0], run[1]) === spot(from[0], from[1]);
+            const end = list[i + n - 1].to, want = forward ? [run[6], run[7]] : [run[0], run[1]];
+            if (spot(end[0], end[1]) !== spot(want[0], want[1]))
+                continue;
+            if (list.slice(i, i + n).some((p) => p.cmd[0] === "C"))
+                continue;
+            return { run, reversed: !forward };
+        }
+        return null;
+    };
+    if (index) {
+        let order = pieces;
+        if (closed) {
+            const k = pieces.findIndex((_, i) => fits(pieces, i) != null);
+            if (k > 0)
+                order = [...pieces.slice(k), ...pieces.slice(0, k)];
+        }
+        const merged = [];
+        for (let i = 0; i < order.length;) {
+            const hit = fits(order, i);
+            if (!hit) {
+                merged.push(order[i]);
+                i += 1;
+                continue;
+            }
+            const r = hit.run, n = r[8];
+            const cmd = hit.reversed ? ["C", r[4], r[5], r[2], r[3], r[0], r[1]] : ["C", r[2], r[3], r[4], r[5], r[6], r[7]];
+            merged.push({ from: order[i].from, to: order[i + n - 1].to, cmd });
+            i += n;
+        }
+        pieces = merged;
+    }
+    // 2. The other smooth quadratic runs, between the points that must stay.
+    /** Whether the point between piece k - 1 and piece k of `list` stays a point: next to a line or cubic, at a junction, or at a corner. */
+    const keeps = (list, k) => {
+        const a = list[(k - 1 + list.length) % list.length], b = list[k];
+        if (a.cmd[0] !== "Q" || b.cmd[0] !== "Q")
+            return true;
+        if (keepAt.has(spot(b.from[0], b.from[1])))
+            return true;
+        const tin = unit(sub(a.to, ctrlOf(a))), tout = unit(sub(ctrlOf(b), b.from));
+        if (!len(tin) || !len(tout))
+            return true;
+        return tin[0] * tout[0] + tin[1] * tout[1] < Math.cos((12 * Math.PI) / 180);
+    };
+    let order = pieces;
+    if (closed) {
+        const k = pieces.findIndex((_, i) => keeps(pieces, i));
+        if (k > 0)
+            order = [...pieces.slice(k), ...pieces.slice(0, k)];
+    }
+    const keepFlags = order.map((_, i) => i === 0 || keeps(order, i));
+    const out = [["M", order[0].from[0], order[0].from[1]]];
+    let run = [];
+    const flush = () => { if (run.length)
+        fitRun(run, out); run = []; };
+    order.forEach((piece, i) => {
+        if (keepFlags[i])
+            flush();
+        if (piece.cmd[0] === "Q")
+            run.push(piece);
+        else {
+            flush();
+            out.push(piece.cmd);
+        }
+    });
+    flush();
+    shownAs.set(cmds, out);
+    return out;
+}
+/**
+ * An Animate path (in its shape's space) as a CB path in the level (through the shape's matrix); its quadratics become exact cubics.
+ * With its shape, the path is read as Animate's Direct Selection shows it (asAnimateShows: Animate's points, not every quadratic piece).
+ */
+function drawPathOf(source, m, shape) {
+    const cmds = shape ? asAnimateShows(source, shape) : source;
+    const anchors = [];
+    let at = [0, 0];
+    for (const cmd of cmds) {
+        if (cmd[0] === "M") {
+            at = [cmd[1], cmd[2]];
+            const p = applyM(m, at);
+            anchors.push(corner(p[0], p[1]));
+            continue;
+        }
+        if (cmd[0] === "L") {
+            at = [cmd[1], cmd[2]];
+            const p = applyM(m, at);
+            anchors.push(corner(p[0], p[1]));
+            continue;
+        }
+        if (cmd[0] === "C") {
+            const c1 = applyM(m, [cmd[1], cmd[2]]), c2 = applyM(m, [cmd[3], cmd[4]]), p = applyM(m, [cmd[5], cmd[6]]);
+            const prev = anchors[anchors.length - 1];
+            if (prev) {
+                prev.outX = c1[0];
+                prev.outY = c1[1];
+            }
+            anchors.push({ x: p[0], y: p[1], inX: c2[0], inY: c2[1], outX: p[0], outY: p[1] });
+            at = [cmd[5], cmd[6]];
+            continue;
+        }
+        const q = [cmd[1], cmd[2]], to = [cmd[3], cmd[4]];
+        const c1 = applyM(m, [at[0] + (2 / 3) * (q[0] - at[0]), at[1] + (2 / 3) * (q[1] - at[1])]);
+        const c2 = applyM(m, [to[0] + (2 / 3) * (q[0] - to[0]), to[1] + (2 / 3) * (q[1] - to[1])]);
+        const p = applyM(m, to);
+        const last = anchors[anchors.length - 1];
+        if (last) {
+            last.outX = c1[0];
+            last.outY = c1[1];
+        }
+        anchors.push({ x: p[0], y: p[1], inX: c2[0], inY: c2[1], outX: p[0], outY: p[1] });
+        at = to;
+    }
+    // A path that comes back to where it began is closed: its last point is its first.
+    const first = anchors[0], last = anchors[anchors.length - 1];
+    if (anchors.length > 2 && Math.abs(first.x - last.x) < NEAR && Math.abs(first.y - last.y) < NEAR) {
+        anchors[0] = { ...first, inX: last.inX, inY: last.inY };
+        anchors.pop();
+        return { anchors, closed: true };
+    }
+    return { anchors, closed: false };
+}
+/** A CB path in the level back as Animate path commands in its shape's space (`back`: level -> shape). */
+function cmdsOfDrawPath(path, back, close, tolerance = 0.05) {
+    if (!path.anchors.length)
+        return [];
+    const a0 = path.anchors[0];
+    const segs = [];
+    const count = path.closed ? path.anchors.length : path.anchors.length - 1;
+    for (let i = 0; i < count; i += 1) {
+        const a = path.anchors[i], b = path.anchors[(i + 1) % path.anchors.length];
+        const straight = a.outX === a.x && a.outY === a.y && b.inX === b.x && b.inY === b.y;
+        segs.push(straight ? ["L", b.x, b.y] : ["C", a.outX, a.outY, b.inX, b.inY, b.x, b.y]);
+    }
+    return subToCmds({ start: [a0.x, a0.y], segs, closed: path.closed }, back, close, tolerance);
+}
+/** A pose line with extras (Stroke.line: dashes, a width shape, arrowheads) in the scene's terms (lib/drawStroke). */
+const lineStyleOf = (s) => ({
+    strokeColor: "#000000", strokeWidth: s.w, strokeCap: s.caps === "none" ? "butt" : s.caps === "square" ? "square" : "round",
+    strokeJoin: s.joints === "miter" ? "miter" : s.joints === "bevel" ? "bevel" : "round",
+    strokeDash: s.line?.dash, strokeGap: s.line?.gap, strokeDash2: s.line?.dash2, strokeGap2: s.line?.gap2,
+    strokeProfile: (s.line?.profile || undefined),
+    arrowStart: (s.line?.arrowStart || undefined), arrowEnd: (s.line?.arrowEnd || undefined),
+});
+exports.lineStyleOf = lineStyleOf;
+// The native renderer draws such lines with the scene's own line code: lines with their dash pattern, outlines and arrowheads filled.
+(0, render_1.setLineShapes)((style, cmds) => (0, drawStroke_1.drawingShapes)((0, exports.lineStyleOf)(style), [drawPathOf(cmds, [1, 0, 0, 1, 0, 0])]).shapes.map((shape) => (shape.stroke
+    ? { d: shape.d, width: shape.strokeWidth, dash: shape.dash ? shape.dash.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n)) : undefined }
+    : { d: shape.d })));
 
 };
 defs["lib/native/resolve"] = function (exports, require) {

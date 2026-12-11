@@ -14,6 +14,8 @@ import { fixesOf, settleFixes } from "./fixes";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, type PartEdit } from "./render";
+// Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
+import "./drawShape";
 import { hexOf, parseColour, sameFamily, toHsl, type ColourRule } from "./colour";
 import { resolvePoseSource, type PoseSource } from "./resolve";
 import { exportShapes, type ExportShapes } from "./pieces";
