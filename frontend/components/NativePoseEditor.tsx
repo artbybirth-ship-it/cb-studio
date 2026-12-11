@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
-import type { Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
+import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import type { NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
@@ -53,6 +53,9 @@ import { DROP_STEP, filesOver, pixelPicture } from "@/lib/pictureFiles";
 import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
+import { addFill, cutLine, fillAt, fillRegion, lineAt, lineColour } from "../lib/native/bucket";
+import { classOf } from "../lib/native/colour";
+import { enclosedRegion } from "../lib/fillRegion";
 import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor, hitAnchor, deleteAnchor, insertAnchor, convertAnchor as convertDrawAnchor } from "../lib/drawing";
 import RigOverlay, { type RigTag } from "./RigOverlay";
 import { applyFix, cannotMoveUp, fixDocument, fixesOf, settleFixes, unfixDocument, withoutFixes, type PartFix } from "../lib/native/fixes";
@@ -95,8 +98,12 @@ type Sel = { layer: number; el: number };
 type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer>; copies?: Sel[] } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
   | { kind: "handle"; handle: Handle; frame: Matrix; box: Box; pivot: [number, number]; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> }
   | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> }
-  | { kind: "groupPivot"; key: string };
+  | { kind: "groupPivot"; key: string }
+  /** Rotate / Scale / Reflect tool press, before it is known to be a click (sets the transformation point) or a drag (turns or scales). */
+  | { kind: "toolPress"; tool: "rotate" | "scale" | "reflect"; start: [number, number]; level: Pt; alt: boolean };
 
+/** Screen pixels a press must move before it drags what it picked (a click that wobbles a little moves nothing). */
+const DRAG_START = 4;
 /** Frames copied in the timeline (Copy / Cut Frames): one clip per layer, top first, kept while the editor moves between symbols. */
 let frameClipboard: { clips: Array<{ offset: number; clip: FrameClip }>; from: number; layer: number; symbol: string } | null = null;
 const lengthOf = (layers: Layer[]) => Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d)));
@@ -244,14 +251,32 @@ type DeepShape = {
   clips: MaskClip[]; mask: boolean;
 };
 type MaskClip = { fills: DrawPath[]; path?: Path2D };
+/** An Animate outline as SVG path data (for Path2D). */
+const cmdsD = (cmds: Cmd[]) => cmds.map((c) => `${c[0]}${c.slice(1).join(" ")}`).join("");
 /** How solid a fill is, at its most solid (0 = not seen). */
 const solidity = (fill: Fill) => (fill.t === "solid" ? fill.alpha : Math.max(0, ...fill.stops.map((stop) => stop[2])));
 const NEAR_PT = 1e-3;
 /** What the Scale, Rotate and Reflect dialogs do to the picked parts: `preview` shows a change (null: none), `apply` keeps it (one undo step). Rotate turns clockwise on the screen; Reflect's axis is Illustrator's (lib/reflect). */
-export type NativeTransform = { preview: (change: NativeChange | null) => void; apply: (change: NativeChange) => void };
+export type NativeTransform = {
+  preview: (change: NativeChange | null) => void; apply: (change: NativeChange) => void;
+  /** How many drawn shapes (not symbols) are picked: the Colour Dropper puts the colour clicked on them (Illustrator). */
+  shapes?: () => number;
+  /** The picked drawn shapes' fill, or their line, become this colour (one undo step). False when none is picked. */
+  paintShapes?: (hex: string, which: "fill" | "stroke") => boolean;
+};
+/**
+ * A scene tool working inside the open pose. Rotate (R), Scale (S), Reflect (O) as in Illustrator: a click sets the transformation point
+ * (Option+click: and opens the tool's dialog), a drag turns or scales about it. "bucket": the Paint Bucket (K). "cut": the Scissors (C).
+ */
+export type NativeStageTool =
+  | { kind: "rotate" | "scale" | "reflect"; onDialog?: () => void }
+  | { kind: "bucket"; fill: string; stroke: string; within: "symbol" | "selection";
+      /** "Fill in current selection" on a part inside the open level: the character's colour rule for that use of it (lib/native/colour). */
+      onRule?: (rule: { from: string; to: string; target: "fill" | "stroke"; scope: string }) => void }
+  | { kind: "cut" };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, startAt }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, startAt, stageTool = null, onItemsRenamed }: {
   /** In place: Auto rig, for a character that can have it. */
   rig?: NativeRig | null;
   /**
@@ -318,6 +343,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   zoomTool?: boolean;
   /** In place: a scene drawing tool is on (see NativeDrawTool). */
   drawTool?: NativeDrawTool | null;
+  /** In place: the scene's Rotate, Scale, Reflect, Paint Bucket or Scissors tool is on (see NativeStageTool). */
+  stageTool?: NativeStageTool | null;
+  /** Library items renamed or moved in the pose's Library (with their export classes), for the character's colour rules. */
+  onItemsRenamed?: (renames: Array<{ fromItem: string; toItem: string; fromClass: string; toClass: string }>) => void;
   /** In place: the scene's Library panel (⌘L) shows this character's own symbols (null when the editor goes). */
   onLibrary?: (library: NativeLibrary | null) => void;
   /** In place: changes when a tap of Space in the scene editor plays or pauses the pose (as the timeline's play button does). */
@@ -326,6 +355,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // In rigging mode a click on the stage picks the part to name: no drawing or colour tool.
   const rigging = Boolean(embedded && rig?.on && rig.ending);
   const drawTool = rigging ? null : drawToolGiven, colourPick = rigging ? null : colourPickGiven;
+  const transformTool = !rigging && !drawToolGiven && (stageTool?.kind === "rotate" || stageTool?.kind === "scale" || stageTool?.kind === "reflect") ? stageTool.kind : null;
+  /** Bumped by an Option+click of Rotate / Scale / Reflect: the tool's dialog opens once the new transformation point is in place. */
+  const [dialogAfterPivot, setDialogAfterPivot] = useState(0);
   const [hist, setHist] = useState<History<Working>>(() => {
     const map = new Map<string, Timeline>();
     if (initialEdits) applyEdits(doc, initialEdits, map);
@@ -576,9 +608,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
    * out at every depth, and so are guide and mask layers inside parts and parts locked in the Library. One CB path per fill outline and
    * stroke line, in level units; `shapes` lists them top first for a click inside a fill.
    */
+  const reachesShapes = stageTool?.kind === "bucket" || stageTool?.kind === "cut";
   const deep = useMemo((): { drawings: EditorObject[]; parts: DeepPart[]; shapes: DeepShape[] } => {
     const drawings: EditorObject[] = [], parts: DeepPart[] = [], shapes: DeepShape[] = [];
-    if ((drawTool?.mode !== "direct" && !keepsDirect) || !base) return { drawings, parts, shapes };
+    // Direct Selection, and the Paint Bucket and Scissors, reach shapes through the parts.
+    if ((drawTool?.mode !== "direct" && !keepsDirect && !reachesShapes) || !base) return { drawings, parts, shapes };
     const locked = new Set(libraryStateOf(working).locked || []);
     /** Every filled outline of a mask layer, through the parts on it, in level space. */
     const maskFills = (layer: Layer, at: number, m: Matrix | null, depth: number): DrawPath[] => {
@@ -634,7 +668,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     };
     walk(base, frame, null, -1, 0, []);
     return { drawings, parts, shapes };
-  }, [drawTool?.mode, keepsDirect, base, frame, working, doc]);
+  }, [drawTool?.mode, keepsDirect, reachesShapes, base, frame, working, doc]);
   const nativeDrawings = deep.drawings;
   const drawPreview = useMemo(() => (directLive && base ? buildChanged(directLive) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1327,6 +1361,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   }), [renderer]);
   const libraryTitle = (rigEnding && poses[0]?.name) || readable(stack[0]?.item || doc.name);
   const libCommit = (map: Map<string, Timeline>) => setHist((h) => commit(h, map));
+  /** A library rename (or move into a folder): the items' new names go to the scene too, so colour rules aimed at them keep matching. */
+  const renamed = (from: Working, renames: Array<[string, string]>) => {
+    const out = renameLibraryItems(doc, from, renames);
+    if (out.names.size && onItemsRenamed) {
+      const list = [...out.names].map(([fromItem, toItem]) => ({ fromItem, toItem, fromClass: renderer.classOfItem(fromItem), toClass: doc.linkage?.[fromItem] || classOf(toItem) }));
+      window.setTimeout(() => onItemsRenamed(list), 0);
+    }
+    return out;
+  };
   /** Items the open pose stands on (the pose and the symbols stepped into): not deleted, renamed or moved while open. */
   const libOpen = () => new Set(stack.map((level) => level.item));
   const libJoin = (folder: string | undefined, leaf: string) => (folder ? `${folder}/${leaf}` : leaf);
@@ -1376,7 +1419,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       }
       if (name.includes("/")) { say("A name can't have a / in it (that is how folders are written)"); return; }
       if (!libGuard([id], "renamed").length) return;
-      libCommit(renameLibraryItems(doc, working, [[id, libJoin(folderOf(id), name)]]).working);
+      libCommit(renamed(working, [[id, libJoin(folderOf(id), name)]]).working);
     },
     duplicate: (ids: string[]) => { const made = duplicateLibraryItems(doc, working, ids); if (made.made.length) libCommit(made.working); },
     remove: (ids: string[]) => {
@@ -1396,12 +1439,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const path = libJoin(parent, `Folder ${n}`);
       let map = setLibraryFolders(working, [...(libState.folders || []), path]);
       const moving = moveIds ? libGuard(moveIds, "moved") : [];
-      if (moving.length) map = renameLibraryItems(doc, map, moving.map((id) => [id, libJoin(path, leafOf(id))])).working;
+      if (moving.length) map = renamed(map, moving.map((id) => [id, libJoin(path, leafOf(id))])).working;
       libCommit(map);
     },
     move: (ids: string[], folder: string | undefined) => {
       const moving = libGuard(ids, "moved").filter((id) => folderOf(id) !== folder);
-      if (moving.length) libCommit(renameLibraryItems(doc, working, moving.map((id) => [id, libJoin(folder, leafOf(id))])).working);
+      if (moving.length) libCommit(renamed(working, moving.map((id) => [id, libJoin(folder, leafOf(id))])).working);
     },
     renameFolder: (path: string, name: string) => {
       if (name.includes("/")) { say("A folder name can't have a / in it"); return; }
@@ -1410,7 +1453,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (libGuard(inside, "moved").length !== inside.length) return;
       const moved = (f: string) => (f === path ? to : f.startsWith(`${path}/`) ? to + f.slice(path.length) : f);
       let map = setLibraryFolders(working, [...(libState.folders || []).map(moved), ...(libState.folders || []).includes(path) ? [] : [to]]);
-      if (inside.length) map = renameLibraryItems(doc, map, inside.map((id) => [id, moved(id)])).working;
+      if (inside.length) map = renamed(map, inside.map((id) => [id, moved(id)])).working;
       libCommit(map);
     },
     removeFolder: (path: string) => {
@@ -1419,7 +1462,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const inside = libItems.filter((id) => id.startsWith(`${path}/`));
       if (libGuard(inside, "moved").length !== inside.length) return;
       let map = setLibraryFolders(working, (libState.folders || []).filter((f) => f !== path).map((f) => (f.startsWith(`${path}/`) ? up(f) : f)));
-      if (inside.length) map = renameLibraryItems(doc, map, inside.map((id) => [id, up(id)])).working;
+      if (inside.length) map = renamed(map, inside.map((id) => [id, up(id)])).working;
       libCommit(map);
     },
   };
@@ -2109,7 +2152,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (anchorTool) { pressAnchorTool(e); return; }
     if (drawTool && toolInput.current) { toolInput.current.press(e); return; }
+    if (stageTool?.kind === "bucket" && e.button === 0 && !rigging) { bucketPress(e.clientX, e.clientY, e.shiftKey); return; }
+    if (stageTool?.kind === "cut" && e.button === 0 && !rigging) { cutPress(e.clientX, e.clientY); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
+    // Rotate / Scale / Reflect with something picked: a click sets the transformation point, a drag turns or scales about it (Illustrator).
+    if (transformTool && e.button === 0 && handleModel && !e.shiftKey) {
+      const level = levelPoint(e.clientX, e.clientY);
+      if (level) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDrag({ kind: "toolPress", tool: transformTool, start: toCanvas(e), level, alt: e.altKey });
+        return;
+      }
+    }
     const [cx, cy] = toCanvas(e);
     const point = pointAt(cx, cy);
     if (point && point.ref.kind === "anchor") {
@@ -2185,8 +2239,20 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (drawTool && toolInput.current) { toolInput.current.move(e); return; }
     if (!drag || !shown || !canvas.current) return;
     const [cx, cy] = toCanvas(e);
+    if (drag.kind === "toolPress") {
+      // Reflect has no drag of its own; Rotate and Scale start once the press has moved (a click only sets the point).
+      if (drag.tool === "reflect" || !handleModel || Math.hypot(cx - drag.start[0], cy - drag.start[1]) < DRAG_START * density) return;
+      setDrag({ kind: "handle", handle: drag.tool === "rotate" ? "rotate" : "scale-tool", frame: handleModel.frame, box: handleModel.box, pivot: handleModel.pivot, start: drag.level,
+        held: handleModel.parts.map((p) => ({ layer: p.layer, el: p.el, m: [...p.part.m] as Matrix })) });
+      return;
+    }
+    if (drag.kind === "handle") { moveHandle(e); return; }
     if (drag.kind === "box") { setDrag({ ...drag, to: [cx, cy] }); return; }
+    // A press that hardly moves is a click, not a drag (about 4 screen pixels): a part, or picked points, are not nudged by picking
+    // them. Once it moves, it moves by the whole way from the press, so nothing jumps.
+    const still = (start: [number, number], preview: unknown) => !preview && Math.hypot(cx - start[0], cy - start[1]) < DRAG_START * density;
     if (drag.kind === "anchors") {
+      if (still(drag.start, drag.preview)) return;
       const ps = pointShape(base);
       if (!ps) return;
       const d = ps.delta(...levelMove(viewOf(canvas.current.width, canvas.current.height), cx - drag.start[0], cy - drag.start[1]));
@@ -2219,6 +2285,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return;
     }
     if (drag.kind !== "part") return;
+    if (still(drag.start, drag.preview)) return;
     const [dx, dy] = levelMove(viewOf(canvas.current.width, canvas.current.height), cx - drag.start[0], cy - drag.start[1]);
     const preview = new Map<number, Layer>();
     if (e.altKey) {
@@ -2288,6 +2355,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (drawTool && toolInput.current && e?.currentTarget === canvas.current) { toolInput.current.release(e); return; }
     const drag = dragNow.current;
+    if (drag?.kind === "toolPress") {
+      setDrag(null);
+      if (e?.type === "pointercancel") return;
+      setPivotAt(drag.level);
+      // Option+click: the point is set there and the tool's dialog opens about it (once the point is in place).
+      if (drag.alt) setDialogAfterPivot((n) => n + 1);
+      return;
+    }
     if (drag?.kind === "anchors" && drag.to) setSelPts(drag.to);
     if (drag?.kind === "box" && drag.points) {
       const ps = pointShape(shown);
@@ -2366,7 +2441,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (parts.length === 1) {
       const { part: el, box } = parts[0];
       const pv = el.k === "instance" ? el.pivot : pivotOf(el);
-      return { frame: el.m, box, pivot: applyM(el.m, pv), parts, single: el.k === "instance" ? parts[0] : null, groupKey: null as string | null };
+      // A drawn shape has no transformation point in the file: one set with Rotate / Scale is kept while it stays picked.
+      const ownKey = el.k === "instance" ? null : `${symbol}|${parts[0].layer}:${parts[0].el}`;
+      return { frame: el.m, box, pivot: ownKey && groupPivot?.key === ownKey ? groupPivot.at : applyM(el.m, pv), parts, single: el.k === "instance" ? parts[0] : null, groupKey: ownKey };
     }
     const box = boxAround(parts.map((p) => cornersOf(p.part.m, p.box)));
     const groupKey = `${symbol}|${parts.map((p) => `${p.layer}:${p.el}`).sort().join(",")}`;
@@ -2396,7 +2473,28 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     for (const p of held) next.set(p.layer, setMatrix(next.get(p.layer) ?? base.layers[p.layer], frame, p.el, mulM(G, p.part.m)));
     return next;
   };
+  /** A solid colour, keeping the see-through of what it replaces. */
+  const solidLike = (fill: Fill, hex: string): Fill => ({ t: "solid", color: hex.toLowerCase(), alpha: fill.t === "solid" ? fill.alpha : 1 });
+  const paintShape = (shape: ShapeElement, hex: string, which: "fill" | "stroke"): ShapeElement => which === "fill"
+    ? { ...shape, fills: shape.fills.map((f) => ({ ...f, style: solidLike(f.style, hex) })), fillStyles: Object.fromEntries(Object.entries(shape.fillStyles).map(([k, f]) => [k, solidLike(f, hex)])) }
+    : { ...shape, strokes: shape.strokes.map((st) => ({ ...st, style: { ...st.style, fill: solidLike(st.style.fill, hex) } })), strokeStyles: Object.fromEntries(Object.entries(shape.strokeStyles).map(([k, st]) => [k, { ...st, fill: solidLike(st.fill, hex) }])) };
+  const pickedShapes = () => selected().filter((sel) => { const l = base?.layers[sel.layer]; return Boolean(l && !l.locked && resolveElements(l, frame)[sel.el]?.k === "shape"); });
+  const colourApi = {
+    shapes: () => pickedShapes().length,
+    paintShapes: (hex: string, which: "fill" | "stroke") => {
+      const picks = pickedShapes();
+      if (!base || !picks.length) return false;
+      let layers = base.layers.slice();
+      for (const p of picks) layers[p.layer] = setElement(layers[p.layer], frame, p.el, (el) => (el.k === "shape" ? paintShape(el, hex, which) : el));
+      const map = new Map(working);
+      map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+      setHist((h) => commit(h, map));
+      layers = [];
+      return true;
+    },
+  };
   const transformApi: NativeTransform | null = handleModel ? {
+    ...colourApi,
     preview: (change) => {
       const preview = change && transformed(change);
       if (!preview) { setDrag(null); return; }
@@ -2413,6 +2511,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     },
   } : null;
   useEffect(() => { if (transformRef) transformRef.current = transformApi; });
+  useEffect(() => {
+    if (!dialogAfterPivot || !stageTool || !("onDialog" in stageTool)) return;
+    const open = stageTool.onDialog;
+    const timer = window.setTimeout(() => open?.(), 60);
+    return () => window.clearTimeout(timer);
+  }, [dialogAfterPivot]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (transformRef) transformRef.current = null; }, [transformRef]);
   const nudgeRef = useRef<((by: [number, number]) => boolean) | null>(null);
   nudgeRef.current = (by) => {
@@ -2472,6 +2576,124 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setDrag({ ...drag, preview });
   };
   /** Double-click on the transformation point: back to the middle of the part. */
+  // ---- Paint Bucket (K) and Scissors (C) inside the pose. The drawn shapes under the click are found top first through the parts
+  // (deep.shapes, as Direct Selection reaches them); a shape on the open level, or inside a part ("Fill colour within symbol": that part's own
+  // symbol, so every use of it changes, as in Animate), is changed itself; "Fill in current selection" on a part gives the character a colour
+  // rule for that use of it instead.
+  /** The shape of `entry` changed (on its own symbol's timeline, at the frame shown), one undo step. False when its layer is locked. */
+  const editDeepShape = (entry: DeepShape, update: (shape: ShapeElement) => ShapeElement | null): boolean => {
+    if (!base) return false;
+    const part = entry.ctx >= 0 ? deep.parts[entry.ctx] : null;
+    const name = part ? part.item : symbol;
+    const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline;
+    const layer = timeline?.layers[entry.layer];
+    if (!timeline || !layer || layer.locked) return false;
+    const when = part ? part.frame : frame;
+    const now = resolveElements(layer, when)[entry.el];
+    const next = now?.k === "shape" ? update(now) : null;
+    if (!next) return false;
+    const layers = timeline.layers.slice();
+    layers[entry.layer] = setElement(layer, when, entry.el, () => next);
+    const map = new Map(working);
+    map.set(name, { ...timeline, layers, length: lengthOf(layers) });
+    setHist((h) => commit(h, map));
+    return true;
+  };
+  /** Screen pixel -> the open level's units (for reach and the bucket's mask). */
+  const levelPerPixel = (clientX: number, clientY: number) => {
+    const a = levelPoint(clientX, clientY), b = levelPoint(clientX + 1, clientY);
+    return a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) || 1 : 1;
+  };
+  const bucketPress = (clientX: number, clientY: number, shift: boolean) => {
+    const tool = stageTool?.kind === "bucket" ? stageTool : null;
+    const at = levelPoint(clientX, clientY);
+    if (!tool || !at || !base) return;
+    const hex = shift ? tool.stroke : tool.fill;
+    if (!hex || hex === "none") { say(shift ? "The Stroke is None: choose a Stroke colour first" : "The Fill is None: choose a Fill colour first"); return; }
+    const world = { x: at[0], y: at[1] }, unit = levelPerPixel(clientX, clientY);
+    const nested = (entry: DeepShape) => entry.ctx >= 0 && tool.within === "selection" && tool.onRule;
+    /** A part's colour clicked with "Fill in current selection": a rule for that colour in that use of the part. */
+    const ruleFor = (target: "fill" | "stroke") => {
+      const el = canvas.current, st = colourState.current;
+      if (!el || !st) return false;
+      renderer.overrides.clear();
+      for (const [n, t] of st.working) renderer.overrides.set(n, t);
+      const r = el.getBoundingClientRect();
+      const hit = colourAtPoint(renderer, st.symbol, st.frame, st.viewOf(el.width, el.height).m, (clientX - r.left) * (el.width / r.width), (clientY - r.top) * (el.height / r.height), "");
+      const original = hit?.original;
+      if (!original || !tool.onRule) return false;
+      tool.onRule({ from: original, to: hex, target, scope: hit.inPart || hit.path || "*" });
+      return true;
+    };
+    for (const entry of deep.shapes) {
+      if (entry.mask || !unmasked(entry, world)) continue;
+      const { box } = artOf(entry);
+      if (world.x < box[0] || world.x > box[2] || world.y < box[1] || world.y > box[3]) continue;
+      const local = applyM(invertM(entry.m), at), spot = { x: local[0], y: local[1] }, grow = Math.sqrt(Math.abs(entry.m[0] * entry.m[3] - entry.m[1] * entry.m[2])) || 1;
+      if (shift) {
+        const line = lineAt(entry.shape, spot, (4 * unit) / grow);
+        if (!line) continue;
+        if (nested(entry)) { if (!ruleFor("stroke")) say("No colour of the part there"); return; }
+        if (!editDeepShape(entry, (shape) => lineColour(shape, line.stroke, line.path, hex))) say("That layer is locked");
+        return;
+      }
+      const region = fillAt(entry.shape, spot);
+      if (!region) continue;
+      if (nested(entry)) { if (!ruleFor("fill")) say("No colour of the part there"); return; }
+      if (!editDeepShape(entry, (shape) => fillRegion(shape, region.fill, region.paths, hex))) say("That layer is locked");
+      return;
+    }
+    if (shift) { say("Shift+click a line to colour it with the Stroke colour"); return; }
+    // No fill there: an empty area the lines close in gets a new fill, in the top shape round it (under its lines).
+    let all: [number, number, number, number] | null = null;
+    const live = deep.shapes.filter((entry) => !entry.mask);
+    for (const entry of live) { const b = artOf(entry).box; if (Number.isFinite(b[0])) all = all ? [Math.min(all[0], b[0]), Math.min(all[1], b[1]), Math.max(all[2], b[2]), Math.max(all[3], b[3])] : [...b]; }
+    const outline = all && enclosedRegion((c) => {
+      c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = "#000"; c.fillStyle = "#000";
+      for (const entry of live) {
+        c.save();
+        c.transform(...entry.m);
+        for (const f of entry.shape.fills) if (solidity(f.style) > 0.02) for (const cmds of f.paths) c.fill(new Path2D(cmdsD(cmds)));
+        for (const st of entry.shape.strokes) { c.lineWidth = Math.max(st.style.w, 0.3); for (const cmds of st.paths) c.stroke(new Path2D(cmdsD(cmds))); }
+        c.restore();
+      }
+    }, { x0: all[0], y0: all[1], x1: all[2], y1: all[3] }, world, unit);
+    if (!outline) { say("Nothing to fill there: click a fill, or an area that lines close in"); return; }
+    const holder = live.find((entry) => { const b = artOf(entry).box; return world.x >= b[0] && world.x <= b[2] && world.y >= b[1] && world.y <= b[3]; });
+    if (!holder) return;
+    const back = invertM(holder.m), local = outline.map((p) => { const q = applyM(back, [p.x, p.y]); return { x: q[0], y: q[1] }; });
+    if (!editDeepShape(holder, (shape) => addFill(shape, local, hex))) say("That layer is locked");
+    else say("Filled the area the lines close in");
+  };
+  const cutPress = (clientX: number, clientY: number) => {
+    const at = levelPoint(clientX, clientY);
+    if (!at || !base) return;
+    const world = { x: at[0], y: at[1] }, unit = levelPerPixel(clientX, clientY);
+    for (const entry of deep.shapes) {
+      if (entry.mask || !unmasked(entry, world)) continue;
+      const { box } = artOf(entry);
+      if (world.x < box[0] || world.x > box[2] || world.y < box[1] || world.y > box[3]) continue;
+      const local = applyM(invertM(entry.m), at), grow = Math.sqrt(Math.abs(entry.m[0] * entry.m[3] - entry.m[1] * entry.m[2])) || 1;
+      const line = lineAt(entry.shape, { x: local[0], y: local[1] }, (5 * unit) / grow);
+      if (!line) continue;
+      let made = false;
+      const ok = editDeepShape(entry, (shape) => { const out = cutLine(shape, line.stroke, line.path, { x: local[0], y: local[1] }); made = Boolean(out); return out; });
+      say(ok ? "Cut: move the pieces with Direct Selection (A)" : made ? "That layer is locked" : "That is the end of the line: click along it to cut it");
+      return;
+    }
+    say("Click a line to cut it there");
+  };
+  /** Rotate / Scale / Reflect click: the transformation point goes to `at` (a symbol keeps it, as dragging the point does). */
+  const setPivotAt = (at: Pt) => {
+    if (!handleModel || !base) return;
+    const one = handleModel.single;
+    if (one) {
+      const local = applyM(invertM(one.part.m), at);
+      edit((l) => setElement(l, frame, one.el, (el) => (el.k === "instance" ? { ...el, pivot: local } : el)), one.layer);
+      return;
+    }
+    if (handleModel.groupKey) setGroupPivot({ key: handleModel.groupKey, at });
+  };
   const resetPivot = () => {
     if (handleModel?.groupKey) { setGroupPivot(null); return; }
     const one = handleModel?.single;
@@ -2629,7 +2851,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /**
    * Stroke panel with Direct Selection (A): just the picked paths, at any depth (inside parts too, as the A tool's own edits are).
    * A picked line takes the change alone (split from the lines sharing its style); a picked fill outline with no line gets one along it,
-   * in the panel's colour and setting (Illustrator: giving a path a stroke). One undo step.
+   * in the colour of its fill and the panel's setting (Illustrator: giving a path a stroke). One undo step.
    */
   const restrokePaths = (change: PoseStrokeChange): string | null => {
     if (!base) return "Open a pose first.";
@@ -2682,15 +2904,26 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         split.push({ style: restyleStroke(entry.style, change, k), paths: mine, picked: mine.map((_, j) => j) });
       });
       entries.push(...split);
-      // Fill outlines with no line of their own: a new line along each, in the panel's setting.
+      // Fill outlines with no line of their own: a new line along each, in the panel's setting and in the colour of the fill it
+      // goes round (so the shape keeps its look: a brush shape stays one colour); a fill that is not one colour takes the panel's.
       const fillRefs = refs.filter((ref) => ref.kind === "f");
       const outlines = fillRefs.map((ref) => element.fills[ref.style]?.paths[ref.path]).filter((c): c is Path => Boolean(c));
       if (outlines.length && change.base) {
         const b = change.base;
         const lengths = new Set(["dash", "gap", "dash2", "gap2"]);
         const extras = Object.fromEntries(Object.entries(b.line).filter(([, v]) => v != null).map(([key, v]) => [key, lengths.has(key) ? (v as number) / k : v]));
-        const style: Stroke = { w: b.w / k, caps: b.caps, joints: b.joints, miter: 3, scale: "normal", fill: { t: "solid", color: b.colour, alpha: 1 }, ...(Object.keys(extras).length ? { line: extras } : {}) };
-        entries.push({ style: restyleStroke(style, change, k), paths: outlines, picked: outlines.map((_, j) => j) });
+        const byColour = new Map<string, { fill: Fill; paths: Path[] }>();
+        for (const ref of fillRefs) {
+          const own = element.fills[ref.style], path = own?.paths[ref.path];
+          if (!path) continue;
+          const fill: Fill = own.style.t === "solid" ? { t: "solid", color: own.style.color, alpha: own.style.alpha } : { t: "solid", color: b.colour, alpha: 1 };
+          const key = fill.t === "solid" ? `${fill.color}|${fill.alpha}` : "";
+          byColour.set(key, { fill, paths: [...(byColour.get(key)?.paths || []), path] });
+        }
+        for (const { fill, paths } of byColour.values()) {
+          const style: Stroke = { w: b.w / k, caps: b.caps, joints: b.joints, miter: 3, scale: "normal", fill, ...(Object.keys(extras).length ? { line: extras } : {}) };
+          entries.push({ style: restyleStroke(style, change, k), paths, picked: paths.map((_, j) => j) });
+        }
       } else fillRefs.forEach((ref) => pickedNow.push(`${prefix}:f:${ref.style}:${ref.path}`));
       if (!pickedLines.size && !(outlines.length && change.base)) continue;
       const kept = entries.filter((entry) => entry.paths.length);
@@ -2816,7 +3049,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const edge = embedded ? 0 : 1;
   const stageEl = (
         <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }} onPointerUpCapture={showPickedAgain}>
-        <canvas data-testid="stage" data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
+        <canvas data-testid="stage" className={stageTool?.kind === "bucket" ? "cb-bucket-cursor" : undefined} data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : stageTool?.kind === "cut" ? "crosshair" : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : transformTool === "rotate" && handleModel ? ROTATE_CURSOR : transformTool && handleModel ? "crosshair" : drag?.kind === "part" && drag.copies?.length ? "copy" : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
           onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext}
           onPointerLeave={() => toolInput.current?.leave()} />
         {zoomBox && typeof document !== "undefined" && createPortal(<div className="cb-selection-marquee" data-testid="zoom-box" style={{ position: "fixed", ...zoomBox }} aria-hidden="true" />, document.body)}
@@ -2882,7 +3115,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                   style={{ ...square, left: snapSquare(x), top: snapSquare(y), pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
               })}
 
-              {(handleModel.single || handleModel.groupKey) && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
+              {(handleModel.single || (handleModel.groupKey && (handleModel.parts.length > 1 || transformTool || groupPivot?.key === handleModel.groupKey))) && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
                 style={{ position: "absolute", left: pivot[0], top: pivot[1], width: PIVOT_GRAB, height: PIVOT_GRAB, marginLeft: -PIVOT_GRAB / 2, marginTop: -PIVOT_GRAB / 2, display: "grid", placeItems: "center", pointerEvents: "auto", touchAction: "none", cursor: "move" }}>
                 {/* Adobe Animate's transformation point: a small hollow ring; the wider invisible square round it takes the drag. */}
                 <i style={{ display: "block", ...pivotRingStyle(density), pointerEvents: "none" }} />
@@ -3456,18 +3689,27 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       case "clear-keyframe": per((l) => { let out = l; for (const k of l.frames) if (k.i > 0 && k.i >= sel.from && k.i <= sel.to) out = clearKeyframe(out, k.i); return out; }); return;
       case "delete-drawing": if (!per((l) => blankKeyframes(l, sel.from, sel.to))) say("Select a keyframe to delete its drawing (it becomes a blank keyframe)."); return;
       case "create-tween": case "create-shape-tween": case "remove-tween": {
+        let made = 0;
         const done = per((l) => {
           let out = l;
           for (const i of startsTouched(l)) {
-            const k = out.frames.find((x) => x.i === i), next = out.frames.find((x) => x.i === (k ? k.i + k.d : -1));
+            const k = out.frames.find((x) => x.i === i);
             if (!k) continue;
-            if (op === "create-tween" && !k.tween && next && k.elements.some((el) => el.k === "instance")) out = setTween(out, i, "motion");
-            if (op === "create-shape-tween" && (!k.tween || k.tween === "motion") && next && k.elements.some((el) => el.k === "shape") && next.elements.some((el) => el.k === "shape")) out = setTween(out, i, "shape");
-            if (op === "remove-tween" && k.tween) out = setTween(out, i, null);
+            const wants = op === "create-tween" ? k.tween !== "motion" && k.elements.some((el) => el.k === "instance")
+              : op === "create-shape-tween" ? k.tween !== "shape" && k.elements.some((el) => el.k === "shape") : false;
+            // No keyframe where the span ends: one is made on its last frame, holding the same drawing or parts, so the tween is there
+            // at once and the end is changed by editing that keyframe (or the playhead moved into the tween and the drawing changed there).
+            if (wants && !out.frames.some((x) => x.i === k.i + k.d) && k.d > 1) { out = insertKeyframe(out, k.i + k.d - 1); made += 1; }
+            const key = out.frames.find((x) => x.i === i)!, next = out.frames.find((x) => x.i === key.i + key.d);
+            if (op === "create-tween" && wants && next) out = setTween(out, i, "motion");
+            if (op === "create-shape-tween" && wants && next && next.elements.some((el) => el.k === "shape")) out = setTween(out, i, "shape");
+            if (op === "remove-tween" && key.tween) out = setTween(out, i, null);
           }
           return out;
         });
-        if (!done) say(op === "create-shape-tween" ? "Add a keyframe where the tween should end first (F6); a shape tween needs drawn shapes on both keyframes." : op === "create-tween" ? "Add a keyframe where the tween should end first (F6), then create the tween: a classic tween needs a symbol on the keyframe." : "No tween in these frames.");
+        if (!done) say(op === "create-shape-tween" ? "A shape tween needs a drawn shape (not a symbol) on the keyframe, and at least two frames: add frames first (F5). For a symbol use Create Classic Tween."
+          : op === "create-tween" ? "A classic tween needs a symbol or picture on the keyframe, and at least two frames: add frames first (F5). For a drawn shape use Create Shape Tween." : "No tween in these frames.");
+        else if (made) say(`Tween made, with a keyframe added where it ends: change the drawing on ${made === 1 ? "that keyframe" : "those keyframes"} to animate it.`);
         return;
       }
       case "copy": case "cut": {
@@ -3531,6 +3773,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       keyValues={keyValues}
       pickedProp={pickedNames[0] ?? null}
       pickedProps={pickedNames}
+      pickedLayers={[...new Set(selected().map((sel) => sel.layer))]}
       onPickLayers={(ids) => {
         const picks = ids.flatMap((i) => { const key = shown?.layers[i] && layerStateAt(shown.layers[i], frame)?.key; return key?.elements.length ? [{ layer: i, el: 0 }] : []; });
         if (!picks.length) return;
@@ -3557,7 +3800,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         }
         edit((l) => setElement(l, at, el, (x) => withCreatejsValues(x, patch)), layer);
       }}
-      onSeek={(f) => setFrame(Math.max(0, Math.min(length - 1, f)))}
+      // The playhead may stand on the empty frames past the pose's end, as on the scene (Animate shows nothing there).
+      onSeek={(f) => { setPlaying(false); setFrame(Math.max(0, Math.round(f))); }}
       onPlay={() => setPlaying((p) => !p)}
       onCrumb={(index) => {
         const outer = (crumbs || []).length;

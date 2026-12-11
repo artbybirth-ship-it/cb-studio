@@ -270,7 +270,7 @@ export class NativeRenderer {
             return;
           }
           if (el.k !== "instance") return;
-          trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e) });
+          trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e), item: el.item });
           walk(el.item, depth + 1);
           trail.pop();
         });
@@ -1015,7 +1015,7 @@ export class NativeRenderer {
     const alpha = override?.alpha ?? el.alpha;
     if (alpha != null) ctx.globalAlpha *= alpha;
     if (this.probe && alpha === 0) { ctx.restore(); return; }
-    this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "" });
+    this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
     this.inside.push(item);
     const innerAt = innerFrame(el, offset, timeline.length);
     if (this.partEdits.size && this.partBase && !this.measuring) this.measureGroups(ctx, timeline, innerAt);

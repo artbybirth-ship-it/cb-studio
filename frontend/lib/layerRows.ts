@@ -64,6 +64,18 @@ export function canShareLayer(objects: EditorObject[]) {
  * one frame span over all of them, and their keyframes. Rows are ordered by each one's top object.
  * Inside an entered group only the group's own layers are listed.
  */
+/** The shape tweens of a layer's objects: each drawing marked shapeTween whose span runs into another drawing's keyframe. */
+export function shapeTweenSpans(members: EditorObject[]): Array<{ from: number; to: number; id: string; ease: number }> {
+  const frameOf = (item: EditorObject) => Math.round(Math.max(0, Number(item.startTime || 0)) * GRID_FPS);
+  const out: Array<{ from: number; to: number; id: string; ease: number }> = [];
+  for (const item of members) {
+    if (!item.shapeTween || item.type !== "drawing" || !item.actionDurationMs) continue;
+    const from = frameOf(item), end = Math.round((Math.max(0, Number(item.startTime || 0)) + Number(item.actionDurationMs) / 1000) * GRID_FPS);
+    if (members.some((other) => other !== item && other.type === "drawing" && frameOf(other) === end) && end > from) out.push({ from, to: end - 1, id: item.id, ease: (item.shapeEase?.easeOut ?? 0) - (item.shapeEase?.easeIn ?? 0) });
+  }
+  return out;
+}
+
 export function timelineRows(allObjects: EditorObject[], enteredGroup?: string | null): EditorObject[] {
   const objects = enteredGroup ? allObjects.filter((item) => item.group === enteredGroup) : allObjects;
   const keyOf = (item: EditorObject) => rowKeyOf(item, enteredGroup);
@@ -100,6 +112,7 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
       id: key,
       type: sameType ? lead.type : characters.length ? "character" : "prop",
       rowKeys,
+      rowShapeTweens: isGroupRow(key) ? undefined : shapeTweenSpans(members),
       // The row shows the group's name, the layer's own name (layerName, kept on every object), else its objects' names, top first.
       name: groupName || top.layerName || [...(filled.length ? filled : members)].reverse().map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).join(", "),
       layerName: groupName || top.layerName,

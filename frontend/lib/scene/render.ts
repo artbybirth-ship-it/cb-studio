@@ -15,11 +15,13 @@
  * .fla, or a removed package) and old pose-view edits that do not convert.
  */
 import type { EditorObject } from "@/types";
-import { elementsAt, composeMatrix, transformOf, type SceneDocument, type SceneElement, type Transform } from "./document";
+import { elementsAt, composeMatrix, transformOf, type SceneDocument, type SceneElement, type SceneSpan, type Transform } from "./document";
 import { resolveObjectTransformAtTime } from "../groupMotion";
+import { easeProgress } from "../keyframes";
 import { resolvePartOverridesAtTime, resolveSourceSeekMs } from "../partKeyframes";
 import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 import { pathsBounds } from "../drawing";
+import { matchDrawings, morphDrawing } from "../drawTween";
 import { backgroundBox } from "./backgroundBox";
 import { fontCss } from "../fonts";
 import { BOX_H, BOX_W, createNativeCharacter, hasNativePose, type CoverageSource, type Fit, type NativeCharacter } from "../native/character";
@@ -91,6 +93,10 @@ export async function prepareScene(doc: SceneDocument): Promise<PreparedScene> {
   return prepared;
 }
 
+/** A character whose files were deleted from the library: exports leave it out (nothing is left to draw it from) instead of stopping. */
+export const GONE_FROM_LIBRARY = "its character files are no longer in the library";
+export const goneFromLibrary = (why: string) => why.includes(GONE_FROM_LIBRARY);
+
 /** Loads one character's native drawing, with its placement; a string says why the engine cannot draw it. */
 export async function loadCharacter(o: EditorObject): Promise<CharacterEntry | string> {
   if (o.assetKind !== "animate-createjs" || !o.assetUrl) return "not an Animate character";
@@ -109,7 +115,7 @@ export async function loadCharacter(o: EditorObject): Promise<CharacterEntry | s
   const ok = await handle.load().catch(() => false);
   if (!ok) {
     const gone = await fetch(o.assetUrl, { method: "HEAD" }).then((r) => !r.ok).catch(() => true);
-    return gone ? `"${o.name}": its character files are no longer in the library` : `"${o.name}": no Animate file (.fla) the engine can read`;
+    return gone ? `"${o.name}": ${GONE_FROM_LIBRARY}` : `"${o.name}": no Animate file (.fla) the engine can read`;
   }
   if (!hasNativePose(drawn) && !handle.covers(drawn as CoverageSource)) return "edits only its Animate player can draw";
   handle.setColourRules(o.colorReplacements);
@@ -155,15 +161,65 @@ function drawBitmap(ctx: Ctx, prepared: PreparedScene, element: SceneElement, ba
   ctx.drawImage(img, -w / 2, -h / 2, w, h);
 }
 
-function drawDrawing(ctx: Ctx, element: SceneElement, base: DOMMatrix, seconds: number, live?: LivePatch) {
-  const o = element.source, paths = live?.paths ?? o.paths ?? [];
+/** Shape tweens (Create Shape Tween on a drawing layer): each tweening drawing's span and the drawing of the keyframe after it, per document. */
+type ShapeTweenLink = { span: SceneSpan; next: SceneElement; nextSpan: SceneSpan; pairs?: ReturnType<typeof matchDrawings> };
+const shapeLinks = new WeakMap<SceneDocument, Map<string, ShapeTweenLink | null>>();
+function shapeTweenOf(doc: SceneDocument, element: SceneElement): ShapeTweenLink | null {
+  if (!element.source.shapeTween) return null;
+  let links = shapeLinks.get(doc);
+  if (!links) { links = new Map(); shapeLinks.set(doc, links); }
+  if (links.has(element.id)) return links.get(element.id)!;
+  let found: ShapeTweenLink | null = null;
+  for (const layer of doc.layers) {
+    // By id: the hit test draws a copy of the element (lib/scene/render pickAt's opaque one).
+    const at = layer.spans.findIndex((span) => span.elements.some((item) => item.id === element.id));
+    if (at < 0) continue;
+    const span = layer.spans[at], nextSpan = layer.spans.find((other) => other.i === span.i + span.d);
+    const drawings = (list: SceneElement[]) => list.filter((item) => item.k === "drawing" && (item.source.paths || []).length);
+    const mine = drawings(span.elements).findIndex((item) => item.id === element.id), theirs = nextSpan ? drawings(nextSpan.elements) : [];
+    const next = theirs[Math.max(0, mine)] ?? theirs[0];
+    if (nextSpan && next) found = { span, next, nextSpan };
+    break;
+  }
+  links.set(element.id, found);
+  return found;
+}
+/** How far into its shape tween a drawing is at `seconds` (0..1, eased as its tween's Ease box says), or null when it is not tweening. */
+function shapeTweenAt(prepared: PreparedScene, element: SceneElement, seconds: number): { link: ShapeTweenLink; t: number } | null {
+  const link = shapeTweenOf(prepared.doc, element);
+  if (!link) return null;
+  const linear = Math.max(0, Math.min(1, (seconds * prepared.doc.fps - link.span.i) / link.span.d));
+  if (linear <= 0) return null;
+  const ease = element.source.shapeEase;
+  return { link, t: ease ? easeProgress(linear, ease.easeIn, ease.easeOut) : linear };
+}
+const mixTransform = (a: Transform, b: Transform, t: number): Transform => {
+  const out = { ...a } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(b)) if (typeof value === "number" && typeof out[key] === "number") out[key] = (out[key] as number) + (value - (out[key] as number)) * t;
+  return out as Transform;
+};
+
+function drawDrawing(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, live?: LivePatch) {
+  let o = element.source, paths = live?.paths ?? o.paths ?? [];
   if (!paths.length) return;
+  let matrix = matrixAt(o, seconds, live);
+  let centred = false;
+  // A shape tween: the drawing part of the way into the next keyframe's drawing (its outline, colours and place).
+  const tween = live?.paths || live?.transform ? null : shapeTweenAt(prepared, element, seconds);
+  if (tween) {
+    const { link, t } = tween, fps = prepared.doc.fps;
+    link.pairs ??= matchDrawings(o.paths || [], link.next.source.paths || []);
+    o = morphDrawing(o, link.next.source, t, link.pairs);
+    paths = o.paths || [];
+    matrix = composeMatrix(mixTransform(transformAt(element.source, seconds), transformAt(link.next.source, link.nextSpan.i / fps), t));
+    centred = true;
+  }
   const box = pathsBounds(paths);
   const { shapes } = drawingShapes(o, paths);
-  apply(ctx, base, matrixAt(o, seconds, live));
+  apply(ctx, base, matrix);
   // The editor centres the drawing's box on (x, y): the path's own origin is moved by the box's centre. Paths being drawn or
   // dragged (Pen, Direct Selection) are not recentred yet: the editor spreads their box evenly round the origin, so they stay put.
-  if (!live?.paths) ctx.translate(-(box.minX + box.width / 2), -(box.minY + box.height / 2));
+  if (!live?.paths && !centred) ctx.translate(-(box.minX + box.width / 2), -(box.minY + box.height / 2));
   for (const shape of shapes) {
     const path = new Path2D(shape.d);
     ctx.save();
@@ -320,7 +376,8 @@ export type DrawOptions = {
 
 const FADE_ALPHA = 0.28, FADE_FILTER = "saturate(50%)";
 
-/** The elements drawn at `options.seconds`, in stacking order (backgrounds first, as the MP4 page stacks them). */
+/** The elements drawn at `options.seconds`, in the timeline's stacking order (Animate: a picture or background on a higher layer is
+ *  drawn over the layers under it, a character included; it is not pushed to the bottom). */
 function shownElements(prepared: PreparedScene, options: Pick<DrawOptions, "seconds" | "shows" | "hideHidden" | "skip">) {
   const { doc } = prepared;
   const frame = Math.floor(options.seconds * doc.fps + 1e-4);
@@ -328,7 +385,7 @@ function shownElements(prepared: PreparedScene, options: Pick<DrawOptions, "seco
     ? doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).filter(options.shows).sort((a, b) => (a.z ?? Infinity) - (b.z ?? Infinity))
     : elementsAt(doc, frame).map(({ element }) => element);
   const shown = all.filter((element) => element.k !== "audio" && element.k !== "empty" && !(options.hideHidden && element.source.hidden) && !options.skip?.has(element.id));
-  return [...shown.filter((element) => element.source.type === "background"), ...shown.filter((element) => element.source.type !== "background")];
+  return shown;
 }
 
 let veil: HTMLCanvasElement | null = null;
@@ -349,10 +406,13 @@ function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, b
     const entry = prepared.characters.get(element.id);
     if (entry) drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
   } else {
-    const alpha = Number(element.source.opacity ?? 1);
+    // A drawing in a shape tween: its see-through blends into the next keyframe's too.
+    const tween = element.k === "drawing" && !patch?.paths && !patch?.transform ? shapeTweenAt(prepared, element, seconds) : null;
+    const own = Number(element.source.opacity ?? 1);
+    const alpha = tween ? own + (Number(tween.link.next.source.opacity ?? 1) - own) * tween.t : own;
     const paint = (to: Ctx) => {
       if (element.k === "bitmap") drawBitmap(to, prepared, element, base, seconds, stage, patch);
-      else if (element.k === "drawing") drawDrawing(to, element, base, seconds, patch);
+      else if (element.k === "drawing") drawDrawing(to, prepared, element, base, seconds, patch);
       else if (element.k === "text") drawText(to, element, base, seconds, patch);
       else if (element.k === "prop") drawProp(to, element, base, seconds, patch);
     };
@@ -415,7 +475,7 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
   if (ctx.canvas.width !== size || ctx.canvas.height !== size) { ctx.canvas.width = size; ctx.canvas.height = size; }
   // The probe's pixel (reach, reach) is the canvas pixel (x, y).
   const shifted = new DOMMatrix().translate(reach - x, reach - y).multiply(base);
-  // Placed backgrounds are picked like pictures (by their box), under everything else.
+  // Placed backgrounds are picked like pictures (by their box), in their layer's place in the stack.
   const shown = shownElements(prepared, options).filter((element) => (element.source.type !== "background" || element.source.placed) && (!options.can || options.can(element)));
   for (let i = shown.length - 1; i >= 0; i--) {
     const element = shown[i], patch = live?.get(element.id);
@@ -478,7 +538,7 @@ const STILL_WORTH_MS = 1;
 let fontsEpoch = 0;
 const fontSet = (globalThis as unknown as { document?: { fonts?: FontFaceSet } }).document?.fonts ?? (globalThis as unknown as { fonts?: FontFaceSet }).fonts;
 fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
-const isStill = (element: SceneElement) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion);
+const isStill = (element: SceneElement) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
 const sameKey = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 
 export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions) {

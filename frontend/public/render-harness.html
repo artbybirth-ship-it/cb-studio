@@ -610,8 +610,9 @@
       var data = scene.editor_data || {objects:[]};
       if(data.backgroundImage) addBackground(data.backgroundImage,1,1);
       var objects = Array.isArray(data.objects) ? data.objects : [];
+      // Pictures stack by their layer like everything else (Animate): a background on a higher layer is drawn over a character under it.
       objects.forEach(function(object,index){
-        var z = 10 + index;
+        var z = 100 + index;
         if(object.type === 'background' && object.assetKind === 'image' && object.assetUrl) addBackground(object.assetUrl,object.opacity,z);
       });
       objects.forEach(function(object,index){

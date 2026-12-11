@@ -1249,3 +1249,31 @@ export function copiedPieces(paths: DrawPath[], picked: (p: number, i: number) =
   });
   return out;
 }
+
+/**
+ * Scissors (C, Illustrator): a path cut on segment `index` at curve position `t` (a point is added there, the curve keeping its shape),
+ * or at the point itself when the cut lands on one. An open path becomes two open paths that meet there; a closed path opens there (one
+ * open path starting and ending at the cut). Cutting the end of an open path changes nothing (the same path back).
+ */
+export const cutPath = (path: DrawPath, index: number, t: number): DrawPath[] => {
+  const n = path.anchors.length;
+  if (n < 2) return [path];
+  let list: DrawPath, at: number;
+  if (t <= 0.02) { list = path; at = index; }
+  else if (t >= 0.98) { list = path; at = (index + 1) % n; }
+  else { list = insertAnchor(path, index, t); at = index + 1; }
+  const anchors = list.anchors.map((a) => ({ ...a }));
+  const startOpen = (a: DrawAnchor): DrawAnchor => ({ ...a, inX: a.x, inY: a.y });
+  const endOpen = (a: DrawAnchor): DrawAnchor => ({ ...a, outX: a.x, outY: a.y });
+  if (path.closed) {
+    const run = [...anchors.slice(at), ...anchors.slice(0, at + 1)];
+    run[0] = startOpen(run[0]);
+    run[run.length - 1] = endOpen(run[run.length - 1]);
+    return [{ ...list, anchors: run, closed: false }];
+  }
+  if (at <= 0 || at >= anchors.length - 1) return [path];
+  const first = anchors.slice(0, at + 1), second = anchors.slice(at);
+  first[first.length - 1] = endOpen(first[first.length - 1]);
+  second[0] = startOpen(second[0]);
+  return [{ ...list, anchors: first, closed: false }, { ...list, anchors: second, closed: false }];
+};

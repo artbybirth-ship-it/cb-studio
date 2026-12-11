@@ -41,7 +41,7 @@ const ToolSvg = ({ d, children }: { d?: string; children?: React.ReactNode }) =>
 
 function PoseTimelineView(props: Props) {
   const { crumbs, layerTitles, symbol, frame, playing, layerEdit, onLayerEdit, onDuplicateLayers, onListLibrary, onAddSymbol, onAddPicture, onUploadPicture, onNotice,
-    editable, keyValues, pickedProp, pickedProps, onPickLayers, onFrameOp, canPaste, shapeTweens, onSelectLayer, onSelectKey, onSetValue, onSeek, onPlay,
+    editable, keyValues, pickedProp, pickedProps, pickedLayers, onPickLayers, onFrameOp, canPaste, shapeTweens, onSelectLayer, onSelectKey, onSetValue, onSeek, onPlay,
     onCrumb, onStepInto, onSetEase, onPreviewEase, onSetKeys, onCopyKey } = props;
   const [head, changeHead] = useTimelineHead();
   const [closed, setClosed] = useState<Set<number>>(new Set());
@@ -70,6 +70,16 @@ function PoseTimelineView(props: Props) {
     return false;
   };
   const lit = new Set(pickedProps || (pickedProp ? [pickedProp] : []));
+  const litLayers = new Set(pickedLayers || []);
+  // A part picked on the stage inside a closed folder opens the folder, so its row shows (Animate).
+  const pickedLayersKey = (pickedLayers || []).join(",");
+  useEffect(() => {
+    if (!pickedLayersKey) return;
+    const opens = new Set<number>();
+    for (const id of pickedLayersKey.split(",").map(Number)) for (let parent = parentById.get(id) ?? null, n = 0; parent != null && n < 20; parent = parentById.get(parent) ?? null, n++) opens.add(parent);
+    if (![...opens].some((id) => closed.has(id))) return;
+    setClosed((current) => new Set([...current].filter((id) => !opens.has(id))));
+  }, [pickedLayersKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = viewRows.map((row) => {
     let depth = 0, folded = false;
     for (let parent = row.parent; parent != null && depth < 20; parent = parentById.get(parent) ?? null) {
@@ -92,7 +102,7 @@ function PoseTimelineView(props: Props) {
       hidden: hiddenSet.has(row.id), locked: lockedSet.has(row.id),
       poseRow: {
         kind: layer.type, depth: row.depth, open: !closed.has(row.id), spans,
-        lit: layerPick.includes(row.id) || Boolean(layer.props?.some((prop) => lit.has(prop))),
+        lit: layerPick.includes(row.id) || litLayers.has(row.id) || Boolean(layer.props?.some((prop) => lit.has(prop))),
         dimmed: hiddenByFolder(row.id),
         ...(layer.color ? { color: layer.color } : {}),
         ...(keySel?.layer === row.id ? { chosen: keySel.frame } : {}),
@@ -139,7 +149,7 @@ function PoseTimelineView(props: Props) {
     if (ids.length > 1) { onPickLayers?.(ids); return; }
     if (sel.from !== sel.to) return;
     const index = ids[0], layer = layerAt(index);
-    onSeek(Math.max(0, Math.min(last, sel.from)));
+    onSeek(Math.max(0, sel.from)); // a frame past the pose's end too (Animate: the playhead stands there, nothing shown)
     if (!layer || layer.type === "folder") return;
     setLayerSel(index);
     setLayerPick([index]);
@@ -308,7 +318,7 @@ function PoseTimelineView(props: Props) {
         onSelectLayer={(id) => pickLayers([indexOf(id)], indexOf(id))}
         onSelectLayers={(ids) => pickLayers(ids.map(indexOf), indexOf(ids[ids.length - 1]))}
         onPlay={onPlay}
-        onSeek={(seconds) => onSeek(Math.max(0, Math.min(last, Math.round(seconds * FPS))))}
+        onSeek={(seconds) => onSeek(Math.max(0, Math.round(seconds * FPS)))}
         onDeleteLayer={(id) => deleteLayers(idsFor(indexOf(id)))}
         frameSelection={frameSel}
         onSelectFrames={selectFrames}

@@ -280,6 +280,11 @@ export type EditorObject = {
   textShadowColor?: string;
   /** Drawing layers (Draw tools): the paths, drawn with `fillColor` (none when unset) and `strokeColor` / `strokeWidth` px. */
   paths?: DrawPath[];
+  /** Create Shape Tween on a drawing layer (Animate): over its frames this drawing turns into the next drawing on its layer
+   *  (the keyframe after it): outline, colours, line weight and place (lib/drawTween). */
+  shapeTween?: true;
+  /** That shape tween's Ease (0..100 each, as a classic tween's): slow at the start, slow at the end. */
+  shapeEase?: { easeIn: number; easeOut: number };
   strokeColor?: string;
   strokeWidth?: number;
   /** Stroke panel's Cap: how the line (and each dash) ends; unset round. An older drawing's strokeRound goes before it (lib/drawStroke capOf). */
@@ -369,6 +374,8 @@ export type EditorObject = {
   manualMotionRange?: ManualMotionRange | null;
   /** Timeline rows only (lib/layerRows timelineRows): where a layer's keyframes start (one per object on it), and which are blank (Stage C3c). */
   rowKeys?: Array<{ frame: number; blank: boolean }>;
+  /** Timeline rows only: the layer's shape tweens (a drawing turning into the next keyframe's drawing), first to last frame. */
+  rowShapeTweens?: Array<{ from: number; to: number; id: string; ease: number }>;
   /** Source-aware colour edits. Keys are character-defined regions such as skin, shirt, hair, selectedPart. */
   colorOverrides?: CharacterColorOverrides;
   /** Vector recolour rules (Recolour panel: palette + find & replace), applied in order by the player. */

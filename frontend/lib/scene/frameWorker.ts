@@ -9,7 +9,7 @@
  */
 import type { EditorData } from "@/types";
 import { toScene } from "./document";
-import { drawSceneWith, prepareScene, type PreparedScene } from "./render";
+import { drawSceneWith, goneFromLibrary, prepareScene, type PreparedScene } from "./render";
 import { inLayerSpan } from "../layerRows";
 import { setSceneFps } from "../frameRate";
 import { primeNativeDoc } from "../native/loadDoc";
@@ -122,7 +122,7 @@ async function setScene(message: Extract<ToWorker, { type: "scene" }>) {
   const made = await prepareScene(toScene(message.data, message.duration));
   if (message.version !== version) return; // a newer scene came meanwhile
   prepared = made;
-  const missing = [...made.notDrawn.entries()].map(([id, why]) => `${id}: ${why}`);
+  const missing = [...made.notDrawn.entries()].filter(([, why]) => !goneFromLibrary(why)).map(([id, why]) => `${id}: ${why}`);
   // A picture the worker could not get would be left out silently: the page draws such a scene itself.
   const scene = made.doc;
   const urls = [scene.backgroundImage, ...scene.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements))

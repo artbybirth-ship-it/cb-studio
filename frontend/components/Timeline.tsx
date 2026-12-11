@@ -18,7 +18,7 @@ export const selectionLayerIds = (selection: FrameSelection): string[] =>
   (selection ? (selection.layerIds?.length ? selection.layerIds : [selection.layerId]) : []);
 /** Where dragged frames land: onto a layer, or into the gap above `belowId` (null = below the last layer). */
 export type LayerDropTarget = { kind: "layer"; id: string } | { kind: "gap"; belowId: string | null };
-export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "tween" | "remove-tween";
+export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "tween" | "shape-tween" | "remove-tween";
 /** Animate's frame operations on a pose's timeline (inside a character, native poses). */
 export type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse";
 
@@ -356,7 +356,7 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
     ? Array.from({ length: Math.max(0, Math.min(200, Math.ceil((spanFrames - firstLoop) / loopLength))) }, (_, index) => span.startFrame + firstLoop + index * loopLength).filter((frame) => frame <= span.endFrame)
     : [];
   return (
-    <div
+    <div data-layer-row={layer.id}
       className={`cb-timeline-row ${selected ? "selected" : ""} ${dragging ? "dragging" : ""} ${dropLine ? `drop-${dropLine}` : ""} ${layer.hidden ? "is-hidden" : ""} ${layer.locked ? "is-locked" : ""} ${group ? "is-group" : layer.type === "character" ? "is-character" : ""}`}
     >
       <div className="cb-layer-name" onPointerDown={(event) => handlers.namePress(event, layer.id)} onContextMenu={(event) => handlers.nameMenu(event, layer.id)}
@@ -401,6 +401,16 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
         >
           {layer.type !== "empty" && <><b className="cb-span-handle left" title="Drag to trim the start" /><b className="cb-span-handle right" title="Drag to trim or extend the end" /></>}
         </span>
+        {/* Blank keyframes inside a layer with content: their frames in the empty-frame colour, up to the next keyframe (Animate). */}
+        {layer.type !== "empty" && (() => {
+          const keys = [...(layer.rowKeys || [])].sort((a, b) => a.frame - b.frame);
+          return keys.map((key, index) => {
+            if (!key.blank) return null;
+            const end = Math.min(index + 1 < keys.length ? keys[index + 1].frame : span.endFrame + 1, span.endFrame + 1);
+            if (end <= key.frame) return null;
+            return <span key={`blank-${key.frame}`} className="cb-frame-span cb-span-empty cb-blank-stretch" style={{ left: `${key.frame * cell}px`, width: `${(end - key.frame) * cell}px` }} aria-hidden="true" />;
+          });
+        })()}
         {layer.type !== "empty" && <span className="cb-span-end" style={{ left: `${span.endFrame * cell}px`, width: `${cell}px` }} aria-hidden="true" />}
         {tweenSegments(layer).map((segment) => {
           const width = (segment.toFrame - segment.fromFrame + 1) * cell;
@@ -412,6 +422,22 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
                 <>
                   <i className="cb-tween-arrow to-left" aria-hidden="true" />
                   <EaseControl value={ease} onCommit={(next) => handlers.setEase(layer.id, segment.left.id, next < 0 ? -next : 0, next > 0 ? next : 0)} />
+                  <i className="cb-tween-arrow to-right" aria-hidden="true" />
+                </>
+              ) : width >= 40 ? <i className="cb-tween-arrow to-right" aria-hidden="true" /> : null}
+            </span>
+          );
+        })}
+        {(layer.rowShapeTweens || []).map((segment) => {
+          const width = (segment.to - segment.from + 1) * cell;
+          return (
+            <span key={`shape-${segment.id}`} className="cb-tween-span is-shape" style={{ left: `${segment.from * cell}px`, width: `${width}px`, paddingLeft: `${cell + 4}px`, paddingRight: `${cell + 4}px` }}
+              title={`Shape tween · frames ${segment.from + 1}–${segment.to + 2}${segment.ease ? ` · ${segment.ease < 0 ? `ease in ${-segment.ease}` : `ease out ${segment.ease}`}` : ""}`}>
+              {width >= 150 ? (
+                <>
+                  <i className="cb-tween-arrow to-left" aria-hidden="true" />
+                  {/* The shape tween's Ease, as on a classic tween (the drawing's id goes where a keyframe's would). */}
+                  <EaseControl value={segment.ease} onCommit={(next) => handlers.setEase(layer.id, segment.id, next < 0 ? -next : 0, next > 0 ? next : 0)} />
                   <i className="cb-tween-arrow to-right" aria-hidden="true" />
                 </>
               ) : width >= 40 ? <i className="cb-tween-arrow to-right" aria-hidden="true" /> : null}
@@ -657,6 +683,23 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     observer.observe(tracks);
     return () => observer.disconnect();
   }, [layerPanelWidth]);
+
+  // The row of what is picked on the stage scrolls into view, however far down it is (Animate): on the scene the selected object's
+  // layer, inside a pose the lit rows (the layers of the parts picked there). Only when the pick changes, so the panel can still be scrolled.
+  const revealKey = pose ? timelineLayers.filter((layer) => layer.poseRow?.lit).map((layer) => layer.id).join(",") : selectedObjectId || "";
+  useEffect(() => {
+    if (!revealKey) return;
+    const tracks = tracksRef.current;
+    if (!tracks) return;
+    const ids = new Set(revealKey.split(","));
+    const rows = [...tracks.querySelectorAll<HTMLElement>("[data-pose-row], [data-layer-row]")].filter((row) => ids.has(row.dataset.poseRow ?? row.dataset.layerRow ?? ""));
+    if (!rows.length) return;
+    const box = tracks.getBoundingClientRect();
+    const top = Math.min(...rows.map((row) => row.getBoundingClientRect().top)), bottom = Math.max(...rows.map((row) => row.getBoundingClientRect().bottom));
+    const viewTop = box.top + RULER_HEIGHT, viewBottom = box.top + tracks.clientHeight;
+    if (top < viewTop) tracks.scrollTop -= viewTop - top;
+    else if (bottom > viewBottom) tracks.scrollTop += Math.min(bottom - viewBottom, top - viewTop);
+  }, [revealKey]);
 
   // Keep the playhead in view while playing, stepping or zooming (pages like Animate).
   useEffect(() => {
@@ -1214,7 +1257,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     return left && right ? { tweened: left.tween !== false } : null;
   }) : [];
   const menuCanTween = menuSegments.some((segment) => segment && !segment.tweened);
-  const menuCanRemoveTween = menuSegments.some((segment) => segment?.tweened);
+  // Shape tweens: drawing layers (each keyframe of one is its own drawing; the tween runs into the next).
+  const menuShaped = Boolean(menu && menuLayers.some((layer) => (layer.rowShapeTweens || []).some((span) => menu.from >= span.from && menu.from <= span.to)));
+  const menuCanShapeTween = Boolean(menu && !menuShaped && menuLayers.some((layer) => layer.type === "drawing"));
+  const menuCanRemoveTween = menuSegments.some((segment) => segment?.tweened) || menuShaped;
   const runMenu = (action: FrameAction) => {
     if (menu) onFrameAction?.(action, menu.layerIds, menu.from, menu.to);
     setMenu(null);
@@ -1433,13 +1479,15 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       })()}
       {menu && !pose && (
         <div ref={menuRef} className="cb-frame-menu" role="menu" style={{ left: `${menuPosition?.left ?? menu.x}px`, top: `${menuPosition?.top ?? menu.y}px`, visibility: menuPosition ? "visible" : "hidden" }} onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" role="menuitem" onClick={() => runMenu("keyframe")}>Insert Keyframe<kbd>K / F6</kbd></button>
+          <button type="button" role="menuitem" onClick={() => runMenu("keyframe")}>Insert Keyframe<kbd>F6</kbd></button>
           <button type="button" role="menuitem" onClick={() => runMenu("blank")}>Insert Blank Keyframe<kbd>F7</kbd></button>
           <button type="button" role="menuitem" onClick={() => runMenu("insert-frame")}>Insert Frame<kbd>F5</kbd></button>
           <button type="button" role="menuitem" onClick={() => runMenu("remove-frames")}>Remove Frames<kbd>⇧F5</kbd></button>
           <button type="button" role="menuitem" disabled={!menuHasKeyframe} onClick={() => runMenu("clear-keyframe")}>Clear Keyframe<kbd>⇧F6</kbd></button>
           <span className="cb-frame-menu-sep" aria-hidden="true" />
           <button type="button" role="menuitem" disabled={!menuCanTween} onClick={() => runMenu("tween")}>Create Tween<kbd>⇧M</kbd></button>
+          <button type="button" role="menuitem" disabled={!menuCanShapeTween} onClick={() => runMenu("shape-tween")}
+            title="The drawing turns into the next keyframe's drawing (a keyframe is added at the end when there is none)">Create Shape Tween</button>
           <button type="button" role="menuitem" disabled={!menuCanRemoveTween} onClick={() => runMenu("remove-tween")}>Remove Tween<kbd>⌥⇧M</kbd></button>
           <span className="cb-frame-menu-sep" aria-hidden="true" />
           <button type="button" role="menuitem" disabled={!onMergeLayers || menu.layerIds.length < 2}

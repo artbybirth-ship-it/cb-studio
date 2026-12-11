@@ -64,7 +64,9 @@ export function prepareRules(list: ColourRule[] | undefined): PreparedRule[] {
 }
 
 /** Where a shape is being drawn: the instances it is inside, outermost first. cls is the Animate class of the symbol the instance sits in; name is the instance's name ("" when it has none). */
-export type Trail = Array<{ cls: string; name: string }>;
+/** The instances a shape is drawn through, outermost first: the class of the symbol each sits in, its instance name and (when known) the
+ *  library symbol it places. */
+export type Trail = Array<{ cls: string; name: string; item?: string }>;
 /**
  * The Animate class a library item is published under: its own name (the last part of its path) with HTML entities decoded and
  * everything but letters, digits, "_" and "$" dropped ("Symbol 9" → "Symbol9", "Head copy 2" → "Headcopy2"). Checked against the
@@ -88,6 +90,8 @@ export function partNameOfClass(cls: string): string {
  */
 export function scopeMatches(scope: string, trail: Trail, part?: string): boolean {
   if (!scope || scope === "*") return true;
+  // "#Class": every use of that library symbol (the Paint Bucket's "Fill colour within symbol", as Animate changes a symbol everywhere).
+  if (scope.charAt(0) === "#") { const item = scope.slice(1); return trail.some((t) => t.item === item); }
   if (scope.charAt(0) === "@") {
     const cut = scope.indexOf("/");
     if (cut < 0) return false;

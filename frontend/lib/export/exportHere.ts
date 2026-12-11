@@ -10,7 +10,7 @@
  */
 import { api } from "../api";
 import { readNativeDoc, nativeDocUrls } from "../native/loadDoc";
-import { prepareScene } from "../scene/render";
+import { goneFromLibrary, prepareScene } from "../scene/render";
 import { toScene } from "../scene/document";
 import { cleanFps, setSceneFps, sceneFps } from "../frameRate";
 import { framePoolSize, payloadOf } from "../scene/framePool";
@@ -298,7 +298,7 @@ export async function exportHere(options: { projectId: string; format: HereForma
   for (const scene of scenes) {
     const data = scene.editor_data || { background: "#ffffff", objects: [] };
     const made = await prepareScene(toScene(data, scene.duration_seconds));
-    const missing = [...made.notDrawn.entries()].map(([id, why]) => `${id}: ${why}`);
+    const missing = [...made.notDrawn.entries()].filter(([, why]) => !goneFromLibrary(why)).map(([id, why]) => `${id}: ${why}`);
     if (missing.length) { setSceneFps(editorFps); throw new Error(`Not drawn: ${missing.join("; ")}`); }
     prepared.push({ scene, data, images: made.images });
   }

@@ -81,6 +81,9 @@ export type PoseTimelineProps = {
   pickedProp?: string | null;
   /** All the parts picked on the stage (several with Shift or a box); the rows of these are lit. */
   pickedProps?: string[];
+  /** The layers (indexes) of what is picked on the stage, named or not: their rows are lit, a closed folder holding one opens and the
+   *  panel scrolls to it (Animate). */
+  pickedLayers?: number[];
   /** Several rows picked here (Shift / ⌘): the layers' indexes. */
   onPickLayers?: (ids: number[]) => void;
   /** A frame operation of Animate on the selected frames (insert / remove frames, insert / clear keyframes, copy / cut / paste). */

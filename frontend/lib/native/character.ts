@@ -147,7 +147,7 @@ export type NativeCharacter = {
    */
   extent(seekMs: number, fit?: Fit | null, detail?: number): { x0: number; y0: number; x1: number; y1: number } | null;
   /** What the Animate player's colour finder answers, for this drawing (the colour tools use these when the native drawing is what is on screen). (x, y) are 0..1 over the 720 × 960 box. */
-  colourAt(x: number, y: number, scope: string): { picked: string; original: string; current: string } | null;
+  colourAt(x: number, y: number, scope: string): ColourHit | null;
   palette(scope: string): ColourEntry[];
   relatives(hex: string, scope: string): { strokes: string[]; shadows: string[]; lights: string[] };
   // ---- The rig's parts, as the Animate player answers them (cb-animate-bridge.js), for a pose with a named rig. All answer null when the
@@ -442,7 +442,15 @@ const huesOf = (style: import("../fla/xfl").Fill): string[] => (style.t === "sol
 
 /** The colour drawn at (px, py) of a drawing of `item` at `frame` placed by `fit` (pixels of that drawing; or a whole matrix, for a turned or
  *  flipped placement): as shown, and as the file has it. */
-export function colourAtPoint(renderer: NativeRenderer, item: string, frame: number, fit: Fit | readonly number[], px: number, py: number, scope: string): { picked: string; original: string; current: string } | null {
+/**
+ * A colour found at a point: as drawn (`picked`, `current`: with the colour rules) and as the artwork has it (`original`); whether it is a
+ * line's; the library symbol whose drawing it is (`symbol`, the Paint Bucket's "within symbol") and the instance names leading there
+ * (`path`, its "current selection"), with the rig part it is in.
+ */
+export type ColourHit = { picked: string; original: string; current: string; stroke?: boolean; symbol?: string; path?: string; part?: string;
+  /** "@Class/name": the instance it is drawn in, by its name inside the symbol holding it (lib/native/colour scopeMatches). */
+  inPart?: string };
+export function colourAtPoint(renderer: NativeRenderer, item: string, frame: number, fit: Fit | readonly number[], px: number, py: number, scope: string): ColourHit | null {
   const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
   const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
   // The placement, shifted so the asked-for point lands on the middle of the one pixel.
@@ -451,7 +459,8 @@ export function colourAtPoint(renderer: NativeRenderer, item: string, frame: num
   const hit = renderer.hitAt(ctx, item, frame, 0.5, 0.5, scope);
   if (!hit) return null;
   const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
-  return { picked: shown, original: hexOf(parseColour(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown };
+  const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
+  return { picked: shown, original: hexOf(parseColour(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
 }
 
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */

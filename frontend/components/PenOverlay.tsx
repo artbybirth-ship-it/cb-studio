@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DrawAnchor, DrawPath, EditorObject } from "@/types";
 import { AI_BLUE, CURSORS, type CursorKind, type OverlayInput } from "@/lib/drawCursors";
-import { PENCIL_DEFAULTS, pencilRecorder, type PencilReach } from "@/lib/pencilOptions";
+import { PENCIL_DEFAULTS, type PencilReach } from "@/lib/pencilOptions";
 import { closeFitted, continuePath, convertAnchor, cornerAnchor, deleteAnchor, dragBox, dragOutHandle, dragSegment, hasHandles, segmentEnds, drawingToWorld, fitCurve, hitAnchor, hitSegment, insertAnchor, isEndAnchor, pathD, reshapePath, reversePath, smoothAdd, smoothResult, smoothStart, worldToDrawing, type Pt, type SmoothDrag } from "@/lib/drawing";
 
 export type PenMode = "pen" | "add" | "delete" | "convert" | "pencil" | "circle" | "rect" | "polygon" | "star" | "grid" | "line" | "direct";
@@ -202,8 +202,6 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
   const strokeRef = useRef<Pt[]>([]);
-  /** Record strokes: when each sample came (ms since the stroke began), beside strokeRef. */
-  const strokeTimes = useRef<{ start: number; list: number[] }>({ start: 0, list: [] });
   const commit = (anchors: DrawAnchor[], closed: boolean) => {
     const carry = cont.current;
     cont.current = null;
@@ -469,7 +467,6 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   const beginStroke = (state: Extract<Drag, { kind: "stroke" }>, world: Pt) => {
     drag.current = state;
     strokeRef.current = [world];
-    strokeTimes.current = { start: performance.now(), list: [0] };
     clearLine();
     newPiece(world);
     queueStrokePaint();
@@ -477,18 +474,9 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
   /** How far the fitted curve may stray from the freehand line: Smooth 0 hugs it, 100 is very smooth. */
   const tolerance = () => pxOf(0.6 + (Math.max(0, Math.min(100, smooth)) / 100) * 9);
   const endStroke = (state: Extract<Drag, { kind: "stroke" }>) => {
-    const pts = strokeRef.current, times = strokeTimes.current.list;
+    const pts = strokeRef.current;
     strokeRef.current = [];
-    strokeTimes.current = { start: 0, list: [] };
     clearLine();
-    const record = (anchors: DrawAnchor[], closed: boolean) => {
-      if (!pencilRecorder.isOn()) return;
-      const round = (n: number) => Math.round(n * 1000) / 1000;
-      pencilRecorder.add({
-        tool: brush ? "brush" : "pencil", origin: state.origin === "free" || state.origin === "select" ? "new" : state.origin, zoom, level: Math.round(smooth / 25), closed,
-        points: pts.map((p, i) => [round(p.x), round(p.y), Math.round((times[i] ?? 0) * 10) / 10]), anchors, at: new Date().toISOString(),
-      });
-    };
     let length = 0;
     for (let i = 1; i < pts.length; i += 1) length += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     if (length < pxOf(3)) { if (state.origin === "select" && state.id) onSelect(state.id); return; }
@@ -497,7 +485,7 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
       const scale = item.scale || 1, paths = item.paths || [], path = paths[state.pathIndex];
       const local = pts.map((p) => worldToDrawing(item, p));
       const next = path ? (state.origin === "continue" ? continuePath(path, state.index ?? 0, local, tolerance() / scale, pxOf(1) / scale) : reshapePath(path, local, tolerance() / scale, (hitRadius * 2) / scale, pxOf(1) / scale)) : null;
-      if (next) { record([], false); onEdit(item.id, paths.map((entry, i) => (i === state.pathIndex ? next : entry))); return; }
+      if (next) { onEdit(item.id, paths.map((entry, i) => (i === state.pathIndex ? next : entry))); return; }
       if (state.origin === "continue") return;
     }
     // A new line; letting go near where it began closes it.
@@ -505,8 +493,8 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
     const fitted = pts.slice();
     if (closed) fitted[fitted.length - 1] = { ...pts[0] };
     const anchors = fitCurve(fitted, tolerance(), { unit: pxOf(1), hooks: !closed });
-    if (closed && anchors.length >= 3) { const ring = closeFitted(anchors); record(ring, true); onCreate(ring, true); }
-    else if (anchors.length >= 2) { record(anchors, false); onCreate(anchors, false); }
+    if (closed && anchors.length >= 3) { const ring = closeFitted(anchors); onCreate(ring, true); }
+    else if (anchors.length >= 2) { onCreate(anchors, false); }
   };
 
   /** Which of Illustrator's cursors the pointer shows here (nothing pressed). */
@@ -573,7 +561,6 @@ export default function PenOverlay({ mode, width, height, zoom, clientToWorld, d
         const last = list[list.length - 1];
         if (last && Math.hypot(p.x - last.x, p.y - last.y) < near) continue;
         list.push(p);
-        strokeTimes.current.list.push((sample.timeStamp ?? performance.now()) - strokeTimes.current.start);
         addToLine(p);
         added = true;
       }

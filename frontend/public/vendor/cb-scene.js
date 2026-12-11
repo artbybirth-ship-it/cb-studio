@@ -11,6 +11,7 @@
 defs["lib/scene/render"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.goneFromLibrary = exports.GONE_FROM_LIBRARY = void 0;
 exports.prepareScene = prepareScene;
 exports.loadCharacter = loadCharacter;
 exports.pickAt = pickAt;
@@ -19,9 +20,11 @@ exports.drawSceneWith = drawSceneWith;
 exports.drawScene = drawScene;
 const document_1 = require("lib/scene/document");
 const groupMotion_1 = require("lib/groupMotion");
+const keyframes_1 = require("lib/keyframes");
 const partKeyframes_1 = require("lib/partKeyframes");
 const drawStroke_1 = require("lib/drawStroke");
 const drawing_1 = require("lib/drawing");
+const drawTween_1 = require("lib/drawTween");
 const backgroundBox_1 = require("lib/scene/backgroundBox");
 const fonts_1 = require("lib/fonts");
 const character_1 = require("lib/native/character");
@@ -87,6 +90,10 @@ async function prepareScene(doc) {
     await Promise.all(jobs);
     return prepared;
 }
+/** A character whose files were deleted from the library: exports leave it out (nothing is left to draw it from) instead of stopping. */
+exports.GONE_FROM_LIBRARY = "its character files are no longer in the library";
+const goneFromLibrary = (why) => why.includes(exports.GONE_FROM_LIBRARY);
+exports.goneFromLibrary = goneFromLibrary;
 /** Loads one character's native drawing, with its placement; a string says why the engine cannot draw it. */
 async function loadCharacter(o) {
     if (o.assetKind !== "animate-createjs" || !o.assetUrl)
@@ -108,7 +115,7 @@ async function loadCharacter(o) {
     const ok = await handle.load().catch(() => false);
     if (!ok) {
         const gone = await fetch(o.assetUrl, { method: "HEAD" }).then((r) => !r.ok).catch(() => true);
-        return gone ? `"${o.name}": its character files are no longer in the library` : `"${o.name}": no Animate file (.fla) the engine can read`;
+        return gone ? `"${o.name}": ${exports.GONE_FROM_LIBRARY}` : `"${o.name}": no Animate file (.fla) the engine can read`;
     }
     if (!(0, character_1.hasNativePose)(drawn) && !handle.covers(drawn))
         return "edits only its Animate player can draw";
@@ -148,16 +155,74 @@ function drawBitmap(ctx, prepared, element, base, seconds, stage, live) {
     apply(ctx, base, matrixAt(o, seconds, live));
     ctx.drawImage(img, -w / 2, -h / 2, w, h);
 }
-function drawDrawing(ctx, element, base, seconds, live) {
-    const o = element.source, paths = live?.paths ?? o.paths ?? [];
+const shapeLinks = new WeakMap();
+function shapeTweenOf(doc, element) {
+    if (!element.source.shapeTween)
+        return null;
+    let links = shapeLinks.get(doc);
+    if (!links) {
+        links = new Map();
+        shapeLinks.set(doc, links);
+    }
+    if (links.has(element.id))
+        return links.get(element.id);
+    let found = null;
+    for (const layer of doc.layers) {
+        // By id: the hit test draws a copy of the element (lib/scene/render pickAt's opaque one).
+        const at = layer.spans.findIndex((span) => span.elements.some((item) => item.id === element.id));
+        if (at < 0)
+            continue;
+        const span = layer.spans[at], nextSpan = layer.spans.find((other) => other.i === span.i + span.d);
+        const drawings = (list) => list.filter((item) => item.k === "drawing" && (item.source.paths || []).length);
+        const mine = drawings(span.elements).findIndex((item) => item.id === element.id), theirs = nextSpan ? drawings(nextSpan.elements) : [];
+        const next = theirs[Math.max(0, mine)] ?? theirs[0];
+        if (nextSpan && next)
+            found = { span, next, nextSpan };
+        break;
+    }
+    links.set(element.id, found);
+    return found;
+}
+/** How far into its shape tween a drawing is at `seconds` (0..1, eased as its tween's Ease box says), or null when it is not tweening. */
+function shapeTweenAt(prepared, element, seconds) {
+    const link = shapeTweenOf(prepared.doc, element);
+    if (!link)
+        return null;
+    const linear = Math.max(0, Math.min(1, (seconds * prepared.doc.fps - link.span.i) / link.span.d));
+    if (linear <= 0)
+        return null;
+    const ease = element.source.shapeEase;
+    return { link, t: ease ? (0, keyframes_1.easeProgress)(linear, ease.easeIn, ease.easeOut) : linear };
+}
+const mixTransform = (a, b, t) => {
+    const out = { ...a };
+    for (const [key, value] of Object.entries(b))
+        if (typeof value === "number" && typeof out[key] === "number")
+            out[key] = out[key] + (value - out[key]) * t;
+    return out;
+};
+function drawDrawing(ctx, prepared, element, base, seconds, live) {
+    let o = element.source, paths = live?.paths ?? o.paths ?? [];
     if (!paths.length)
         return;
+    let matrix = matrixAt(o, seconds, live);
+    let centred = false;
+    // A shape tween: the drawing part of the way into the next keyframe's drawing (its outline, colours and place).
+    const tween = live?.paths || live?.transform ? null : shapeTweenAt(prepared, element, seconds);
+    if (tween) {
+        const { link, t } = tween, fps = prepared.doc.fps;
+        link.pairs ?? (link.pairs = (0, drawTween_1.matchDrawings)(o.paths || [], link.next.source.paths || []));
+        o = (0, drawTween_1.morphDrawing)(o, link.next.source, t, link.pairs);
+        paths = o.paths || [];
+        matrix = (0, document_1.composeMatrix)(mixTransform(transformAt(element.source, seconds), transformAt(link.next.source, link.nextSpan.i / fps), t));
+        centred = true;
+    }
     const box = (0, drawing_1.pathsBounds)(paths);
     const { shapes } = (0, drawStroke_1.drawingShapes)(o, paths);
-    apply(ctx, base, matrixAt(o, seconds, live));
+    apply(ctx, base, matrix);
     // The editor centres the drawing's box on (x, y): the path's own origin is moved by the box's centre. Paths being drawn or
     // dragged (Pen, Direct Selection) are not recentred yet: the editor spreads their box evenly round the origin, so they stay put.
-    if (!live?.paths)
+    if (!live?.paths && !centred)
         ctx.translate(-(box.minX + box.width / 2), -(box.minY + box.height / 2));
     for (const shape of shapes) {
         const path = new Path2D(shape.d);
@@ -310,7 +375,8 @@ function drawCharacter(ctx, entry, element, base, seconds, extra, live) {
     ctx.restore();
 }
 const FADE_ALPHA = 0.28, FADE_FILTER = "saturate(50%)";
-/** The elements drawn at `options.seconds`, in stacking order (backgrounds first, as the MP4 page stacks them). */
+/** The elements drawn at `options.seconds`, in the timeline's stacking order (Animate: a picture or background on a higher layer is
+ *  drawn over the layers under it, a character included; it is not pushed to the bottom). */
 function shownElements(prepared, options) {
     const { doc } = prepared;
     const frame = Math.floor(options.seconds * doc.fps + 1e-4);
@@ -318,7 +384,7 @@ function shownElements(prepared, options) {
         ? doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).filter(options.shows).sort((a, b) => (a.z ?? Infinity) - (b.z ?? Infinity))
         : (0, document_1.elementsAt)(doc, frame).map(({ element }) => element);
     const shown = all.filter((element) => element.k !== "audio" && element.k !== "empty" && !(options.hideHidden && element.source.hidden) && !options.skip?.has(element.id));
-    return [...shown.filter((element) => element.source.type === "background"), ...shown.filter((element) => element.source.type !== "background")];
+    return shown;
 }
 let veil = null;
 /** A clear canvas of the same size, for one see-through object at a time (restore it when done). */
@@ -342,12 +408,15 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch) 
             drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
     }
     else {
-        const alpha = Number(element.source.opacity ?? 1);
+        // A drawing in a shape tween: its see-through blends into the next keyframe's too.
+        const tween = element.k === "drawing" && !patch?.paths && !patch?.transform ? shapeTweenAt(prepared, element, seconds) : null;
+        const own = Number(element.source.opacity ?? 1);
+        const alpha = tween ? own + (Number(tween.link.next.source.opacity ?? 1) - own) * tween.t : own;
         const paint = (to) => {
             if (element.k === "bitmap")
                 drawBitmap(to, prepared, element, base, seconds, stage, patch);
             else if (element.k === "drawing")
-                drawDrawing(to, element, base, seconds, patch);
+                drawDrawing(to, prepared, element, base, seconds, patch);
             else if (element.k === "text")
                 drawText(to, element, base, seconds, patch);
             else if (element.k === "prop")
@@ -425,7 +494,7 @@ function pickAt(prepared, stage, options) {
     }
     // The probe's pixel (reach, reach) is the canvas pixel (x, y).
     const shifted = new DOMMatrix().translate(reach - x, reach - y).multiply(base);
-    // Placed backgrounds are picked like pictures (by their box), under everything else.
+    // Placed backgrounds are picked like pictures (by their box), in their layer's place in the stack.
     const shown = shownElements(prepared, options).filter((element) => (element.source.type !== "background" || element.source.placed) && (!options.can || options.can(element)));
     for (let i = shown.length - 1; i >= 0; i--) {
         const element = shown[i], patch = live?.get(element.id);
@@ -489,7 +558,7 @@ const STILL_WORTH_MS = 1;
 let fontsEpoch = 0;
 const fontSet = globalThis.document?.fonts ?? globalThis.fonts;
 fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
-const isStill = (element) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion);
+const isStill = (element) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
 const sameKey = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
 function drawSceneWith(ctx, prepared, stage, options) {
     const { doc } = prepared;
@@ -813,6 +882,7 @@ exports.rowMembersOf = exports.rowKeyOf = exports.groupOfRow = exports.isGroupRo
 exports.inLayerSpan = inLayerSpan;
 exports.mixesSound = mixesSound;
 exports.canShareLayer = canShareLayer;
+exports.shapeTweenSpans = shapeTweenSpans;
 exports.timelineRows = timelineRows;
 exports.retagCopies = retagCopies;
 exports.orderByLayers = orderByLayers;
@@ -882,6 +952,19 @@ function canShareLayer(objects) {
  * one frame span over all of them, and their keyframes. Rows are ordered by each one's top object.
  * Inside an entered group only the group's own layers are listed.
  */
+/** The shape tweens of a layer's objects: each drawing marked shapeTween whose span runs into another drawing's keyframe. */
+function shapeTweenSpans(members) {
+    const frameOf = (item) => Math.round(Math.max(0, Number(item.startTime || 0)) * frameRate_1.sceneFps);
+    const out = [];
+    for (const item of members) {
+        if (!item.shapeTween || item.type !== "drawing" || !item.actionDurationMs)
+            continue;
+        const from = frameOf(item), end = Math.round((Math.max(0, Number(item.startTime || 0)) + Number(item.actionDurationMs) / 1000) * frameRate_1.sceneFps);
+        if (members.some((other) => other !== item && other.type === "drawing" && frameOf(other) === end) && end > from)
+            out.push({ from, to: end - 1, id: item.id, ease: (item.shapeEase?.easeOut ?? 0) - (item.shapeEase?.easeIn ?? 0) });
+    }
+    return out;
+}
 function timelineRows(allObjects, enteredGroup) {
     const objects = enteredGroup ? allObjects.filter((item) => item.group === enteredGroup) : allObjects;
     const keyOf = (item) => (0, exports.rowKeyOf)(item, enteredGroup);
@@ -919,6 +1002,7 @@ function timelineRows(allObjects, enteredGroup) {
             id: key,
             type: sameType ? lead.type : characters.length ? "character" : "prop",
             rowKeys,
+            rowShapeTweens: (0, exports.isGroupRow)(key) ? undefined : shapeTweenSpans(members),
             // The row shows the group's name, the layer's own name (layerName, kept on every object), else its objects' names, top first.
             name: groupName || top.layerName || [...(filled.length ? filled : members)].reverse().map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).join(", "),
             layerName: groupName || top.layerName,
@@ -1905,7 +1989,7 @@ defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
 exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
@@ -3402,6 +3486,176 @@ function copiedPieces(paths, picked, segment) {
     });
     return out;
 }
+/**
+ * Scissors (C, Illustrator): a path cut on segment `index` at curve position `t` (a point is added there, the curve keeping its shape),
+ * or at the point itself when the cut lands on one. An open path becomes two open paths that meet there; a closed path opens there (one
+ * open path starting and ending at the cut). Cutting the end of an open path changes nothing (the same path back).
+ */
+const cutPath = (path, index, t) => {
+    const n = path.anchors.length;
+    if (n < 2)
+        return [path];
+    let list, at;
+    if (t <= 0.02) {
+        list = path;
+        at = index;
+    }
+    else if (t >= 0.98) {
+        list = path;
+        at = (index + 1) % n;
+    }
+    else {
+        list = (0, exports.insertAnchor)(path, index, t);
+        at = index + 1;
+    }
+    const anchors = list.anchors.map((a) => ({ ...a }));
+    const startOpen = (a) => ({ ...a, inX: a.x, inY: a.y });
+    const endOpen = (a) => ({ ...a, outX: a.x, outY: a.y });
+    if (path.closed) {
+        const run = [...anchors.slice(at), ...anchors.slice(0, at + 1)];
+        run[0] = startOpen(run[0]);
+        run[run.length - 1] = endOpen(run[run.length - 1]);
+        return [{ ...list, anchors: run, closed: false }];
+    }
+    if (at <= 0 || at >= anchors.length - 1)
+        return [path];
+    const first = anchors.slice(0, at + 1), second = anchors.slice(at);
+    first[first.length - 1] = endOpen(first[first.length - 1]);
+    second[0] = startOpen(second[0]);
+    return [{ ...list, anchors: first, closed: false }, { ...list, anchors: second, closed: false }];
+};
+exports.cutPath = cutPath;
+
+};
+defs["lib/drawTween"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.mixColour = void 0;
+exports.matchDrawings = matchDrawings;
+exports.morphDrawing = morphDrawing;
+const drawing_1 = require("lib/drawing");
+const centreOf = (box) => ({ x: box.minX + box.width / 2, y: box.minY + box.height / 2 });
+const shift = (path, dx, dy) => ({
+    ...path,
+    anchors: path.anchors.map((a) => ({ x: a.x + dx, y: a.y + dy, inX: a.inX + dx, inY: a.inY + dy, outX: a.outX + dx, outY: a.outY + dy })),
+});
+const segLength = (path, i) => {
+    const a = path.anchors[i], b = path.anchors[(i + 1) % path.anchors.length];
+    return Math.hypot(a.outX - a.x, a.outY - a.y) + Math.hypot(b.inX - a.outX, b.inY - a.outY) + Math.hypot(b.x - b.inX, b.y - b.inY);
+};
+/** More anchors on the path, splitting its longest segment each time, until it has `count`. */
+const grow = (path, count) => {
+    let work = path;
+    let guard = 0;
+    while (work.anchors.length < count && guard++ < 2000) {
+        const segments = work.closed ? work.anchors.length : work.anchors.length - 1;
+        if (segments < 1) {
+            work = { ...work, anchors: [...work.anchors, { ...work.anchors[0] }] };
+            continue;
+        }
+        let best = 0, longest = -1;
+        for (let i = 0; i < segments; i += 1) {
+            const length = segLength(work, i);
+            if (length > longest) {
+                longest = length;
+                best = i;
+            }
+        }
+        work = (0, drawing_1.insertAnchor)(work, best, 0.5);
+    }
+    return work;
+};
+const area = (path) => {
+    let sum = 0;
+    const list = path.anchors;
+    for (let i = 0; i < list.length; i += 1) {
+        const a = list[i], b = list[(i + 1) % list.length];
+        sum += a.x * b.y - b.x * a.y;
+    }
+    return sum / 2;
+};
+const reversed = (path) => ({
+    ...path,
+    anchors: [...path.anchors].reverse().map((a) => ({ x: a.x, y: a.y, inX: a.outX, inY: a.outY, outX: a.inX, outY: a.inY })),
+});
+/** `b` laid out like `a`: the same way round, starting at the anchor that fits `a` best (closed paths only). */
+const align = (a, b) => {
+    if (!a.closed || !b.closed || a.anchors.length !== b.anchors.length)
+        return b;
+    let work = b;
+    if (Math.sign(area(a)) !== Math.sign(area(b)) && area(a) && area(b))
+        work = reversed(b);
+    const n = work.anchors.length;
+    let bestShift = 0, least = Infinity;
+    for (let s = 0; s < n; s += 1) {
+        let cost = 0;
+        for (let i = 0; i < n; i += 1) {
+            const p = a.anchors[i], q = work.anchors[(i + s) % n];
+            cost += (p.x - q.x) ** 2 + (p.y - q.y) ** 2;
+        }
+        if (cost < least) {
+            least = cost;
+            bestShift = s;
+        }
+    }
+    return bestShift ? { ...work, anchors: work.anchors.map((_, i) => work.anchors[(i + bestShift) % n]) } : work;
+};
+/** A path squeezed into one point (its middle): what a path with no partner grows from or shrinks to. */
+const collapsed = (path) => {
+    const c = centreOf((0, drawing_1.pathsBounds)([path]));
+    return { ...path, anchors: path.anchors.map(() => ({ x: c.x, y: c.y, inX: c.x, inY: c.y, outX: c.x, outY: c.y })) };
+};
+const mix = (p, q, t) => p + (q - p) * t;
+const mixAnchor = (a, b, t) => ({
+    x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), inX: mix(a.inX, b.inX, t), inY: mix(a.inY, b.inY, t), outX: mix(a.outX, b.outX, t), outY: mix(a.outY, b.outY, t),
+});
+/** The paths of both drawings, each centred on its own box (as they are painted), matched pair by pair. */
+function matchDrawings(from, to) {
+    const ca = centreOf((0, drawing_1.pathsBounds)(from)), cb = centreOf((0, drawing_1.pathsBounds)(to));
+    const a = from.map((path) => shift(path, -ca.x, -ca.y)), b = to.map((path) => shift(path, -cb.x, -cb.y));
+    const pairs = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+        let p = a[i], q = b[i];
+        if (!p)
+            p = collapsed(q);
+        if (!q)
+            q = collapsed(p);
+        if (p.anchors.length < q.anchors.length)
+            p = grow(p, q.anchors.length);
+        if (q.anchors.length < p.anchors.length)
+            q = grow(q, p.anchors.length);
+        pairs.push([p, align(p, q)]);
+    }
+    return pairs;
+}
+const hex = (value) => {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(value || "").trim()) || /^#?([0-9a-f]{3})$/i.exec(String(value || "").trim());
+    if (!m)
+        return null;
+    const h = m[1].length === 3 ? m[1].split("").map((c) => c + c).join("") : m[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+};
+/** Blends two colours (#rrggbb); when one is not a plain colour (none, a gradient) the other takes over half way. */
+const mixColour = (a, b, t) => {
+    const p = hex(a), q = hex(b);
+    if (!p || !q)
+        return t < 0.5 ? a : b;
+    return `#${p.map((v, i) => Math.round(mix(v, q[i], t)).toString(16).padStart(2, "0")).join("")}`;
+};
+exports.mixColour = mixColour;
+/** The look of the drawing `t` (0..1) of the way into its shape tween to `to`: paths (centred, as painted) and colours. */
+function morphDrawing(from, to, t, pairs = matchDrawings(from.paths || [], to.paths || [])) {
+    const paths = pairs.map(([p, q]) => ({ closed: t < 0.5 ? p.closed : q.closed, anchors: p.anchors.map((a, i) => mixAnchor(a, q.anchors[i] ?? a, t)) }));
+    return {
+        ...from,
+        paths,
+        fillColor: (0, exports.mixColour)(from.fillColor, to.fillColor, t),
+        strokeColor: (0, exports.mixColour)(from.strokeColor, to.strokeColor, t),
+        strokeWidth: mix(Number(from.strokeWidth ?? 0), Number(to.strokeWidth ?? from.strokeWidth ?? 0), t),
+        opacity: from.opacity == null && to.opacity == null ? from.opacity : mix(Number(from.opacity ?? 1), Number(to.opacity ?? 1), t),
+        oval: undefined, rect: undefined, polygon: undefined, star: undefined, grid: undefined,
+    };
+}
 
 };
 defs["lib/scene/backgroundBox"] = function (exports, require) {
@@ -3967,8 +4221,6 @@ function createNativeCharacter(object) {
 }
 // ---------- the colour tools' questions, for any drawing (the scene's character, or the level open in the native pose editor)
 const huesOf = (style) => (style.t === "solid" ? [style] : style.stops.map(([, color, alpha]) => ({ color, alpha }))).flatMap((c) => (c.alpha >= 0.05 ? [(0, colour_1.hexOf)((0, colour_1.parseColour)(c.color) ?? { r: 0, g: 0, b: 0, a: 1 })] : []));
-/** The colour drawn at (px, py) of a drawing of `item` at `frame` placed by `fit` (pixels of that drawing; or a whole matrix, for a turned or
- *  flipped placement): as shown, and as the file has it. */
 function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     const ctx = new OffscreenCanvas(1, 1).getContext("2d");
     const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
@@ -3979,7 +4231,8 @@ function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     if (!hit)
         return null;
     const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
-    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown };
+    const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
+    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
 }
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */
 function paletteOf(renderer, item, scope) {
@@ -6491,7 +6744,7 @@ class NativeRenderer {
                         }
                         if (el.k !== "instance")
                             return;
-                        trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e) });
+                        trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e), item: el.item });
                         walk(el.item, depth + 1);
                         trail.pop();
                     });
@@ -7429,7 +7682,7 @@ class NativeRenderer {
             ctx.restore();
             return;
         }
-        this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "" });
+        this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
         this.inside.push(item);
         const innerAt = (0, evaluate_1.innerFrame)(el, offset, timeline.length);
         if (this.partEdits.size && this.partBase && !this.measuring)
@@ -7702,6 +7955,11 @@ function partNameOfClass(cls) {
 function scopeMatches(scope, trail, part) {
     if (!scope || scope === "*")
         return true;
+    // "#Class": every use of that library symbol (the Paint Bucket's "Fill colour within symbol", as Animate changes a symbol everywhere).
+    if (scope.charAt(0) === "#") {
+        const item = scope.slice(1);
+        return trail.some((t) => t.item === item);
+    }
     if (scope.charAt(0) === "@") {
         const cut = scope.indexOf("/");
         if (cut < 0)

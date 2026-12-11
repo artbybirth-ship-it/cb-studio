@@ -450,8 +450,6 @@ function createNativeCharacter(object) {
 }
 // ---------- the colour tools' questions, for any drawing (the scene's character, or the level open in the native pose editor)
 const huesOf = (style) => (style.t === "solid" ? [style] : style.stops.map(([, color, alpha]) => ({ color, alpha }))).flatMap((c) => (c.alpha >= 0.05 ? [(0, colour_1.hexOf)((0, colour_1.parseColour)(c.color) ?? { r: 0, g: 0, b: 0, a: 1 })] : []));
-/** The colour drawn at (px, py) of a drawing of `item` at `frame` placed by `fit` (pixels of that drawing; or a whole matrix, for a turned or
- *  flipped placement): as shown, and as the file has it. */
 function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     const ctx = new OffscreenCanvas(1, 1).getContext("2d");
     const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
@@ -462,7 +460,8 @@ function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     if (!hit)
         return null;
     const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
-    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown };
+    const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
+    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
 }
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */
 function paletteOf(renderer, item, scope) {
@@ -2974,7 +2973,7 @@ class NativeRenderer {
                         }
                         if (el.k !== "instance")
                             return;
-                        trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e) });
+                        trail.push({ cls: this.classFor(name), name: this.nameAt(name, names, lkey, layer, li, key, e), item: el.item });
                         walk(el.item, depth + 1);
                         trail.pop();
                     });
@@ -3912,7 +3911,7 @@ class NativeRenderer {
             ctx.restore();
             return;
         }
-        this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "" });
+        this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
         this.inside.push(item);
         const innerAt = (0, evaluate_1.innerFrame)(el, offset, timeline.length);
         if (this.partEdits.size && this.partBase && !this.measuring)
@@ -4185,6 +4184,11 @@ function partNameOfClass(cls) {
 function scopeMatches(scope, trail, part) {
     if (!scope || scope === "*")
         return true;
+    // "#Class": every use of that library symbol (the Paint Bucket's "Fill colour within symbol", as Animate changes a symbol everywhere).
+    if (scope.charAt(0) === "#") {
+        const item = scope.slice(1);
+        return trail.some((t) => t.item === item);
+    }
     if (scope.charAt(0) === "@") {
         const cut = scope.indexOf("/");
         if (cut < 0)
@@ -6144,7 +6148,7 @@ defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
 exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
@@ -7641,6 +7645,45 @@ function copiedPieces(paths, picked, segment) {
     });
     return out;
 }
+/**
+ * Scissors (C, Illustrator): a path cut on segment `index` at curve position `t` (a point is added there, the curve keeping its shape),
+ * or at the point itself when the cut lands on one. An open path becomes two open paths that meet there; a closed path opens there (one
+ * open path starting and ending at the cut). Cutting the end of an open path changes nothing (the same path back).
+ */
+const cutPath = (path, index, t) => {
+    const n = path.anchors.length;
+    if (n < 2)
+        return [path];
+    let list, at;
+    if (t <= 0.02) {
+        list = path;
+        at = index;
+    }
+    else if (t >= 0.98) {
+        list = path;
+        at = (index + 1) % n;
+    }
+    else {
+        list = (0, exports.insertAnchor)(path, index, t);
+        at = index + 1;
+    }
+    const anchors = list.anchors.map((a) => ({ ...a }));
+    const startOpen = (a) => ({ ...a, inX: a.x, inY: a.y });
+    const endOpen = (a) => ({ ...a, outX: a.x, outY: a.y });
+    if (path.closed) {
+        const run = [...anchors.slice(at), ...anchors.slice(0, at + 1)];
+        run[0] = startOpen(run[0]);
+        run[run.length - 1] = endOpen(run[run.length - 1]);
+        return [{ ...list, anchors: run, closed: false }];
+    }
+    if (at <= 0 || at >= anchors.length - 1)
+        return [path];
+    const first = anchors.slice(0, at + 1), second = anchors.slice(at);
+    first[first.length - 1] = endOpen(first[first.length - 1]);
+    second[0] = startOpen(second[0]);
+    return [{ ...list, anchors: first, closed: false }, { ...list, anchors: second, closed: false }];
+};
+exports.cutPath = cutPath;
 
 };
 defs["lib/native/resolve"] = function (exports, require) {

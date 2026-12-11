@@ -47,8 +47,12 @@
         var doc = window.CBScene.toScene(scene.editor_data || {background:'#ffffff', objects:[]}, scene.duration_seconds);
         var prepared = await window.CBScene.prepareScene(doc);
         // A character the engine cannot draw stops the export with the reason (as the MP4 page always has), never a video without it.
-        var missing = [];
-        prepared.notDrawn.forEach(function(reason, id){ missing.push(id + ': ' + reason); });
+        // One whose files were deleted from the library is left out instead (there is nothing left to draw it from): the video is
+        // made without it, and the page lists it in __CBS_RENDER_SKIPPED__.
+        var missing = [], skipped = [];
+        prepared.notDrawn.forEach(function(reason, id){ (reason.indexOf('its character files are no longer in the library') >= 0 ? skipped : missing).push(id + ': ' + reason); });
+        window.__CBS_RENDER_SKIPPED__ = skipped;
+        if(skipped.length) console.warn('[CBS scene harness] left out: ' + skipped.join('; '));
         if(missing.length) throw new Error('Not drawn: ' + missing.join('; '));
         var ctx = canvas.getContext('2d');
         window.__CBS_SET_TIME__ = function(seconds){

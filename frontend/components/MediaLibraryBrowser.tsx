@@ -44,6 +44,8 @@ export default function MediaLibraryBrowser({ type, search, onAdd, tools }: Prop
     onDragStart: (event: React.DragEvent) => {
       event.dataTransfer.effectAllowed = "copy";
       event.dataTransfer.setData("text/uri-list", item.url);
+      // The canvas takes a Background or FX card where it is dropped (EditorShell addMediaLibraryItem).
+      if (item.type === "backgrounds" || item.type === "fx") event.dataTransfer.setData("application/x-cb-media", JSON.stringify(item));
     },
   });
 

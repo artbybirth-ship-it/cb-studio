@@ -183,3 +183,21 @@ export const FillStrokeIcon = () => (
     <polygon points="16.04 29.68 16.52 30.5 16.99 29.68 16.04 29.68" fill="currentColor" />
   </svg>
 );
+
+/** Paint Bucket (K): the bucket, its drop and the pointer, from the user's design (Desktop/Paint bucket.svg). */
+export const PaintBucketIcon = () => (
+  <svg viewBox="24.4 49.6 17.6 16.2" aria-hidden="true">
+    <path d="M37.74,56.34c-1.46-1.46-2.77-2.52-2.93-2.37l-.34.34-.44-.46c-.52-.55-1.39-.58-1.94-.06l-2.640,2.51c-.54.52-.56,1.39-.04,1.94l.55.58-.76.76c-.16.16-.21.41-.13.62.25.59.79,1.76,1.92,2.88.9.91,1.81,1.36,2.37,1.58.32.12.69.04.94-.21l4.63-4.63,1.12-.54.05-.02C40.26,59.11,39.2,57.8,37.74,56.34ZM30.55,58.23l-.54-.57c-.2-.21-.19-.55.02-.75l2.64-2.51c.21-.21.55-.2.76.02l.45.48L30.55,58.23Z" fill="currentColor" />
+    <path d="M41.34,63.26v.09c0,.69-.54,1.27-1.240,1.31h-.09c-.69,0-1.27-.54-1.32-1.24-.04-.73,1.41-4.16,1.41-4.16,0,0,.3.82.61,1.73C41.01,61.89,41.32,62.890,41.34,63.26Z" fill="currentColor" />
+    <path d="M28.68,53.4l-1.39-.24c-.17-.02-.41-.01-.49.14l-.59,1.32c-.19.36-.73.24-.75-.17l-.23-4.09c-.02-.35.39-.56.66-.33l3.12,2.67C29.31,52.96,29.08,53.46,28.68,53.4Z" fill="currentColor" />
+  </svg>
+);
+
+/** Scissors (C): Illustrator's Scissors tool. */
+export const ScissorsIcon = () => (
+  <svg viewBox="0 0 18 18" aria-hidden="true">
+    <circle cx="5" cy="13.2" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="13" cy="13.2" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <path d="M6.6 11.5 13.4 2.6M11.4 11.5 4.6 2.6" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+  </svg>
+);
